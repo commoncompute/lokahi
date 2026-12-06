@@ -491,6 +491,7 @@ def lib(native_cli):
 
 
 def test_c_abi_service_streams_and_frees_with_receipts(lib, tiny, tmp_path):
+    assert lib.lokahi_service_mlx_policy_version() == 1
     directory = tiny[0]
     _, _, text = _expected_greedy(tiny, 16)
     config = _config(tmp_path / "c.json", directory, text_flush_ms=0).read_bytes()

@@ -43,7 +43,8 @@ request must name: `id`, `revision`, `artifact_digest`, and optionally
 per-model boolean `enable_thinking` when the host needs to match its MLX chat
 template policy. An omitted setting uses the snapshot's template default.
 Enable `match_mlx_eos` to stop at the tokenizer or model EOS token and omit
-that terminal token from completion usage. See
+that terminal token from completion usage. Hosts that require these two
+settings can require `lokahi_service_mlx_policy_version()` to return `1`. See
 `native/engine/include/lokahi/lokahi.h`. The service compares the digest it
 is given; verifying the artifact against it is still the host's job.
 

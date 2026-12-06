@@ -121,6 +121,9 @@ typedef struct lokahi_service lokahi_service;
  * it must not call back into the service. */
 typedef void (*lokahi_envelope_fn)(void* context, const char* envelope, size_t length);
 
+/* Version 1 supports the per-model enable_thinking and match_mlx_eos settings. */
+int32_t lokahi_service_mlx_policy_version(void);
+
 int lokahi_service_create(const char* config_json, size_t length, lokahi_service** out_service);
 
 /* Admits a start document. Fails when the document is invalid or its
