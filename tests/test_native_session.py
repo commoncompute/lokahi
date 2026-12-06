@@ -3,7 +3,9 @@ import ctypes
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import subprocess
+import sys
 
 import pytest
 
@@ -15,9 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 @pytest.fixture(scope='module')
 def library(tmp_path_factory):
     root = tmp_path_factory.mktemp('native-session').resolve()
-    target = root / 'libstrata_session.dylib'
-    subprocess.run(['xcrun', 'clang++', '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
-                    '-pthread', '-dynamiclib', str(ROOT / 'native/runtime/strata_session.cpp'),
+    if sys.platform == 'darwin':
+        compiler, shared_flags = ['xcrun', 'clang++'], ['-dynamiclib']
+        target = root / 'libstrata_session.dylib'
+    else:
+        compiler, shared_flags = ['c++'], ['-shared', '-fPIC']
+        target = root / 'libstrata_session.so'
+    subprocess.run([*compiler, '-std=c++17', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-pthread', *shared_flags, str(ROOT / 'native/runtime/strata_session.cpp'),
                     '-o', str(target)], check=True, capture_output=True)
     return target, hashlib.sha256(target.read_bytes()).hexdigest()
 
@@ -65,8 +72,11 @@ def test_invalid_wrapped_inputs_never_truncate(library):
 
 
 def test_swift_linked_native_binding_uses_same_abi(library, tmp_path):
+    swiftc = shutil.which('swiftc')
+    if swiftc is None:
+        pytest.skip('requires the Swift compiler')
     executable = tmp_path.resolve() / 'swift-native-session'
-    subprocess.run(['xcrun', 'swiftc', '-swift-version', '6', '-I', str(ROOT / 'native/runtime'),
+    subprocess.run([swiftc, '-swift-version', '6', '-I', str(ROOT / 'native/runtime'),
                     str(ROOT / 'integrations/commoncompute/native-session-v1/StrataSessionOwner.swift'),
                     str(ROOT / 'integrations/commoncompute/native-session-v1/VerifySession.swift'),
                     str(library[0]), '-o', str(executable)], check=True, capture_output=True, timeout=120)
