@@ -191,6 +191,8 @@ int lokahi_detokenize(const lokahi_tokenizer* tokenizer, const int32_t* ids, int
   });
 }
 
+int32_t lokahi_service_mlx_policy_version(void) { return 1; }
+
 int lokahi_service_create(const char* config_json, size_t length, lokahi_service** out_service) {
   return guarded([&] {
     if (config_json == nullptr || out_service == nullptr) throw std::invalid_argument("null argument");

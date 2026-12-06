@@ -58,13 +58,24 @@ struct LoadedModel {
       : identity(id),
         model(load_model(id.directory, options)),
         tokenizer(Tokenizer::load(id.directory + "/tokenizer.json")),
-        chat_template(load_chat_template(id.directory, &context)) {}
+        chat_template(load_chat_template(id.directory, &context)) {
+    if (id.enable_thinking.has_value()) context.flags.emplace("enable_thinking", *id.enable_thinking);
+    if (id.match_mlx_eos && !context.eos_token.empty()) {
+      tokenizer_eos_id = tokenizer.token_to_id(context.eos_token);
+    }
+  }
+
+  bool is_eos(int32_t token) const {
+    const auto& model_eos = model->eos_token_ids();
+    return token == tokenizer_eos_id || std::find(model_eos.begin(), model_eos.end(), token) != model_eos.end();
+  }
 
   ServiceModel identity;
   std::unique_ptr<Model> model;
   Tokenizer tokenizer;
   ChatTemplateContext context;  // filled by load_chat_template, so declared before it
   ChatTemplate chat_template;
+  int32_t tokenizer_eos_id = -1;
   std::vector<bool> busy;  // the batched worker's sequences in use (worker thread only)
 };
 
@@ -107,6 +118,8 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
     model.artifact_digest = entry.at("artifact_digest").as_string();
     model.adapter_id = entry.string_or("adapter_id", "");
     model.directory = entry.at("directory").as_string();
+    if (const Json* thinking = entry.find("enable_thinking")) model.enable_thinking = thinking->as_bool();
+    if (const Json* match_eos = entry.find("match_mlx_eos")) model.match_mlx_eos = match_eos->as_bool();
     options.models.push_back(std::move(model));
   }
   LK_CHECK(!options.models.empty(), "service config lists no models");
@@ -351,14 +364,17 @@ struct Service::Impl {
 
     // Takes a generated token; false once generation must stop after it.
     bool on_token(int32_t token) {
-      pending += text.push(token);
-      ++pending_tokens;
+      const bool terminal_eos = r.model->identity.match_mlx_eos && r.model->is_eos(token);
+      if (!terminal_eos) {
+        pending += text.push(token);
+        ++pending_tokens;
+      }
       if (r.cancelled) return false;
       if (unix_ms() >= r.start.deadline_unix_ms) {
         deadline_hit = true;
         return false;
       }
-      if (text.stopped()) return false;
+      if (terminal_eos || text.stopped()) return false;
       if ((now_seconds() - last_flush) * 1000.0 >= self.options.text_flush_ms || pending.size() >= kMaxDeltaBytes) {
         flush();
       }
@@ -382,14 +398,13 @@ struct Service::Impl {
       }
       pending += text.finish();
       flush();
-      const auto& eos = r.model->model->eos_token_ids();
-      const bool at_eos = !tokens.empty() && std::find(eos.begin(), eos.end(), tokens.back()) != eos.end();
+      const bool at_eos = !tokens.empty() && r.model->is_eos(tokens.back());
       Outcome out = self.base_outcome(r);
       out.status = "completed";
       out.finish_reason =
           text.stopped() || at_eos || generated < r.start.objective.max_output_tokens ? "stop" : "length";
       out.output_text = text.text();
-      out.completion_tokens = generated;
+      out.completion_tokens = generated - (r.model->identity.match_mlx_eos && at_eos ? 1 : 0);
       out.metrics = self.metrics(r, queue_ms, timing);
       return out;
     }
@@ -560,8 +575,7 @@ struct Service::Impl {
     const auto& times = slot.timing.token_times;
     slot.timing.decode_seconds = times.back() - times.front();
     const bool more = slot.g->on_token(token);
-    const auto& eos = slot.r->model->model->eos_token_ids();
-    const bool at_eos = std::find(eos.begin(), eos.end(), token) != eos.end();
+    const bool at_eos = slot.r->model->is_eos(token);
     return more && !at_eos && static_cast<int64_t>(slot.tokens.size()) < slot.r->start.objective.max_output_tokens;
   }
 
