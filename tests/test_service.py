@@ -231,6 +231,34 @@ def test_thinking_setting_applies_to_the_model_template(native_cli, tiny, tmp_pa
     assert receipt["output_text"] == reference.decode(tokens, skip_special_tokens=True)
 
 
+@pytest.mark.parametrize("backend,max_sequences", [("cpu", 1), ("metal", 2)])
+def test_mlx_eos_stops_and_is_excluded_from_usage(native_cli, tiny, tmp_path, backend, max_sequences):
+    from shutil import copytree
+
+    if backend == "metal":
+        _metal_or_skip()
+    directory, _, reference = tiny
+    prompt, tokens, _ = _expected_greedy(tiny, 16)
+    model_eos = reference.token_to_id(EOS_TOKEN)
+    end = next(i for i, token in enumerate(tokens) if i > 0 and token != model_eos
+               and token not in tokens[:i] and reference.id_to_token(token) is not None)
+    fixture = tmp_path / "model"
+    copytree(directory, fixture)
+    tokenizer_config = fixture / "tokenizer_config.json"
+    config = json.loads(tokenizer_config.read_text())
+    config["eos_token"] = reference.id_to_token(tokens[end])
+    tokenizer_config.write_text(json.dumps(config))
+
+    settings = _config(tmp_path / "c.json", fixture, backend=backend, max_sequences=max_sequences,
+                       models=[dict(MODEL, directory=str(fixture), match_mlx_eos=True)])
+    server = _serve(native_cli, settings, [_start("req-mlx-eos")])
+    receipt = server.streams.receipt("req-mlx-eos")
+    assert receipt["status"] == "completed" and receipt["finish_reason"] == "stop", receipt
+    assert receipt["output_text"] == reference.decode(tokens[:end], skip_special_tokens=True)
+    assert receipt["usage"] == {"prompt_tokens": len(prompt), "completion_tokens": end,
+                                "total_tokens": len(prompt) + end}
+
+
 def test_service_config_sets_the_kv_cache(native_cli, tiny, tmp_path):
     # "kv_cache" reaches the model loader: FP16 keys and values (the CPU
     # rounds them as Metal stores them) give the same greedy text here, and an

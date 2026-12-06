@@ -41,7 +41,9 @@ proxy.
 request must name: `id`, `revision`, `artifact_digest`, and optionally
 `adapter_id`. It also gives each model's snapshot directory. Set the optional
 per-model boolean `enable_thinking` when the host needs to match its MLX chat
-template policy. An omitted setting uses the snapshot's template default. See
+template policy. An omitted setting uses the snapshot's template default.
+Enable `match_mlx_eos` to stop at the tokenizer or model EOS token and omit
+that terminal token from completion usage. See
 `native/engine/include/lokahi/lokahi.h`. The service compares the digest it
 is given; verifying the artifact against it is still the host's job.
 
