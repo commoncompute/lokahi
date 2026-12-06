@@ -39,7 +39,9 @@ proxy.
 
 `configJSON` lists the models the service may run, by the exact identity a
 request must name: `id`, `revision`, `artifact_digest`, and optionally
-`adapter_id`. It also gives each model's snapshot directory. See
+`adapter_id`. It also gives each model's snapshot directory. Set the optional
+per-model boolean `enable_thinking` when the host needs to match its MLX chat
+template policy. An omitted setting uses the snapshot's template default. See
 `native/engine/include/lokahi/lokahi.h`. The service compares the digest it
 is given; verifying the artifact against it is still the host's job.
 

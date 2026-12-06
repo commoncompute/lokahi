@@ -58,7 +58,9 @@ struct LoadedModel {
       : identity(id),
         model(load_model(id.directory, options)),
         tokenizer(Tokenizer::load(id.directory + "/tokenizer.json")),
-        chat_template(load_chat_template(id.directory, &context)) {}
+        chat_template(load_chat_template(id.directory, &context)) {
+    if (id.enable_thinking.has_value()) context.flags.emplace("enable_thinking", *id.enable_thinking);
+  }
 
   ServiceModel identity;
   std::unique_ptr<Model> model;
@@ -107,6 +109,7 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
     model.artifact_digest = entry.at("artifact_digest").as_string();
     model.adapter_id = entry.string_or("adapter_id", "");
     model.directory = entry.at("directory").as_string();
+    if (const Json* thinking = entry.find("enable_thinking")) model.enable_thinking = thinking->as_bool();
     options.models.push_back(std::move(model));
   }
   LK_CHECK(!options.models.empty(), "service config lists no models");
