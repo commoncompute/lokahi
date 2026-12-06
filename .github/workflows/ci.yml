@@ -47,6 +47,10 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          # The pinned MLX 0.32.3 oracle has macOS arm64 wheels for Python 3.13.
+          python-version: "3.13"
       - name: Build native engine with Metal
         run: |
           cmake -S native/engine -B build/engine -DCMAKE_BUILD_TYPE=Release -DLOKAHI_METAL=ON
@@ -66,7 +70,7 @@ jobs:
         env:
           LOKAHI_NATIVE_BUILD_DIR: build/engine
         run: |
-          python3 -m venv .venv
+          python -m venv .venv
           .venv/bin/pip install numpy pytest tokenizers==0.23.3
           PYTHONPATH=src .venv/bin/python -m pytest -q tests/test_native_engine.py tests/test_mtp.py tests/test_gemma3_vision.py tests/test_gemma4_vision.py tests/test_tokenizer.py tests/test_tokenizer_bytelevel.py tests/test_c_abi.py tests/test_sampling.py
       - name: Metal backend vs oracles (when the runner exposes a Metal device)
@@ -95,7 +99,7 @@ jobs:
           # separate venv keeps their dependencies away from the pinned
           # tokenizers the other steps use. MLX-VLM goes in without its
           # server and dataset dependencies, which the models never import.
-          python3 -m venv .venv-mlx
+          python -m venv .venv-mlx
           .venv-mlx/bin/pip install numpy pytest Pillow requests mlx==0.32.3 mlx-metal==0.32.3 mlx-lm==0.32.0 \
             transformers==5.20.0
           .venv-mlx/bin/pip install --no-deps mlx-vlm==0.4.4
