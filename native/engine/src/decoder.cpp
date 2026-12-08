@@ -79,6 +79,11 @@ bool is_qwen2_5_vl(const Json& raw) {
   return type == "qwen2_5_vl" || type == "qwen2_5_vl_text" || type == "qwen2_vl" || type == "qwen2_vl_text";
 }
 
+bool is_glm_ocr(const Json& raw) {
+  const std::string type = model_type(raw);
+  return type == "glm_ocr" || type == "glm_ocr_text";
+}
+
 // `rope`'s mrope_section (temporal, rows, columns), or `section`, the
 // references' default, when it names none.
 std::vector<int> mrope_section(const Json& rope, const std::string& arch, std::vector<int> section) {
@@ -951,9 +956,25 @@ DecoderConfig qwen2_5_vl_config(const Json& raw) {
   return c;
 }
 
+DecoderConfig glm_ocr_text_config(const Json& raw) {
+  const Json& cfg = text_config(raw);
+  DecoderConfig c = llama_family_config(cfg, "glm_ocr");
+  const Json& rope = vl_rope_parameters(cfg, c.architecture, 1e4, c);
+  LK_CHECK(rope.string_or("rope_type", "default") == "default" && c.rope_scaling.kind == RopeScaling::Kind::None &&
+               rope.number_or("partial_rotary_factor", 1.0) == 1.0,
+           "glm_ocr: expected full, unscaled rotary positions");
+  LK_CHECK(c.head_dim > 0 && c.head_dim % 2 == 0 && std::isfinite(c.rope_theta) && c.rope_theta > 0,
+           "glm_ocr: invalid rotary head dimensions or frequency base");
+  c.sandwich_norms = true;
+  c.rope_even_odd = true;
+  c.rope_axes = chunked_mrope_axes(rope, c.architecture, c.head_dim, {16, 24, 24});
+  c.eos_token_ids = eos_ids(raw, cfg);
+  return c;
+}
+
 bool is_supported_decoder(const Json& raw) {
   return is_gemma3(raw) || is_gemma4(raw) || is_llama_family(raw) || is_deepseek(raw) || is_qwen3_5(raw) ||
-         is_qwen3_vl(raw) || is_qwen2_5_vl(raw) || is_muse_glimmer(raw);
+         is_qwen3_vl(raw) || is_qwen2_5_vl(raw) || is_glm_ocr(raw) || is_muse_glimmer(raw);
 }
 
 DecoderConfig DecoderConfig::from_json(const Json& raw) {
@@ -961,13 +982,14 @@ DecoderConfig DecoderConfig::from_json(const Json& raw) {
            "unsupported architecture '" + model_type(raw) +
                "'; this build supports gemma3, gemma4, llama, mistral, qwen2, qwen3, qwen3_moe, gpt_oss, glm4_moe, "
                "glm4_moe_lite, deepseek_v2, deepseek_v3, qwen3_5, qwen3_5_moe, qwen3_next, qwen3_vl, qwen3_vl_moe, "
-               "qwen2_5_vl, qwen2_vl and muse_glimmer text models");
+               "qwen2_5_vl, qwen2_vl, glm_ocr and muse_glimmer text models");
   DecoderConfig c = is_gemma3(raw)       ? gemma3_config(raw)
                     : is_gemma4(raw)     ? gemma4_config(raw)
                     : is_deepseek(raw)   ? deepseek_config(raw)
                     : is_qwen3_5(raw)    ? qwen3_5_config(raw)
                     : is_qwen3_vl(raw)   ? qwen3_vl_config(raw)
                     : is_qwen2_5_vl(raw) ? qwen2_5_vl_config(raw)
+                    : is_glm_ocr(raw)   ? glm_ocr_text_config(raw)
                     : is_muse_glimmer(raw) ? muse_glimmer_config(raw)
                                          : llama_family_config(raw);
   LK_CHECK(static_cast<int>(c.layer_is_sliding.size()) == c.num_layers,
@@ -1283,7 +1305,11 @@ DecoderLayer bind_layer(const DecoderWeights& w, const std::string& base, int i,
   const bool own_kv = !c.shares_kv(i);
   DecoderLayer layer;
   layer.attn_norm = vec(base + ".input_layernorm", c.hidden_size);
-  if (c.sandwich_norms) {
+  if (arch == "glm_ocr") {
+    layer.attn_post_norm = vec(base + ".post_self_attn_layernorm", c.hidden_size);
+    layer.mlp_norm = vec(base + ".post_attention_layernorm", c.hidden_size);
+    layer.mlp_post_norm = vec(base + ".post_mlp_layernorm", c.hidden_size);
+  } else if (c.sandwich_norms) {
     layer.attn_post_norm = vec(base + ".post_attention_layernorm", c.hidden_size);
     layer.mlp_norm = vec(base + ".pre_feedforward_layernorm", c.hidden_size);
     layer.mlp_post_norm = vec(base + ".post_feedforward_layernorm", c.hidden_size);
@@ -1357,8 +1383,17 @@ DecoderLayer bind_layer(const DecoderWeights& w, const std::string& base, int i,
     load_vector(ck, p + base + ".router.per_expert_scale", c.num_experts, layer.per_expert_scale.data());
   }
   if (!c.is_moe(i) || c.experts_beside_mlp) {
-    layer.gate_proj = linear(base + ".mlp.gate_proj");
-    layer.up_proj = linear(base + ".mlp.up_proj");
+    if (arch == "glm_ocr") {
+      const std::string fused = base + ".mlp.gate_up_proj";
+      LK_CHECK(!ck.contains(p + fused + ".bias"), fused + ": unexpected bias");
+      const Linear gate_up = linear(fused);
+      LK_CHECK(gate_up.rows == 2 * inter && gate_up.cols == c.hidden_size, fused + ": shape mismatch");
+      layer.gate_proj = row_slice(gate_up, 0, inter);
+      layer.up_proj = row_slice(gate_up, inter, inter);
+    } else {
+      layer.gate_proj = linear(base + ".mlp.gate_proj");
+      layer.up_proj = linear(base + ".mlp.up_proj");
+    }
     layer.down_proj = linear(base + ".mlp.down_proj");
     LK_CHECK(layer.gate_proj.rows == inter && layer.up_proj.rows == inter && layer.down_proj.cols == inter &&
                  layer.gate_proj.cols == c.hidden_size && layer.up_proj.cols == c.hidden_size &&
@@ -2367,9 +2402,11 @@ class DecoderCpu final : public Model {
       const double angle = static_cast<double>(pos[static_cast<size_t>(axis)]) * f;
       const float cs = static_cast<float>(std::cos(angle));
       const float sn = static_cast<float>(std::sin(angle));
-      const float a = vec[i], b = vec[i + half];
-      vec[i] = a * cs - b * sn;
-      vec[i + half] = b * cs + a * sn;
+      const int left = c_.rope_even_odd ? 2 * i : i;
+      const int right = c_.rope_even_odd ? left + 1 : i + half;
+      const float a = vec[left], b = vec[right];
+      vec[left] = a * cs - b * sn;
+      vec[right] = b * cs + a * sn;
     }
   }
 

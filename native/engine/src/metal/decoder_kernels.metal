@@ -2395,6 +2395,7 @@ struct RopeParams {
   int batched;
   int paged_stride;
   int paged_base;
+  int even_odd;
 };
 
 // A token's (temporal, row, column) RoPE positions.
@@ -2464,12 +2465,14 @@ template <typename KV, bool PAGED = false>
   const device float* src = is_q ? q + (t * p.heads + head) * p.head_dim
                                  : k_in + (t * p.kv_heads + kvh) * p.head_dim;
   const int i = int(tid);
-  float a = src[i];
-  float b = src[i + half_dim];
+  const int left = p.even_odd ? 2 * i : i;
+  const int right = p.even_odd ? left + 1 : i + half_dim;
+  float a = src[left];
+  float b = src[right];
   if (p.qkv_bias != 0) {
     const device float* bias = is_q ? q_bias + head * p.head_dim : k_bias + kvh * p.head_dim;
-    a += bias[i];
-    b += bias[i + half_dim];
+    a += bias[left];
+    b += bias[right];
   }
   float na = a;
   float nb = b;
@@ -2477,8 +2480,8 @@ template <typename KV, bool PAGED = false>
     const float ss = threadgroup_sum(a * a + b * b, scratch, sg, lane, (tpg + 31) / 32);
     const float inv = precise::rsqrt(ss / float(p.head_dim) + p.eps);
     const device float* nw = is_q ? q_norm : k_norm;
-    na = a * inv * (p.offset + nw[i]);
-    nb = b * inv * (p.offset + nw[i + half_dim]);
+    na = a * inv * (p.offset + nw[left]);
+    nb = b * inv * (p.offset + nw[right]);
   }
   float ra, rb;
   if (p.rotary == p.head_dim) {
@@ -2496,15 +2499,15 @@ template <typename KV, bool PAGED = false>
   }
   if (is_q) {
     device float* dst = q + (t * p.heads + head) * p.head_dim;
-    dst[i] = ra;
-    dst[i + half_dim] = rb;
+    dst[left] = ra;
+    dst[right] = rb;
     return;
   }
   const size_t slot = PAGED ? size_t(p.paged_base + t) * p.paged_stride + 2 * kvh * p.head_dim
                              : size_t(kvh * p.capacity + pos % p.capacity) * p.head_dim;
   device KV* kd = k_cache + slot;
-  kd[i] = KV(ra);
-  kd[i + half_dim] = KV(rb);
+  kd[left] = KV(ra);
+  kd[right] = KV(rb);
   const device float* vs = v_in + (t * p.kv_heads + kvh) * p.head_dim;
   device KV* vd = v_cache + slot + (PAGED ? p.head_dim : 0);
   const device float* vb = v_bias + kvh * p.head_dim;

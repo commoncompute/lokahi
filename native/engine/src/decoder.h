@@ -97,6 +97,8 @@ struct DecoderConfig {
   // axis rope_axes[i] (0, 1 or 2). Empty: one position per token. Text
   // tokens' three positions coincide, so text alone sees plain RoPE.
   std::vector<int> rope_axes;
+  // GLM-OCR rotates adjacent channels instead of pairing across the two halves.
+  bool rope_even_odd = false;
   // Qwen3-VL's deepstack: injected images also add rows to the hidden states
   // after the first layers.
   bool deepstack = false;

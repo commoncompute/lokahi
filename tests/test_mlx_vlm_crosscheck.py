@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import subprocess
 from dataclasses import replace
 
 import numpy as np
@@ -38,6 +40,55 @@ SPECS = [
     replace(VISION_TEXT, mlx=False, seed=1),
     replace(VISION_TEXT, model_type="qwen3_5_moe", mlx=False, seed=1),
 ]
+
+
+@pytest.mark.parametrize("backend", os.environ.get("LOKAHI_TEST_BACKENDS", "cpu").split(","))
+def test_native_glm_ocr_text_matches_mlx_vlm(native_cli, tmp_path, backend):
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten
+    from mlx_vlm.models.glm_ocr.config import TextConfig
+    from mlx_vlm.models.glm_ocr.language import LanguageModel
+
+    text = dict(model_type="glm_ocr_text", vocab_size=128, hidden_size=256, head_dim=128,
+                intermediate_size=128, num_hidden_layers=2, num_attention_heads=4, num_key_value_heads=2,
+                eos_token_id=[126, 127], pad_token_id=126, rms_norm_eps=1e-5,
+                rope_parameters=dict(rope_type="default", mrope_section=[16, 24, 24],
+                                     partial_rotary_factor=1.0, rope_theta=10000))
+    quantization = dict(group_size=64, bits=4, mode="affine")
+    config = {"model_type": "glm_ocr", "text_config": text, "quantization": quantization}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    tokens = [2, 5, 9, 33, 100, 7, 7, 3, 11]
+
+    # Run both engines with the same packed weights. Unequal norm weights
+    # and nonzero positions distinguish the four norms and the rotary layout.
+    with mx.stream(mx.cpu):
+        reference = LanguageModel(TextConfig(**text))
+        rng = np.random.default_rng(913)
+        weights = []
+        for name, value in tree_flatten(reference.parameters()):
+            values = rng.normal(0, 0.08, size=value.shape).astype(np.float32)
+            if value.ndim == 1:
+                values += 1
+            weights.append((name, mx.array(values, dtype=mx.bfloat16)))
+        reference.load_weights(weights, strict=True)
+        nn.quantize(reference, **quantization)
+        mx.save_safetensors(str(tmp_path / "model.safetensors"),
+                            {f"language_model.{name}": value
+                             for name, value in tree_flatten(reference.parameters())})
+        reference.update(_float32(reference.parameters()))
+        positions = mx.broadcast_to(mx.arange(len(tokens)), (3, 1, len(tokens)))
+        expected = np.array(reference(mx.array([tokens]), position_ids=positions).logits[0, 3:])
+
+    result = tmp_path / "logits.f32"
+    stdout = subprocess.check_output([
+        str(native_cli), "logits", "--model", str(tmp_path), "--backend", backend,
+        "--tokens", ",".join(map(str, tokens)), "--prefill", "4", "--out", str(result),
+    ], text=True)
+    got = np.fromfile(result, np.float32).reshape(json.loads(stdout)["rows"], -1)
+    tolerance = 2e-4 if backend == "cpu" else 2e-2
+    np.testing.assert_allclose(got, expected, rtol=0, atol=tolerance * np.abs(expected).max())
+    np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))
 
 
 def _image(shape, seed):

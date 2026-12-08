@@ -405,7 +405,7 @@ struct GluMulParams { int count; int silu; };
 struct RopeParams {
   int heads; int kv_heads; int head_dim; int start_pos; int capacity; float eps; float offset; int qk_norm;
   int qkv_bias; int v_norm; int rotary; int mrope; int rope_given; int rope_offset; int first_head; int batched = 0;
-  int paged_stride = 0; int paged_base = 0;
+  int paged_stride = 0; int paged_base = 0; int even_odd = 0;
 };
 struct PerLayerCombineParams { int size; int layers; float eps; float offset; float proj_scale; float input_scale; };
 struct PerLayerGateParams { int size; int layers; int layer; int count; };
@@ -2742,7 +2742,7 @@ class DecoderMetal final : public Model {
                           c_.norm_offset, c_.qk_norm ? 1 : 0, c_.qkv_bias ? 1 : 0, c_.v_norm ? 1 : 0,
                           c_.rotary_dim > 0 ? c_.rotary_dim : G.head_dim, rope_axes_ != nil ? 1 : 0, 0,
                           rope_off, 0, 0, static_cast<int>(paged_->row_half_elements()),
-                          static_cast<int>(paged_->scratch_base())},
+                          static_cast<int>(paged_->scratch_base()), c_.rope_even_odd ? 1 : 0},
           8);
     bind(enc, G.q_bias, 9);
     bind(enc, G.k_bias, 10);
@@ -2783,7 +2783,8 @@ class DecoderMetal final : public Model {
                           c_.rotary_dim > 0 ? c_.rotary_dim : G.head_dim, rope_axes_ != nil ? 1 : 0, given ? 1 : 0,
                           rope_offset_, kv_only ? c_.num_heads : 0, batched_ ? 1 : 0,
                           paged_ ? static_cast<int>(paged_->row_half_elements()) : 0,
-                          paged_ ? static_cast<int>(paged_->scratch_base()) : 0},
+                          paged_ ? static_cast<int>(paged_->scratch_base()) : 0,
+                          c_.rope_even_odd ? 1 : 0},
           8);
     if (batched_) {
       bind(enc, batch_rows_, 0, 14);
