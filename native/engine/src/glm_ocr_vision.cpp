@@ -98,6 +98,70 @@ struct GatedMlp {
   }
 };
 
+#if defined(__APPLE__)
+constexpr int kAttentionScratchFloats = (1 << 20) / sizeof(float);
+
+void attend_tiled(const float* qkv, int patches, int hidden, int heads, float* out) {
+  const int head_dim = hidden / heads;
+  const int stride = 3 * hidden;
+  const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+  const int tile = std::min(64, kAttentionScratchFloats / patches);
+  std::vector<float> scores(static_cast<size_t>(tile) * patches);
+  std::vector<float> exp_scores(static_cast<size_t>(patches));
+  for (int head = 0; head < heads; ++head) {
+    const int offset = head * head_dim;
+    const float* keys = qkv + hidden + offset;
+    const float* values = qkv + 2 * hidden + offset;
+    for (int first = 0; first < patches; first += tile) {
+      const int rows = std::min(tile, patches - first);
+      const float* queries = qkv + static_cast<size_t>(first) * stride + offset;
+      // Score only a tile of query rows. The keys and values are strided
+      // views of the fused projection's [patch, Q/K/V, hidden] buffer.
+      cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, rows, patches, head_dim, scale,
+                  queries, stride, keys, stride, 0.0f, scores.data(), patches);
+      for (int row = 0; row < rows; ++row) {
+        float* logits = scores.data() + static_cast<size_t>(row) * patches;
+        float peak;
+        vDSP_maxv(logits, 1, &peak, patches);
+        const float shift = -peak;
+        vDSP_vsadd(logits, 1, &shift, logits, 1, patches);
+        vvexpf(exp_scores.data(), logits, &patches);
+        float total;
+        vDSP_sve(exp_scores.data(), 1, &total, patches);
+        const float inverse = 1.0f / total;
+        vDSP_vsmul(exp_scores.data(), 1, &inverse, logits, 1, patches);
+      }
+      float* target = out + static_cast<size_t>(first) * hidden + offset;
+      cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasNoTrans, rows, head_dim, patches, 1.0f,
+                  scores.data(), patches, values, stride, 0.0f, target, hidden);
+    }
+  }
+}
+#endif
+
+void attend_full_image(const float* qkv, int64_t patches, int hidden, int heads, float* out, ThreadPool& pool) {
+#if defined(__APPLE__)
+  // Keep the score tile at or below 1 MiB even for unusually wide grids.
+  if (patches >= 32 && patches <= kAttentionScratchFloats && hidden <= std::numeric_limits<int>::max() / 3) {
+    attend_tiled(qkv, static_cast<int>(patches), hidden, heads, out);
+    return;
+  }
+#endif
+  const int head_dim = hidden / heads;
+  const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+  std::vector<int> keys(static_cast<size_t>(patches));
+  std::iota(keys.begin(), keys.end(), 0);
+  pool.parallel_for(static_cast<size_t>(patches * heads), [&](size_t begin, size_t end) {
+    std::vector<float> scores(static_cast<size_t>(patches));
+    for (size_t i = begin; i < end; ++i) {
+      const int64_t row = static_cast<int64_t>(i) / heads;
+      const int64_t head = static_cast<int64_t>(i) % heads;
+      vision::attend_patch_head(qkv, hidden, head_dim, row, head, keys, scale, scores,
+                                out + row * hidden + head * head_dim);
+    }
+  });
+}
+
 struct Block {
   Projection qkv, output;
   GatedMlp mlp;
@@ -302,9 +366,6 @@ std::vector<float> GlmOcrVisionCpu::encode(const Image& image) {
       residual(hidden_size), cosine(static_cast<size_t>(n * d / 2)), sine(cosine.size());
   patch_embed_.apply(vision::rgb_patch_rows(image, patch_, merge_, scale_, mean_, stddev_).data(), n, x.data(), pool_);
   vision::axial_rope_tables(rows, cols, merge_, head_dim_, cosine.data(), sine.data());
-  std::vector<int> keys(static_cast<size_t>(n));
-  std::iota(keys.begin(), keys.end(), 0);
-  const float attention_scale = 1.0f / std::sqrt(static_cast<float>(d));
 
   auto norm_rows = [&](const std::vector<float>& weight, float* out) {
     for (int64_t t = 0; t < n; ++t) rms_norm(x.data() + t * h, weight.data(), h, eps_, out + t * h);
@@ -326,14 +387,7 @@ std::vector<float> GlmOcrVisionCpu::encode(const Image& image) {
         }
       }
     }
-    pool_.parallel_for(static_cast<size_t>(n * heads_), [&](size_t begin, size_t end) {
-      std::vector<float> scores(static_cast<size_t>(n));
-      for (size_t i = begin; i < end; ++i) {
-        const int64_t t = static_cast<int64_t>(i) / heads_, head = static_cast<int64_t>(i) % heads_;
-        vision::attend_patch_head(qkv.data(), h, d, t, head, keys, attention_scale, scores,
-                                  attention.data() + t * h + head * d);
-      }
-    });
+    attend_full_image(qkv.data(), n, hidden_, heads_, attention.data(), pool_);
     block.output.apply(attention.data(), n, residual.data(), pool_);
     add_residual();
     norm_rows(block.norm2, normalized.data());

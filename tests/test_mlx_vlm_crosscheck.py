@@ -91,7 +91,8 @@ def test_native_glm_ocr_text_matches_mlx_vlm(native_cli, tmp_path, backend):
     np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))
 
 
-def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path):
+@pytest.mark.parametrize("height,width", [(16, 24), (32, 40)], ids=["small-grid", "partial-attention-tile"])
+def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path, height, width):
     import mlx.core as mx
     from mlx.utils import tree_flatten
     from mlx_vlm.models.glm_ocr.config import ModelConfig, TextConfig, VisionConfig
@@ -111,14 +112,20 @@ def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path):
     }))
     (tmp_path / "processor_config.json").write_text(json.dumps({"image_processor": {"image_mean": mean}}))
     rng = np.random.default_rng(894)
-    # Exercise more than one Apple Accelerate weight tile with this patch grid.
-    image = rng.integers(0, 256, (24, 32, 3), dtype=np.uint8)
+    image = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
     ppm = tmp_path / "image.ppm"
-    ppm.write_bytes(b"P6\n32 24\n255\n" + image.tobytes())
+    ppm.write_bytes(f"P6\n{width} {height}\n255\n".encode() + image.tobytes())
     frames = (image.astype(np.float32) / 255 - np.array(mean, np.float32)) / np.array(stddev, np.float32)
-    patches = frames.reshape(3, 2, 4, 4, 2, 4, 3).transpose(0, 3, 1, 4, 6, 2, 5)
-    patches = np.repeat(patches.reshape(48, 3, 1, 4, 4), 2, axis=2).reshape(48, -1)
-    image_tokens = 12
+    patch_size = tower["patch_size"]
+    merge = tower["spatial_merge_size"]
+    grid_height, grid_width = height // patch_size, width // patch_size
+    patch_count = grid_height * grid_width
+    # MLX reads merged groups in row order, with the RGB channels first in each patch.
+    patches = frames.reshape(
+        grid_height // merge, merge, patch_size, grid_width // merge, merge, patch_size, 3,
+    ).transpose(0, 3, 1, 4, 6, 2, 5).reshape(patch_count, 3, 1, patch_size, patch_size)
+    patches = np.repeat(patches, tower["temporal_patch_size"], axis=2).reshape(patch_count, -1)
+    image_tokens = patch_count // (merge * merge)
     tokens = [2, 5] + [122] * image_tokens + [11, 3]
 
     with mx.stream(mx.cpu):
@@ -139,7 +146,7 @@ def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path):
                 weights[f"{prefix}.{name}"] = tensor
             module.load_weights(values, strict=True)
         mx.save_safetensors(str(tmp_path / "model.safetensors"), weights)
-        grid = mx.array([[1, 6, 8]])
+        grid = mx.array([[1, grid_height, grid_width]])
         features = vision(mx.array(patches), grid)
         expected_features = np.array(features)
         ids = mx.array([tokens])
