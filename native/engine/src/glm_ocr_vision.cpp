@@ -6,6 +6,13 @@
 #include <limits>
 #include <numeric>
 
+#if defined(__APPLE__)
+#if __ENVIRONMENT_MAC_OS_X_VERSION_MIN_REQUIRED__ >= 130300
+#define ACCELERATE_NEW_LAPACK 1
+#endif
+#include <Accelerate/Accelerate.h>
+#endif
+
 #include "common.h"
 #include "thread_pool.h"
 #include "vision_kernels.h"
@@ -36,9 +43,40 @@ struct Projection {
   std::vector<float> bias;
 
   void apply(const float* x, int64_t n, float* y, ThreadPool& pool) const {
-    matmul(weight, x, n, y, pool);
+#if defined(__APPLE__)
+    if (n >= 32 && n <= std::numeric_limits<int>::max() &&
+        weight.rows <= std::numeric_limits<int>::max() && weight.cols <= std::numeric_limits<int>::max()) {
+      apply_accelerate(x, static_cast<int>(n), y, pool);
+    } else
+#endif
+    {
+      matmul(weight, x, n, y, pool);
+    }
     if (!bias.empty()) add_rows(y, bias, n);
   }
+
+#if defined(__APPLE__)
+ private:
+  void apply_accelerate(const float* x, int n, float* y, ThreadPool& pool) const {
+    const int rows = static_cast<int>(weight.rows);
+    const int cols = static_cast<int>(weight.cols);
+    // Weight tiles are dequantized once per projection. Keep the extra
+    // scratch near 1 MiB and write each tile into the strided output.
+    constexpr int scratch_floats = (1 << 20) / sizeof(float);
+    const int tile = std::clamp(scratch_floats / cols, 1, std::min(rows, 128));
+    std::vector<float> weights(static_cast<size_t>(tile) * cols);
+    for (int64_t first = 0; first < rows; first += tile) {
+      const int count = static_cast<int>(std::min<int64_t>(tile, rows - first));
+      pool.parallel_for(static_cast<size_t>(count), [&](size_t begin, size_t end) {
+        for (size_t row = begin; row < end; ++row) {
+          dequantize_row(weight, first + static_cast<int64_t>(row), weights.data() + row * cols);
+        }
+      }, 8);
+      cblas_sgemm(CblasRowMajor, CblasNoTrans, CblasTrans, n, count, cols, 1.0f, x, cols,
+                  weights.data(), cols, 0.0f, y + first, rows);
+    }
+  }
+#endif
 };
 
 struct GatedMlp {

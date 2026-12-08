@@ -102,7 +102,7 @@ def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path):
                 intermediate_size=64, num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
                 rope_parameters=dict(rope_type="default", mrope_section=[2, 3, 3]))
     tower = dict(model_type="glm_ocr_vision", hidden_size=32, out_hidden_size=32, depth=2, num_heads=4,
-                 intermediate_size=64, patch_size=4, temporal_patch_size=2, spatial_merge_size=2)
+                 intermediate_size=160, patch_size=4, temporal_patch_size=2, spatial_merge_size=2)
     config = dict(model_type="glm_ocr", image_token_id=122, text_config=text, vision_config=tower)
     (tmp_path / "config.json").write_text(json.dumps(config))
     mean, stddev = [0.25, 0.4, 0.55], [0.2, 0.3, 0.4]
@@ -111,13 +111,15 @@ def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path):
     }))
     (tmp_path / "processor_config.json").write_text(json.dumps({"image_processor": {"image_mean": mean}}))
     rng = np.random.default_rng(894)
-    image = rng.integers(0, 256, (16, 24, 3), dtype=np.uint8)
+    # Exercise more than one Apple Accelerate weight tile with this patch grid.
+    image = rng.integers(0, 256, (24, 32, 3), dtype=np.uint8)
     ppm = tmp_path / "image.ppm"
-    ppm.write_bytes(b"P6\n24 16\n255\n" + image.tobytes())
+    ppm.write_bytes(b"P6\n32 24\n255\n" + image.tobytes())
     frames = (image.astype(np.float32) / 255 - np.array(mean, np.float32)) / np.array(stddev, np.float32)
-    patches = frames.reshape(2, 2, 4, 3, 2, 4, 3).transpose(0, 3, 1, 4, 6, 2, 5)
-    patches = np.repeat(patches.reshape(24, 3, 1, 4, 4), 2, axis=2).reshape(24, -1)
-    tokens = [2, 5] + [122] * 6 + [11, 3]
+    patches = frames.reshape(3, 2, 4, 4, 2, 4, 3).transpose(0, 3, 1, 4, 6, 2, 5)
+    patches = np.repeat(patches.reshape(48, 3, 1, 4, 4), 2, axis=2).reshape(48, -1)
+    image_tokens = 12
+    tokens = [2, 5] + [122] * image_tokens + [11, 3]
 
     with mx.stream(mx.cpu):
         vision_config = VisionConfig(**tower)
@@ -137,12 +139,12 @@ def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path):
                 weights[f"{prefix}.{name}"] = tensor
             module.load_weights(values, strict=True)
         mx.save_safetensors(str(tmp_path / "model.safetensors"), weights)
-        grid = mx.array([[1, 4, 6]])
+        grid = mx.array([[1, 6, 8]])
         features = vision(mx.array(patches), grid)
         expected_features = np.array(features)
         ids = mx.array([tokens])
         embeddings = language.model.embed_tokens(ids)
-        embeddings = mx.concatenate((embeddings[:, :2], features[None], embeddings[:, 8:]), axis=1)
+        embeddings = mx.concatenate((embeddings[:, :2], features[None], embeddings[:, 2 + image_tokens:]), axis=1)
         positions, _ = language.get_rope_index(ids, image_grid_thw=grid)
         expected = np.array(language(ids, inputs_embeds=embeddings, position_ids=positions).logits[0, -2:])
 
@@ -158,7 +160,7 @@ def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path):
 
     result = tmp_path / "logits.f32"
     subprocess.run([str(native_cli), "logits", *flags, "--tokens", ",".join(map(str, tokens)),
-                    "--prefill", "9", "--out", str(result)], check=True, capture_output=True)
+                    "--prefill", str(len(tokens) - 1), "--out", str(result)], check=True, capture_output=True)
     got = np.fromfile(result, np.float32).reshape(expected.shape)
     np.testing.assert_allclose(got, expected, rtol=0, atol=3e-4 * np.abs(expected).max())
     np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))

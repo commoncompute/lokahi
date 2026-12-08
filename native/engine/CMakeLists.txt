@@ -96,6 +96,9 @@ target_include_directories(lokahi_core
   PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
 find_package(Threads REQUIRED)
 target_link_libraries(lokahi_core PUBLIC Threads::Threads)
+if(APPLE)
+  target_link_libraries(lokahi_core PUBLIC "-framework Accelerate")
+endif()
 if(LOKAHI_METAL)
   target_compile_definitions(lokahi_core PUBLIC LOKAHI_WITH_METAL=1)
   set_source_files_properties(src/governor_darwin.mm src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm src/metal/metal_weight_io.mm
