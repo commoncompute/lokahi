@@ -469,11 +469,11 @@ Start read_start(const Value& v) {
         {"schema_version", "message_type", "request_id", "task_id", "operation", "runtime_revision",
          "created_at_unix_ms", "deadline_unix_ms", "model", "messages", "sampling", "objective", "memory",
          "deployment_mode"},
-        {"cache_namespace", "conversation_id"});
+        {"image", "cache_namespace", "conversation_id"});
   Start s;
   s.request_id = as_identifier(field(v, "request_id"), "request_id");
   s.task_id = as_identifier(field(v, "task_id"), "task_id");
-  s.operation = as_enum(field(v, "operation"), {"llm.generate"}, "operation must be llm.generate");
+  s.operation = as_enum(field(v, "operation"), {"llm.generate", "vlm.generate"}, "unsupported start operation");
   s.runtime_revision = as_string(field(v, "runtime_revision"), "runtime_revision", 1, 64);
   if (!lower_hex(s.runtime_revision, 64)) reject("runtime_revision must be 64 lowercase hex characters");
   s.created_at_unix_ms = as_integer(field(v, "created_at_unix_ms"), "created_at_unix_ms", 0);
@@ -495,6 +495,21 @@ Start read_start(const Value& v) {
     content += code_points(message.content);
   }
   if (content > kMaxCombinedContent) reject("combined message content exceeds 524288 characters");
+  const Value* image = member(v, "image");
+  if (s.operation == "vlm.generate") {
+    if (image == nullptr || s.messages.size() != 1 || s.messages.front().role != "user") {
+      reject("vlm.generate requires one image and one user message");
+    }
+    exact(*image, "image", {"format", "width", "height", "byte_length"});
+    as_enum(field(*image, "format"), {"rgb8"}, "image.format must be rgb8");
+    const auto width = as_integer(field(*image, "width"), "image.width", 1, kMaxImageBytes / 3);
+    const auto height = as_integer(field(*image, "height"), "image.height", 1, kMaxImageBytes / 3);
+    const auto length = as_integer(field(*image, "byte_length"), "image.byte_length", 3, kMaxImageBytes);
+    if (width * height * 3 != length) reject("image.byte_length must be width * height * 3");
+    s.image = ImageDescriptor{static_cast<int32_t>(width), static_cast<int32_t>(height), length};
+  } else if (image != nullptr) {
+    reject("llm.generate does not take an image");
+  }
   s.sampling = read_sampling(field(v, "sampling"));
   s.objective = read_objective(field(v, "objective"));
   s.memory = read_memory(field(v, "memory"));
@@ -903,6 +918,12 @@ std::string encode(const Start& s) {
   }
   memory.string("ssd_offload", s.memory.ssd_offload).close();
   w.string("deployment_mode", s.deployment_mode);
+  if (s.image) {
+    w.key("image");
+    ObjectWriter image(out);
+    image.string("format", "rgb8").integer("width", s.image->width).integer("height", s.image->height);
+    image.integer("byte_length", s.image->byte_length).close();
+  }
   if (s.cache_namespace) w.string("cache_namespace", *s.cache_namespace);
   if (s.conversation_id) w.string("conversation_id", *s.conversation_id);
   w.close();

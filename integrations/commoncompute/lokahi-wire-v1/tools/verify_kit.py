@@ -149,12 +149,13 @@ def _validate_start(value: Mapping[str, Any]) -> None:
             "runtime_revision", "created_at_unix_ms", "deadline_unix_ms", "model",
             "messages", "sampling", "objective", "memory", "deployment_mode",
         ),
-        optional=("cache_namespace", "conversation_id"),
+        optional=("image", "cache_namespace", "conversation_id"),
     )
     _identifier(value["request_id"], "request_id")
     _identifier(value["task_id"], "task_id")
-    if value["operation"] != "llm.generate":
-        raise ContractError("operation must be llm.generate")
+    operation = value["operation"]
+    if operation not in ("llm.generate", "vlm.generate"):
+        raise ContractError("unsupported start operation")
     runtime = _string(value["runtime_revision"], "runtime_revision", maximum=64)
     if RUNTIME_REVISION.fullmatch(runtime) is None:
         raise ContractError("runtime_revision must be 64 lowercase hex characters")
@@ -175,6 +176,19 @@ def _validate_start(value: Mapping[str, Any]) -> None:
         total_content += len(content)
     if total_content > 524288:
         raise ContractError("combined message content exceeds 524288 characters")
+    if operation == "vlm.generate":
+        if "image" not in value or len(messages) != 1 or messages[0]["role"] != "user":
+            raise ContractError("vlm.generate requires one image and one user message")
+        image = _object(value["image"], "image")
+        _exact(image, name="image", required=("format", "width", "height", "byte_length"))
+        maximum = 16 * 1024 * 1024
+        width = _integer(image["width"], "image.width", minimum=1, maximum=maximum // 3)
+        height = _integer(image["height"], "image.height", minimum=1, maximum=maximum // 3)
+        length = _integer(image["byte_length"], "image.byte_length", minimum=3, maximum=maximum)
+        if image["format"] != "rgb8" or length != width * height * 3:
+            raise ContractError("image must be tightly packed rgb8")
+    elif "image" in value:
+        raise ContractError("llm.generate does not take an image")
 
     sampling = _object(value["sampling"], "sampling")
     _exact(sampling, name="sampling", required=("temperature", "top_p", "seed", "stop"))

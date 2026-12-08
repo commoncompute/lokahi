@@ -22,6 +22,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,6 +44,7 @@ struct ServiceModel {
   std::string directory;   // Hugging Face snapshot (config, safetensors, tokenizer, chat template)
   std::optional<bool> enable_thinking;  // omitted leaves the snapshot's template default
   bool match_mlx_eos = false;           // honor tokenizer EOS and omit terminal EOS from completion usage
+  bool accepts_rgb_images = false;      // load the snapshot's image encoder
 };
 
 struct ServiceOptions {
@@ -74,7 +76,7 @@ struct ServiceOptions {
   Tuning tuning;                 // LoadOptions::tuning
 
   // {"models": [{"id", "revision", "artifact_digest", "adapter_id"?, "directory",
-  //              "enable_thinking"?, "match_mlx_eos"?}],
+  //              "enable_thinking"?, "match_mlx_eos"?, "accepts_rgb_images"?}],
   //  "backend"?, "max_context"?, "kv_cache"?, "kv_page_layout"?, "kv_center_keys"?, "kv_orthogonal_sketch"?, "kv_fp16_tail"?,
   //  "kv_fp16_layers"?, "prefill_f32_inputs"?, "queue_limit"?, "max_sequences"?, "text_flush_ms"?,
   //  "runtime_revision"?, "tuning"? (an object of Tuning's fields)}
@@ -101,7 +103,7 @@ class Service {
   // Admits a start document. Throws wire::ContractError when the document is
   // invalid or its request_id is already in flight: no receipt can be
   // addressed then. Every other outcome, rejection included, reaches `sink`.
-  void start(std::string_view document, EnvelopeSink sink);
+  void start(std::string_view document, EnvelopeSink sink, std::span<const uint8_t> rgb = {});
 
   // Applies a cancel or drain control; throws wire::ContractError when the
   // document is invalid. Cancelling an unknown or finished request does

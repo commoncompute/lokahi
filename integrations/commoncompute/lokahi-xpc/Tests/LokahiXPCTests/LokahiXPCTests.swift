@@ -164,6 +164,46 @@ final class LokahiXPCTests: XCTestCase {
         return result
     }
 
+    func testStreamsAnImageAcrossXPC() throws {
+        guard let fixturePath = ProcessInfo.processInfo.environment["LOKAHI_XPC_IMAGE_TEST_FIXTURE"] else {
+            throw XCTSkip("set LOKAHI_XPC_IMAGE_TEST_FIXTURE to a checked OCR fixture")
+        }
+        let fixtureURL = URL(fileURLWithPath: fixturePath)
+        let fixture = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: fixtureURL)) as? [String: Any])
+        let rawPath = try XCTUnwrap(fixture["rgb"] as? String)
+        let rgb = try Data(contentsOf: fixtureURL.deletingLastPathComponent().appendingPathComponent(rawPath))
+        let width = try XCTUnwrap(fixture["width"] as? Int)
+        let height = try XCTUnwrap(fixture["height"] as? Int)
+        let expected = try XCTUnwrap(fixture["expected_text"] as? String)
+        let promptTokens = try XCTUnwrap(fixture["expected_prompt_tokens"] as? Int)
+        let requestID = "req-xpc-rgb"
+        var document = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: startDocument(requestID, maxOutputTokens: 32)) as? [String: Any])
+        document["operation"] = "vlm.generate"
+        document["image"] = ["format": "rgb8", "width": width, "height": height, "byte_length": rgb.count]
+        document["messages"] = [["role": "user", "content": "Text Recognition:"]]
+        let request = try JSONSerialization.data(withJSONObject: document)
+        let connection = NSXPCConnection(listenerEndpoint: try XCTUnwrap(listener).endpoint)
+        defer { connection.invalidate() }
+        connection.remoteObjectInterface = LokahiXPCInterfaceV1.imageService()
+        connection.resume()
+        let proxy = try XCTUnwrap(connection.remoteObjectProxyWithErrorHandler { error in
+            XCTFail("Image XPC connection error: \(error)")
+        } as? LokahiImageServiceV1)
+        let sink = CollectingSink()
+        XCTAssertNotNil(call { proxy.startLokahiImage(request, rgb: rgb.dropLast(), eventSink: sink, reply: $0) })
+        XCTAssertTrue(sink.kinds(requestID).isEmpty)
+        let done = sink.expectReceipt(requestID, self)
+        XCTAssertNil(call { proxy.startLokahiImage(request, rgb: rgb, eventSink: sink, reply: $0) })
+        wait(for: [done], timeout: 120)
+        let receipt = try XCTUnwrap(sink.receipt(requestID))
+        XCTAssertEqual(receipt.status, .completed)
+        XCTAssertEqual(receipt.outputText, expected)
+        XCTAssertEqual(sink.text(requestID), expected)
+        XCTAssertEqual(receipt.usage.promptTokens, promptTokens)
+        XCTAssertTrue(sink.violations.isEmpty)
+    }
+
     func testCompletesARequestOverXPC() throws {
         let (connection, proxy) = connect()
         defer { connection.invalidate() }

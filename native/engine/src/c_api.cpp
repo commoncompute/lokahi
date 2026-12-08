@@ -344,11 +344,18 @@ int lokahi_service_create(const char* config_json, size_t length, lokahi_service
 
 int lokahi_service_start(lokahi_service* service, const char* request, size_t length, lokahi_envelope_fn sink,
                          void* context) {
+  return lokahi_service_start_rgb(service, request, length, nullptr, 0, sink, context);
+}
+
+int lokahi_service_start_rgb(lokahi_service* service, const char* request, size_t length,
+                             const uint8_t* pixels, size_t pixel_bytes, lokahi_envelope_fn sink, void* context) {
   return guarded([&] {
-    if (service == nullptr || request == nullptr || sink == nullptr) throw std::invalid_argument("null argument");
+    if (service == nullptr || request == nullptr || sink == nullptr || (pixels == nullptr && pixel_bytes > 0)) {
+      throw std::invalid_argument("null argument");
+    }
     service->service->start(std::string_view(request, length), [sink, context](const std::string& envelope) {
       sink(context, envelope.data(), envelope.size());
-    });
+    }, std::span<const uint8_t>(pixels, pixel_bytes));
   });
 }
 

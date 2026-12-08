@@ -253,6 +253,11 @@ int lokahi_service_create(const char* config_json, size_t length, lokahi_service
 int lokahi_service_start(lokahi_service* service, const char* request, size_t length, lokahi_envelope_fn sink,
                          void* context);
 
+/* Starts an image request with a packed RGB8 attachment. JSON describes the
+ * already resized image. The service copies the bytes before returning. */
+int lokahi_service_start_rgb(lokahi_service* service, const char* request, size_t length,
+                             const uint8_t* pixels, size_t pixel_bytes, lokahi_envelope_fn sink, void* context);
+
 /* Applies a cancel or drain control document. Cancelling an unknown or
  * finished request does nothing. */
 int lokahi_service_control(lokahi_service* service, const char* control, size_t length);

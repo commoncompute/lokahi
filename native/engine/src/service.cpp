@@ -25,6 +25,7 @@
 #include "model.h"
 #include "text_stream.h"
 #include "tokenizer.h"
+#include "vision.h"
 #include "wire.h"
 
 namespace lokahi {
@@ -68,6 +69,10 @@ struct LoadedModel {
     if (id.match_mlx_eos && !context.eos_token.empty()) {
       tokenizer_eos_id = tokenizer.token_to_id(context.eos_token);
     }
+    if (id.accepts_rgb_images) {
+      vision = VisionEncoder::load(id.directory, "auto", options.cpu_threads);
+      LK_CHECK(vision != nullptr, "service: the configured image model has no vision encoder");
+    }
   }
 
   bool is_eos(int32_t token) const {
@@ -80,6 +85,7 @@ struct LoadedModel {
   Tokenizer tokenizer;
   ChatTemplateContext context;  // filled by load_chat_template, so declared before it
   ChatTemplate chat_template;
+  std::unique_ptr<VisionEncoder> vision;
   int32_t tokenizer_eos_id = -1;
   std::vector<bool> busy;  // the batched worker's sequences in use (worker thread only)
 };
@@ -92,6 +98,7 @@ struct Request {
   wire::StreamValidator stream;
   LoadedModel* model = nullptr;
   std::vector<int32_t> prompt;
+  std::optional<Image> image;
   ByteBudget::Lease prompt_memory, output_memory;
   int64_t next_sequence = 0;
   double admitted = 0.0;  // now_seconds()
@@ -131,6 +138,7 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
     model.directory = entry.at("directory").as_string();
     if (const Json* thinking = entry.find("enable_thinking")) model.enable_thinking = thinking->as_bool();
     if (const Json* match_eos = entry.find("match_mlx_eos")) model.match_mlx_eos = match_eos->as_bool();
+    if (const Json* image = entry.find("accepts_rgb_images")) model.accepts_rgb_images = image->as_bool();
     options.models.push_back(std::move(model));
   }
   LK_CHECK(!options.models.empty(), "service config lists no models");
@@ -296,9 +304,17 @@ struct Service::Impl {
 
   // ---- admission ------------------------------------------------------------
 
-  void start(std::string_view document, EnvelopeSink sink) {
+  void start(std::string_view document, EnvelopeSink sink, std::span<const uint8_t> rgb) {
     LK_CHECK(sink != nullptr, "service: start needs an event sink");
     auto r = std::make_shared<Request>(wire::decode_start(document), std::move(sink));
+    if (const auto& image = r->start.image) {
+      if (rgb.size() != static_cast<size_t>(image->byte_length)) {
+        throw wire::ContractError("RGB attachment length does not match its descriptor");
+      }
+      r->image = Image{image->width, image->height, {rgb.begin(), rgb.end()}};
+    } else if (!rgb.empty()) {
+      throw wire::ContractError("start does not describe an RGB attachment");
+    }
     r->admitted = now_seconds();
     {
       std::lock_guard<std::mutex> lock(mutex);
@@ -368,6 +384,9 @@ struct Service::Impl {
     if (unix_ms() >= s.deadline_unix_ms) {
       return failure("deadline-exceeded", "not_started", false, "the deadline passed before admission");
     }
+    if (r.image && !r.model->vision) {
+      return failure("unsupported-image-input", "not_started", true, "this model has no enabled image encoder");
+    }
     const size_t weights = r.model->model->resident_weight_bytes();
     const size_t active_service_limit = service_limit.load(std::memory_order_relaxed);
     if (budget_draining.load(std::memory_order_relaxed) || weights > active_service_limit) {
@@ -382,6 +401,7 @@ struct Service::Impl {
     }
     std::vector<ChatMessage> messages;
     for (const wire::Message& m : s.messages) messages.push_back({m.role, m.content});
+    if (r.image) messages.front().image_first = true;
     try {
       const std::string prompt = r.model->chat_template.render(messages, r.model->context);
       // The template already carries the BOS token, as apply_chat_template assumes.
@@ -390,12 +410,37 @@ struct Service::Impl {
       return failure("template-error", "not_started", false, error.what());
     }
     const int64_t limit = std::min<int64_t>(s.objective.context_tokens, r.model->model->max_context());
-    const int64_t needed = static_cast<int64_t>(r.prompt.size()) + s.objective.max_output_tokens;
+    int64_t image_tokens_added = 0;
+    if (r.image) {
+      auto& vision = *r.model->vision;
+      const int32_t placeholder = vision.image_token_id();
+      if (std::count(r.prompt.begin(), r.prompt.end(), placeholder) != 1) {
+        return failure("image-placeholder-count", "not_started", false, "the prompt must contain one image placeholder");
+      }
+      try {
+        const int image_tokens = vision.tokens_for(r.image->width, r.image->height);
+        LK_CHECK(image_tokens > 0, "the image encoder returned no prompt tokens");
+        image_tokens_added = image_tokens - 1;
+      } catch (const std::exception& error) {
+        return failure("image-geometry", "not_started", true, error.what());
+      }
+    }
+    const int64_t prompt_tokens = static_cast<int64_t>(r.prompt.size()) + image_tokens_added;
+    const int64_t needed = prompt_tokens + s.objective.max_output_tokens;
     if (r.prompt.empty() || needed > limit) {
       return failure("context-exceeded", "not_started", false,
-                     std::to_string(r.prompt.size()) + " prompt tokens plus " +
+                     std::to_string(prompt_tokens) + " prompt tokens plus " +
                          std::to_string(s.objective.max_output_tokens) + " output tokens exceed the " +
                          std::to_string(limit) + "-token context");
+    }
+    if (image_tokens_added > 0) {
+      const int32_t placeholder = r.model->vision->image_token_id();
+      try {
+        r.prompt.insert(std::find(r.prompt.begin(), r.prompt.end(), placeholder),
+                        static_cast<size_t>(image_tokens_added), placeholder);
+      } catch (const std::exception& error) {
+        return failure("overloaded", "not_started", true, error.what());
+      }
     }
     return std::nullopt;
   }
@@ -733,12 +778,26 @@ struct Service::Impl {
                             queue_ms, 0, {});
     }
     try {
+      r.prompt_memory = {};
+      r.output_memory = {};
       r.prompt_memory = ByteBudget::Lease(ram, r.prompt.capacity() * sizeof(int32_t));
       r.output_memory = ByteBudget::Lease(ram, static_cast<size_t>(r.start.objective.max_output_tokens) * sizeof(int32_t));
     } catch (const ByteBudgetExceeded& error) {
       return failed_outcome(r, failure("memory-limit", "not_started", true, error.what()), queue_ms, 0, {});
     }
     return std::nullopt;
+  }
+
+  void prepare_image(Request& r) {
+    if (!r.image) return;
+    auto& vision = *r.model->vision;
+    const auto grid = vision.token_grid(r.image->width, r.image->height);
+    std::vector<ImageFeatures> features;
+    features.push_back(vision.encode_features(*r.image));
+    r.image.reset();
+    const auto grids = grid.first > 0 ? std::vector{grid} : std::vector<std::pair<int, int>>{};
+    r.model->model->inject(place_images(r.prompt, r.model->model->position(), vision.image_token_id(),
+                                        vision.text_hidden_size(), features, grids));
   }
 
   Outcome run(Request& r) {
@@ -751,7 +810,13 @@ struct Service::Impl {
     int64_t generated = 0;
     try {
       model.reset();
-      const int restored = restore_cached_prefix(r, model);
+      int restored = 0;
+      if (r.image) {
+        prepare_image(r);
+        if (std::optional<Outcome> refused = refused_at_start(r, started)) return std::move(*refused);
+      } else {
+        restored = restore_cached_prefix(r, model);
+      }
       const std::vector<int32_t> delta(r.prompt.begin() + restored, r.prompt.end());
       tokens = model.generate(delta, static_cast<int>(r.start.objective.max_output_tokens), g.sampling, true,
                               &timing, [&](int32_t token) {
@@ -763,7 +828,7 @@ struct Service::Impl {
       return failed_outcome(r, execution_error(error, stage), g.queue_ms, generated, timing);
     }
     Outcome out = g.complete(tokens, timing);
-    if (out.status == "completed") {
+    if (out.status == "completed" && !r.start.image) {
       try {
         park_completed_turn(r, model, tokens);
       } catch (...) {
@@ -841,7 +906,16 @@ struct Service::Impl {
     try {
       m.model->select_sequence(slot->sequence);
       m.model->reset();
-      const int restored = restore_cached_prefix(*r, *m.model);
+      int restored = 0;
+      if (r->image) {
+        prepare_image(*r);
+        if (std::optional<Outcome> refused = refused_at_start(*r, started)) {
+          end(*slot, std::move(*refused));
+          return;
+        }
+      } else {
+        restored = restore_cached_prefix(*r, *m.model);
+      }
       const auto output_limit = static_cast<size_t>(r->start.objective.max_output_tokens);
       slot->tokens.reserve(output_limit);
       slot->timing.token_times.reserve(output_limit);
@@ -940,7 +1014,7 @@ struct Service::Impl {
 
   void end(Slot& slot, Outcome out) {
     slot.r->model->model->select_sequence(slot.sequence);
-    if (out.status == "completed") {
+    if (out.status == "completed" && !r.start.image) {
       try {
         park_completed_turn(*slot.r, *slot.r->model->model, slot.tokens);
       } catch (...) {
@@ -1100,7 +1174,9 @@ struct Service::Impl {
 
 Service::Service(ServiceOptions options) : impl_(std::make_unique<Impl>(std::move(options))) {}
 Service::~Service() = default;
-void Service::start(std::string_view document, EnvelopeSink sink) { impl_->start(document, std::move(sink)); }
+void Service::start(std::string_view document, EnvelopeSink sink, std::span<const uint8_t> rgb) {
+  impl_->start(document, std::move(sink), rgb);
+}
 void Service::control(std::string_view document) { impl_->control(document); }
 void Service::wait_idle() { impl_->wait_idle(); }
 bool Service::set_policy(const LokahiPolicy& policy) { return impl_->set_policy(policy); }

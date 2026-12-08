@@ -18,7 +18,7 @@ public struct LokahiNativeError: Error, CustomStringConvertible, Sendable {
 /// one receipt per admitted request. Each request's event sink is kept alive until its
 /// receipt has been delivered. An XPC service exports one instance per
 /// process, through `LokahiServiceListenerDelegate`.
-public final class LokahiNativeService: NSObject, LokahiComputeServiceV1 {
+public final class LokahiNativeService: NSObject, LokahiImageServiceV1 {
     private let handle: OpaquePointer
 
     /// `configuration` is the engine's service config JSON, described in
@@ -38,10 +38,26 @@ public final class LokahiNativeService: NSObject, LokahiComputeServiceV1 {
     deinit { lokahi_service_free(handle) }
 
     public func startLokahi(_ request: Data, eventSink: LokahiEventSinkV1, reply: @escaping (Error?) -> Void) {
+        start(request, rgb: nil, eventSink: eventSink, reply: reply)
+    }
+
+    public func startLokahiImage(
+        _ request: Data, rgb: Data, eventSink: LokahiEventSinkV1, reply: @escaping (Error?) -> Void
+    ) {
+        start(request, rgb: rgb, eventSink: eventSink, reply: reply)
+    }
+
+    private func start(_ request: Data, rgb: Data?, eventSink: LokahiEventSinkV1, reply: (Error?) -> Void) {
         let relay = Unmanaged.passRetained(EnvelopeRelay(sink: eventSink)).toOpaque()
-        let status = request.withUnsafeBytes { bytes in
-            lokahi_service_start(handle, bytes.baseAddress?.assumingMemoryBound(to: CChar.self), bytes.count,
-                                 relayEnvelope, relay)
+        let status = request.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            let document = bytes.baseAddress?.assumingMemoryBound(to: CChar.self)
+            if let rgb {
+                return rgb.withUnsafeBytes { (pixels: UnsafeRawBufferPointer) in
+                    lokahi_service_start_rgb(handle, document, bytes.count, pixels.bindMemory(to: UInt8.self).baseAddress,
+                                             pixels.count, relayEnvelope, relay)
+                }
+            }
+            return lokahi_service_start(handle, document, bytes.count, relayEnvelope, relay)
         }
         if status != 0 {
             // Nothing was admitted, so no envelope will reference the relay.
@@ -82,13 +98,29 @@ private let relayEnvelope: lokahi_envelope_fn = { context, envelope, length in
 public enum LokahiXPCInterfaceV1 {
     public static func service() -> NSXPCInterface {
         let interface = NSXPCInterface(with: LokahiComputeServiceV1.self)
+        configureTextSink(interface)
+        return interface
+    }
+
+    public static func imageService() -> NSXPCInterface {
+        let interface = NSXPCInterface(with: LokahiImageServiceV1.self)
+        configureTextSink(interface)
+        interface.setInterface(
+            NSXPCInterface(with: LokahiEventSinkV1.self),
+            for: #selector(LokahiImageServiceV1.startLokahiImage(_:rgb:eventSink:reply:)),
+            argumentIndex: 2,
+            ofReply: false
+        )
+        return interface
+    }
+
+    private static func configureTextSink(_ interface: NSXPCInterface) {
         interface.setInterface(
             NSXPCInterface(with: LokahiEventSinkV1.self),
             for: #selector(LokahiComputeServiceV1.startLokahi(_:eventSink:reply:)),
             argumentIndex: 1,
             ofReply: false
         )
-        return interface
     }
 }
 
@@ -103,7 +135,7 @@ public final class LokahiServiceListenerDelegate: NSObject, NSXPCListenerDelegat
     }
 
     public func listener(_ listener: NSXPCListener, shouldAcceptNewConnection connection: NSXPCConnection) -> Bool {
-        connection.exportedInterface = LokahiXPCInterfaceV1.service()
+        connection.exportedInterface = LokahiXPCInterfaceV1.imageService()
         connection.exportedObject = service
         connection.resume()
         return true

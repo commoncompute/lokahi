@@ -10,6 +10,7 @@ namespace lokahi {
 struct ChatMessage {
   std::string role;
   std::string content;
+  bool image_first = false;
 };
 
 // Variables a template can read besides `messages`.

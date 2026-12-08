@@ -2581,8 +2581,14 @@ class Renderer {
     std::vector<Value> list;
     list.reserve(messages.size());
     for (const ChatMessage& m : messages) {
-      list.push_back(
-          dict_value({{str_value(p_.role_key), text(m.role)}, {str_value(p_.content_key), text(m.content)}}));
+      Value content = text(m.content);
+      if (m.image_first) {
+        content = list_value({dict_value({{str_value("type"), str_value("image")}}),
+                              dict_value({{str_value("type"), str_value("text")},
+                                          {str_value("text"), std::move(content)}})});
+      }
+      list.push_back(dict_value({{str_value(p_.role_key), text(m.role)},
+                                 {str_value(p_.content_key), std::move(content)}}));
     }
     // transformers passes tools and documents as None; unset special tokens stay undefined.
     bind("messages", list_value(std::move(list)));

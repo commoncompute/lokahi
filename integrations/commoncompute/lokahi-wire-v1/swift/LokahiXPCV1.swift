@@ -20,3 +20,13 @@ import Foundation
         reply: @escaping (Error?) -> Void
     )
 }
+
+/// The image attachment travels separately from its bounded wire descriptor.
+@objc public protocol LokahiImageServiceV1: LokahiComputeServiceV1 {
+    func startLokahiImage(
+        _ request: Data,
+        rgb: Data,
+        eventSink: LokahiEventSinkV1,
+        reply: @escaping (Error?) -> Void
+    )
+}

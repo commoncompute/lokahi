@@ -724,6 +724,8 @@ def lib(native_cli):
     library.lokahi_service_create.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
     library.lokahi_service_start.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ENVELOPE,
                                              ctypes.c_void_p]
+    library.lokahi_service_start_rgb.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p,
+                                                 ctypes.c_size_t, ENVELOPE, ctypes.c_void_p]
     library.lokahi_service_control.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t]
     library.lokahi_service_free.argtypes = [ctypes.c_void_p]
     return library
@@ -755,6 +757,14 @@ def test_c_abi_service_streams_and_frees_with_receipts(lib, tiny, tmp_path):
         bad = b'{"schema_version": 1}'
         assert lib.lokahi_service_start(service, bad, len(bad), sink, None) != 0
         assert lib.lokahi_service_control(service, bad, len(bad)) != 0
+        descriptor = {"format": "rgb8", "width": 2, "height": 2, "byte_length": 12}
+        image = json.dumps(_start("req-abi-image", operation="vlm.generate", image=descriptor,
+                                  messages=[{"role": "user", "content": "Read the image."}])).encode()
+        pixels = bytes(12)
+        assert lib.lokahi_service_start(service, image, len(image), sink, None) != 0
+        assert lib.lokahi_service_start_rgb(service, image, len(image), pixels, 11, sink, None) != 0
+        assert lib.lokahi_service_start_rgb(service, image, len(image), pixels, 12, sink, None) == 0, lib.lokahi_last_error()
+        assert streams.receipt("req-abi-image")["failure"]["code"] == "unsupported-image-input"
         long = json.dumps(_start("req-abi-long", 4000)).encode()
         assert lib.lokahi_service_start(service, long, len(long), sink, None) == 0
     finally:

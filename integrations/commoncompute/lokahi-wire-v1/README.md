@@ -5,11 +5,14 @@ Common Compute macOS provider. Copy the complete directory into the Common
 Compute repository; do not copy individual fixture or source files without the
 manifest produced by the bundle builder.
 
-Version: `1.0.0`
+Version: `1.1.0`
 
 ## What this kit freezes
 
 - A bounded `llm.generate` request for one pinned text-model revision.
+- `vlm.generate` for one user message and one already resized RGB8 image.
+  Its `image` descriptor records width, height and byte length. The packed
+  pixels travel separately through the native or XPC image entry point.
 - Cancel and drain controls.
 - Ordered accepted/progress/text/queue/warning events.
 - Exactly one terminal completed/failed/cancelled/rejected receipt.
@@ -21,7 +24,7 @@ Version: `1.0.0`
 The v1 request intentionally has no executable path, arbitrary arguments,
 environment variables, tools, URLs, package installation, network flag,
 filesystem path, or customer-supplied code. Requests needing unsupported v1
-features remain on Common Compute's `mlx_llm` compatibility lane.
+features remain on Common Compute's MLX compatibility lanes.
 
 ## Verify and build
 

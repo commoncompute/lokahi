@@ -37,6 +37,13 @@ On the host side, set the connection's `remoteObjectInterface` to
 `LokahiXPCInterfaceV1.service()`, so the event sink argument travels by
 proxy.
 
+For a `vlm.generate` request, use `LokahiXPCInterfaceV1.imageService()` and
+`startLokahiImage`. Set `accepts_rgb_images` on the exact configured model.
+The host resizes the image using the snapshot's processor settings and
+passes tightly packed RGB8 bytes separately from the JSON descriptor. The
+engine validates the byte count and includes the expanded image tokens in
+the context check and the receipt's prompt usage.
+
 `configJSON` lists the models the service may run, by the exact identity a
 request must name: `id`, `revision`, `artifact_digest`, and optionally
 `adapter_id`. It also gives each model's snapshot directory. Set the optional

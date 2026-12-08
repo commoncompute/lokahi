@@ -125,6 +125,18 @@ public struct LokahiMemoryPolicyV1: Codable, Equatable, Sendable {
     }
 }
 
+public struct LokahiImageDescriptorV1: Codable, Equatable, Sendable {
+    public let format: String
+    public let width: Int64
+    public let height: Int64
+    public let byteLength: Int64
+
+    enum CodingKeys: String, CodingKey {
+        case format, width, height
+        case byteLength = "byte_length"
+    }
+}
+
 public struct LokahiStartRequestV1: Codable, Equatable, Sendable {
     public let schemaVersion: Int
     public let messageType: String
@@ -140,6 +152,7 @@ public struct LokahiStartRequestV1: Codable, Equatable, Sendable {
     public let objective: LokahiObjectiveV1
     public let memory: LokahiMemoryPolicyV1
     public let deploymentMode: String
+    public var image: LokahiImageDescriptorV1? = nil
     public var cacheNamespace: String? = nil
     public var conversationID: String? = nil
 
@@ -152,7 +165,7 @@ public struct LokahiStartRequestV1: Codable, Equatable, Sendable {
         case runtimeRevision = "runtime_revision"
         case createdAtUnixMilliseconds = "created_at_unix_ms"
         case deadlineUnixMilliseconds = "deadline_unix_ms"
-        case model, messages, sampling, objective, memory
+        case model, messages, sampling, objective, memory, image
         case deploymentMode = "deployment_mode"
         case cacheNamespace = "cache_namespace"
         case conversationID = "conversation_id"
@@ -369,7 +382,10 @@ public enum LokahiWireDecoderV1 {
             "schema_version", "message_type", "request_id", "task_id", "operation",
             "runtime_revision", "created_at_unix_ms", "deadline_unix_ms", "model",
             "messages", "sampling", "objective", "memory", "deployment_mode",
-        ], optional: ["cache_namespace", "conversation_id"])
+        ], optional: ["image", "cache_namespace", "conversation_id"])
+        if object["image"] != nil {
+            try exact(try child(object, "image"), "image", required: ["format", "width", "height", "byte_length"])
+        }
         try exact(try child(object, "model"), "model", required: [
             "id", "revision", "artifact_digest", "adapter_id", "quantization",
         ])
@@ -455,7 +471,7 @@ public enum LokahiWireDecoderV1 {
     private static func validate(_ request: LokahiStartRequestV1) throws {
         guard request.schemaVersion == 1, request.messageType == "start",
               validIdentifier(request.requestID), validIdentifier(request.taskID),
-              request.operation == "llm.generate",
+              ["llm.generate", "vlm.generate"].contains(request.operation),
               request.runtimeRevision.matches("^[0-9a-f]{64}$"),
               request.createdAtUnixMilliseconds >= 0,
               request.deadlineUnixMilliseconds > request.createdAtUnixMilliseconds,
@@ -464,6 +480,17 @@ public enum LokahiWireDecoderV1 {
               request.cacheNamespace.map(validIdentifier) ?? true,
               request.conversationID.map(validIdentifier) ?? true else {
             throw LokahiWireContractError.invalidValue("start envelope")
+        }
+        if request.operation == "vlm.generate" {
+            let maximum: Int64 = 16 * 1024 * 1024
+            guard request.messages.count == 1, request.messages.first?.role.rawValue == "user",
+                  let image = request.image, image.format == "rgb8",
+                  (1...(maximum / 3)).contains(image.width), (1...(maximum / 3)).contains(image.height),
+                  (3...maximum).contains(image.byteLength), image.byteLength == image.width * image.height * 3 else {
+                throw LokahiWireContractError.invalidValue("image")
+            }
+        } else if request.image != nil {
+            throw LokahiWireContractError.invalidValue("image for text operation")
         }
         guard validIdentifier(request.model.id),
               request.model.revision.matches("^(?:[0-9a-f]{40}|[0-9a-f]{64})$"),

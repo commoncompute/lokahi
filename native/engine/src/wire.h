@@ -42,6 +42,13 @@ struct Message {
   std::string role, content;
 };
 
+// Tightly packed RGB8 bytes accompany this descriptor outside the JSON envelope.
+inline constexpr int64_t kMaxImageBytes = 16 * 1024 * 1024;
+struct ImageDescriptor {
+  int32_t width, height;
+  int64_t byte_length;
+};
+
 struct Sampling {
   double temperature = 0;
   double top_p = 1;
@@ -70,6 +77,7 @@ struct Start {
   Objective objective;
   Memory memory;
   std::string deployment_mode;
+  std::optional<ImageDescriptor> image;
   std::optional<std::string> cache_namespace;
   std::optional<std::string> conversation_id;
 };
