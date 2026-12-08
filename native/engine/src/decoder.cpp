@@ -959,6 +959,8 @@ DecoderConfig qwen2_5_vl_config(const Json& raw) {
 DecoderConfig glm_ocr_text_config(const Json& raw) {
   const Json& cfg = text_config(raw);
   DecoderConfig c = llama_family_config(cfg, "glm_ocr");
+  c.rms_norm_eps = static_cast<float>(cfg.number_or("rms_norm_eps", 1e-5));
+  LK_CHECK(std::isfinite(c.rms_norm_eps) && c.rms_norm_eps > 0, "glm_ocr: invalid RMSNorm epsilon");
   const Json& rope = vl_rope_parameters(cfg, c.architecture, 1e4, c);
   LK_CHECK(rope.string_or("rope_type", "default") == "default" && c.rope_scaling.kind == RopeScaling::Kind::None &&
                rope.number_or("partial_rotary_factor", 1.0) == 1.0,

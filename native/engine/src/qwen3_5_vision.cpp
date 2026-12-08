@@ -365,9 +365,7 @@ std::pair<int, int> Qwen35VisionEncoder::video_token_grid(int width, int height,
 }
 
 std::pair<int, int> Qwen35VisionEncoder::patch_position(int index, int cols) const {
-  const int m = config().merge, square = m * m;
-  const int block = index / square, within = index % square, blocks_per_row = cols / m;
-  return {block / blocks_per_row * m + within / m, block % blocks_per_row * m + within % m};
+  return vision::merged_patch_position(index, cols, config().merge);
 }
 
 std::vector<std::vector<int>> Qwen35VisionEncoder::windows(int rows, int cols) const {
@@ -464,17 +462,7 @@ void Qwen35VisionEncoder::add_position(float* x, int index, int rows, int cols) 
 }
 
 void Qwen35VisionEncoder::rope_tables(int rows, int cols, float* cos_table, float* sin_table) const {
-  const int64_t D = config().head_dim(), quarter = D / 4, half = D / 2;
-  std::vector<double> inv_freq(static_cast<size_t>(quarter));
-  for (int64_t i = 0; i < quarter; ++i) inv_freq[static_cast<size_t>(i)] = 1.0 / std::pow(10000.0, 2.0 * i / half);
-  for (int64_t t = 0; t < int64_t{rows} * cols; ++t) {
-    const auto [pr, pc] = patch_position(static_cast<int>(t), cols);
-    for (int64_t i = 0; i < half; ++i) {
-      const double angle = (i < quarter ? pr : pc) * inv_freq[static_cast<size_t>(i % quarter)];
-      cos_table[t * half + i] = static_cast<float>(std::cos(angle));
-      sin_table[t * half + i] = static_cast<float>(std::sin(angle));
-    }
-  }
+  vision::axial_rope_tables(rows, cols, config().merge, config().head_dim(), cos_table, sin_table);
 }
 
 namespace {
@@ -562,13 +550,7 @@ ImageFeatures Qwen35VisionCpu::encode_tube(const Image& image, const Image* seco
   std::vector<float> cos_table(sn * half), sin_table(sn * half);
   rope_tables(rows, cols, cos_table.data(), sin_table.data());
   auto rope = [&](float* v, int64_t t) {
-    const float* cosine = cos_table.data() + t * half;
-    const float* sine = sin_table.data() + t * half;
-    for (int64_t i = 0; i < half; ++i) {
-      const float a = v[i], b = v[i + half];
-      v[i] = a * cosine[i] - b * sine[i];
-      v[i + half] = b * cosine[i] + a * sine[i];
-    }
+    vision::rotate_halves(v, cos_table.data() + t * half, sin_table.data() + t * half, half);
   };
 
   const float scale = 1.0f / std::sqrt(static_cast<float>(D));
@@ -594,27 +576,8 @@ ImageFeatures Qwen35VisionCpu::encode_tube(const Image& image, const Image* seco
       for (size_t item = begin; item < end; ++item) {
         const int64_t t = static_cast<int64_t>(item) / heads, hh = static_cast<int64_t>(item) % heads;
         const std::vector<int>& keys = global ? everyone : groups[group_of[static_cast<size_t>(t)]];
-        const float* qv = qkv.data() + t * 3 * hidden + hh * D;
-        float max_score = -std::numeric_limits<float>::infinity();
-        for (size_t i = 0; i < keys.size(); ++i) {
-          const float* kv = qkv.data() + (int64_t{keys[i]} * 3 + 1) * hidden + hh * D;
-          float dot = 0.0f;
-          for (int64_t d = 0; d < D; ++d) dot += qv[d] * kv[d];
-          scores[i] = dot * scale;
-          max_score = std::max(max_score, scores[i]);
-        }
-        float denom = 0.0f;
-        for (size_t i = 0; i < keys.size(); ++i) {
-          scores[i] = std::exp(scores[i] - max_score);
-          denom += scores[i];
-        }
-        float* out = attn.data() + t * hidden + hh * D;
-        std::fill(out, out + D, 0.0f);
-        for (size_t i = 0; i < keys.size(); ++i) {
-          const float p = scores[i] / denom;
-          const float* vv = qkv.data() + (int64_t{keys[i]} * 3 + 2) * hidden + hh * D;
-          for (int64_t d = 0; d < D; ++d) out[d] += p * vv[d];
-        }
+        vision::attend_patch_head(qkv.data(), hidden, D, t, hh, keys, scale, scores,
+                                  attn.data() + t * hidden + hh * D);
       }
     });
     matmul(L.proj, attn.data(), N, r.data(), pool_);

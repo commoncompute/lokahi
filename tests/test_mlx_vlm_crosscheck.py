@@ -91,6 +91,79 @@ def test_native_glm_ocr_text_matches_mlx_vlm(native_cli, tmp_path, backend):
     np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))
 
 
+def test_native_glm_ocr_image_matches_mlx_vlm(native_cli, tmp_path):
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+    from mlx_vlm.models.glm_ocr.config import ModelConfig, TextConfig, VisionConfig
+    from mlx_vlm.models.glm_ocr.language import LanguageModel
+    from mlx_vlm.models.glm_ocr.vision import VisionModel
+
+    text = dict(model_type="glm_ocr_text", vocab_size=128, hidden_size=32, head_dim=16,
+                intermediate_size=64, num_hidden_layers=1, num_attention_heads=4, num_key_value_heads=2,
+                rope_parameters=dict(rope_type="default", mrope_section=[2, 3, 3]))
+    tower = dict(model_type="glm_ocr_vision", hidden_size=32, out_hidden_size=32, depth=2, num_heads=4,
+                 intermediate_size=64, patch_size=4, temporal_patch_size=2, spatial_merge_size=2)
+    config = dict(model_type="glm_ocr", image_token_id=122, text_config=text, vision_config=tower)
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    mean, stddev = [0.25, 0.4, 0.55], [0.2, 0.3, 0.4]
+    (tmp_path / "preprocessor_config.json").write_text(json.dumps({
+        "size": {"shortest_edge": 128, "longest_edge": 4096}, "image_std": stddev,
+    }))
+    (tmp_path / "processor_config.json").write_text(json.dumps({"image_processor": {"image_mean": mean}}))
+    rng = np.random.default_rng(894)
+    image = rng.integers(0, 256, (16, 24, 3), dtype=np.uint8)
+    ppm = tmp_path / "image.ppm"
+    ppm.write_bytes(b"P6\n24 16\n255\n" + image.tobytes())
+    frames = (image.astype(np.float32) / 255 - np.array(mean, np.float32)) / np.array(stddev, np.float32)
+    patches = frames.reshape(2, 2, 4, 3, 2, 4, 3).transpose(0, 3, 1, 4, 6, 2, 5)
+    patches = np.repeat(patches.reshape(24, 3, 1, 4, 4), 2, axis=2).reshape(24, -1)
+    tokens = [2, 5] + [122] * 6 + [11, 3]
+
+    with mx.stream(mx.cpu):
+        vision_config = VisionConfig(**tower)
+        text_config = TextConfig(**text)
+        vision = VisionModel(vision_config)
+        language = LanguageModel(text_config, ModelConfig(text_config=text_config, vision_config=vision_config,
+                                                          image_token_id=122))
+        weights = {}
+        for prefix, module in (("vision_tower", vision), ("language_model", language)):
+            values = []
+            for name, value in tree_flatten(module.parameters()):
+                array = rng.normal(0, 0.08, size=value.shape).astype(np.float32)
+                if value.ndim == 1 and name.endswith("weight"):
+                    array += 1
+                tensor = mx.array(array)
+                values.append((name, tensor))
+                weights[f"{prefix}.{name}"] = tensor
+            module.load_weights(values, strict=True)
+        mx.save_safetensors(str(tmp_path / "model.safetensors"), weights)
+        grid = mx.array([[1, 4, 6]])
+        features = vision(mx.array(patches), grid)
+        expected_features = np.array(features)
+        ids = mx.array([tokens])
+        embeddings = language.model.embed_tokens(ids)
+        embeddings = mx.concatenate((embeddings[:, :2], features[None], embeddings[:, 8:]), axis=1)
+        positions, _ = language.get_rope_index(ids, image_grid_thw=grid)
+        expected = np.array(language(ids, inputs_embeds=embeddings, position_ids=positions).logits[0, -2:])
+
+    flags = ["--model", str(tmp_path), "--backend", "cpu", "--images", str(ppm)]
+    geometry = subprocess.check_output([str(native_cli), "image-geometry", "--model", str(tmp_path),
+                                        "--width", "5", "--height", "7"], text=True)
+    assert json.loads(geometry) == {"width": 8, "height": 8, "tokens": 1, "image_token_id": 122}
+    image_result = tmp_path / "features.f32"
+    subprocess.run([str(native_cli), "image-features", *flags, "--out", str(image_result)],
+                   check=True, capture_output=True)
+    got_features = np.fromfile(image_result, np.float32).reshape(expected_features.shape)
+    np.testing.assert_allclose(got_features, expected_features, rtol=0, atol=3e-4 * np.abs(expected_features).max())
+
+    result = tmp_path / "logits.f32"
+    subprocess.run([str(native_cli), "logits", *flags, "--tokens", ",".join(map(str, tokens)),
+                    "--prefill", "9", "--out", str(result)], check=True, capture_output=True)
+    got = np.fromfile(result, np.float32).reshape(expected.shape)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=3e-4 * np.abs(expected).max())
+    np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))
+
+
 def _image(shape, seed):
     return np.random.default_rng(seed).integers(0, 256, shape + (3,), dtype=np.uint8)
 

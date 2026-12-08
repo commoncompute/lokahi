@@ -25,6 +25,7 @@ set(LOKAHI_CORE_SOURCES
   src/decoder.cpp
   src/gemma4_unified_vision.cpp
   src/gemma4_vision.cpp
+  src/glm_ocr_vision.cpp
   src/json.cpp
   src/governor.cpp
   src/kv_paged.cpp

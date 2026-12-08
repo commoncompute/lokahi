@@ -8,6 +8,7 @@
 
 #include "common.h"
 #include "gemma4_vision.h"
+#include "glm_ocr_vision.h"
 #include "qwen3_5_vision.h"
 #include "safetensors.h"
 #include "siglip.h"
@@ -76,7 +77,8 @@ bool has_vision(const Json& config) {
 }
 
 bool vision_supported(const Json& config) {
-  return is_gemma4_unified_vision(config) || is_gemma4_vision(config) || is_qwen3_5_vision(config) || is_siglip(config);
+  return is_gemma4_unified_vision(config) || is_gemma4_vision(config) || is_glm_ocr_vision(config) ||
+         is_qwen3_5_vision(config) || is_siglip(config);
 }
 
 ImageFeatures VisionEncoder::encode_frame_pair(const Image&, const Image&) {
@@ -95,6 +97,10 @@ std::unique_ptr<VisionEncoder> VisionEncoder::load(const std::string& directory,
   if (is_gemma4_unified_vision(config)) {
     LK_CHECK(backend == "auto" || backend == "cpu", "Gemma 4 Unified vision currently requires the CPU encoder");
     return make_gemma4_unified_vision_cpu(directory, config, threads);
+  }
+  if (is_glm_ocr_vision(config)) {
+    LK_CHECK(backend == "cpu" || backend == "auto", "glm_ocr vision: the image encoder requires the CPU backend");
+    return make_glm_ocr_vision_cpu(directory, config, threads);
   }
   if (is_gemma4_vision(config)) {
     auto weights = Gemma4VisionWeights::load(directory, config);
