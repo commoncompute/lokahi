@@ -93,12 +93,21 @@ struct ServiceMemoryPeaks {
   int64_t process_rss_bytes;
 };
 
+struct ServiceImageGeometry {
+  int width, height, tokens;
+};
+
 class Service {
  public:
   explicit Service(ServiceOptions options);  // loads every model, tokenizer and chat template
   ~Service();                                // cancels outstanding requests and delivers their receipts
   Service(const Service&) = delete;
   Service& operator=(const Service&) = delete;
+
+  // Returns the model's RGB size and token count before the caller resizes an image.
+  ServiceImageGeometry image_geometry(std::string_view id, std::string_view revision,
+                                      std::string_view artifact_digest, std::string_view adapter_id,
+                                      int width, int height) const;
 
   // Admits a start document. Throws wire::ContractError when the document is
   // invalid or its request_id is already in flight: no receipt can be

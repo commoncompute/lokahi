@@ -347,6 +347,21 @@ int lokahi_service_start(lokahi_service* service, const char* request, size_t le
   return lokahi_service_start_rgb(service, request, length, nullptr, 0, sink, context);
 }
 
+int lokahi_service_image_geometry(const lokahi_service* service, const char* model_id, const char* revision,
+                                  const char* artifact_digest, const char* adapter_id, int32_t width, int32_t height,
+                                  int32_t* out_width, int32_t* out_height, int32_t* out_image_tokens) {
+  return guarded([&] {
+    if (!service || !model_id || !revision || !artifact_digest || !out_width || !out_height || !out_image_tokens) {
+      throw std::invalid_argument("null argument");
+    }
+    const auto geometry = service->service->image_geometry(model_id, revision, artifact_digest,
+                                                           adapter_id ? adapter_id : "", width, height);
+    *out_width = geometry.width;
+    *out_height = geometry.height;
+    *out_image_tokens = geometry.tokens;
+  });
+}
+
 int lokahi_service_start_rgb(lokahi_service* service, const char* request, size_t length,
                              const uint8_t* pixels, size_t pixel_bytes, lokahi_envelope_fn sink, void* context) {
   return guarded([&] {

@@ -179,8 +179,21 @@ final class LokahiXPCTests: XCTestCase {
         let requestID = "req-xpc-rgb"
         var document = try XCTUnwrap(JSONSerialization.jsonObject(
             with: startDocument(requestID, maxOutputTokens: 32)) as? [String: Any])
+        let identity = try XCTUnwrap(document["model"] as? [String: Any])
+        let id = try XCTUnwrap(identity["id"] as? String)
+        let revision = try XCTUnwrap(identity["revision"] as? String)
+        let digest = try XCTUnwrap(identity["artifact_digest"] as? String)
+        let native = try XCTUnwrap(service)
+        let geometry = try native.imageGeometry(modelID: id, revision: revision, artifactDigest: digest,
+                                                adapterID: identity["adapter_id"] as? String, width: width, height: height)
+        XCTAssertEqual(geometry.width, width)
+        XCTAssertEqual(geometry.height, height)
+        XCTAssertEqual(geometry.width * geometry.height * 3, rgb.count)
+        XCTAssertGreaterThan(geometry.tokens, 0)
+        XCTAssertThrowsError(try native.imageGeometry(modelID: id, revision: revision, artifactDigest: digest + "0",
+                                                       width: width, height: height))
         document["operation"] = "vlm.generate"
-        document["image"] = ["format": "rgb8", "width": width, "height": height, "byte_length": rgb.count]
+        document["image"] = ["format": "rgb8", "width": geometry.width, "height": geometry.height, "byte_length": rgb.count]
         document["messages"] = [["role": "user", "content": "Text Recognition:"]]
         let request = try JSONSerialization.data(withJSONObject: document)
         let connection = NSXPCConnection(listenerEndpoint: try XCTUnwrap(listener).endpoint)

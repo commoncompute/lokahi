@@ -253,6 +253,12 @@ int lokahi_service_create(const char* config_json, size_t length, lokahi_service
 int lokahi_service_start(lokahi_service* service, const char* request, size_t length, lokahi_envelope_fn sink,
                          void* context);
 
+/* Queries the enabled model's RGB8 attachment size and image token count.
+ * adapter_id may be NULL for an unadapted model. Output is written on success. */
+int lokahi_service_image_geometry(const lokahi_service* service, const char* model_id, const char* revision,
+                                  const char* artifact_digest, const char* adapter_id, int32_t width, int32_t height,
+                                  int32_t* out_width, int32_t* out_height, int32_t* out_image_tokens);
+
 /* Starts an image request with a packed RGB8 attachment. JSON describes the
  * already resized image. The service copies the bytes before returning. */
 int lokahi_service_start_rgb(lokahi_service* service, const char* request, size_t length,

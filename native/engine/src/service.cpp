@@ -302,6 +302,33 @@ struct Service::Impl {
     worker.join();
   }
 
+  LoadedModel* find_model(std::string_view id, std::string_view revision, std::string_view artifact_digest,
+                          std::string_view adapter_id) const {
+    for (const auto& model : models) {
+      const ServiceModel& identity = model->identity;
+      if (identity.id == id && identity.revision == revision && identity.artifact_digest == artifact_digest &&
+          (identity.adapter_id.empty() || identity.adapter_id == adapter_id)) {
+        return model.get();
+      }
+    }
+    return nullptr;
+  }
+
+  ServiceImageGeometry image_geometry(std::string_view id, std::string_view revision, std::string_view artifact_digest,
+                                      std::string_view adapter_id, int width, int height) const {
+    LK_CHECK(width > 0 && height > 0, "service: image dimensions must be positive");
+    const auto* model = find_model(id, revision, artifact_digest, adapter_id);
+    LK_CHECK(model != nullptr, "service: the requested model identity is not installed");
+    LK_CHECK(model->vision != nullptr, "service: this model has no enabled image encoder");
+    const VisionEncoder& vision = *model->vision;
+    const auto [w, h] = vision.target_size(width, height);
+    LK_CHECK(w > 0 && h > 0 && int64_t{w} * h <= wire::kMaxImageBytes / 3,
+             "service: resized image exceeds the RGB attachment limit");
+    const int tokens = vision.tokens_for(w, h);
+    LK_CHECK(tokens > 0, "the image encoder returned no prompt tokens");
+    return {w, h, tokens};
+  }
+
   // ---- admission ------------------------------------------------------------
 
   void start(std::string_view document, EnvelopeSink sink, std::span<const uint8_t> rgb) {
@@ -369,14 +396,7 @@ struct Service::Impl {
       return failure("runtime-revision-mismatch", "not_started", true,
                      "this runtime is revision " + options.runtime_revision);
     }
-    for (const auto& m : models) {
-      const ServiceModel& id = m->identity;
-      if (id.id == s.model.id && id.revision == s.model.revision && id.artifact_digest == s.model.artifact_digest &&
-          (id.adapter_id.empty() || id.adapter_id == s.model.adapter_id)) {
-        r.model = m.get();
-        break;
-      }
-    }
+    r.model = find_model(s.model.id, s.model.revision, s.model.artifact_digest, s.model.adapter_id);
     if (r.model == nullptr) {
       return failure("unsupported-model-revision", "not_started", true,
                      "model " + s.model.id + " at revision " + s.model.revision + " is not installed in this runtime");
@@ -1174,6 +1194,11 @@ struct Service::Impl {
 
 Service::Service(ServiceOptions options) : impl_(std::make_unique<Impl>(std::move(options))) {}
 Service::~Service() = default;
+ServiceImageGeometry Service::image_geometry(std::string_view id, std::string_view revision,
+                                             std::string_view artifact_digest, std::string_view adapter_id,
+                                             int width, int height) const {
+  return impl_->image_geometry(id, revision, artifact_digest, adapter_id, width, height);
+}
 void Service::start(std::string_view document, EnvelopeSink sink, std::span<const uint8_t> rgb) {
   impl_->start(document, std::move(sink), rgb);
 }

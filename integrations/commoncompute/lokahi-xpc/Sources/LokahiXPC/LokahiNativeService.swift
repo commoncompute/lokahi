@@ -37,6 +37,23 @@ public final class LokahiNativeService: NSObject, LokahiImageServiceV1 {
     /// Cancels outstanding requests and delivers their receipts first.
     deinit { lokahi_service_free(handle) }
 
+    /// Returns the raster dimensions and prompt tokens for a model already loaded in this worker.
+    public func imageGeometry(
+        modelID: String, revision: String, artifactDigest: String, adapterID: String? = nil,
+        width: Int, height: Int
+    ) throws -> (width: Int, height: Int, tokens: Int) {
+        guard let originalWidth = Int32(exactly: width), let originalHeight = Int32(exactly: height) else {
+            throw LokahiNativeError(description: "image dimensions exceed the native range")
+        }
+        var targetWidth: Int32 = 0
+        var targetHeight: Int32 = 0
+        var imageTokens: Int32 = 0
+        let status = lokahi_service_image_geometry(handle, modelID, revision, artifactDigest, adapterID,
+                                                   originalWidth, originalHeight, &targetWidth, &targetHeight, &imageTokens)
+        guard status == 0 else { throw LokahiNativeError.last("lokahi_service_image_geometry") }
+        return (Int(targetWidth), Int(targetHeight), Int(imageTokens))
+    }
+
     public func startLokahi(_ request: Data, eventSink: LokahiEventSinkV1, reply: @escaping (Error?) -> Void) {
         start(request, rgb: nil, eventSink: eventSink, reply: reply)
     }
