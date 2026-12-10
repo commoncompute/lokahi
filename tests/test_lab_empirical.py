@@ -5,9 +5,11 @@ import json
 from pathlib import Path
 import sqlite3
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
+from lokahi.lab import system
 from lokahi.lab.bench.statistics import paired_comparison, summary
 from lokahi.lab.bench.workloads import WORKLOADS
 from lokahi.lab.experiments.database import History
@@ -17,6 +19,23 @@ from lokahi.lab.optimizer.judge import judge
 from lokahi.lab.optimizer.researcher import validate_proposals
 from lokahi.lab.optimizer.orchestrator import unstable
 from lokahi.lab.system import real_path
+
+
+@pytest.mark.parametrize(("sample", "error"), [
+    ("System-wide memory free percentage: 20%", None),
+    ("System-wide memory free percentage: 19%", "19% free"),
+    ("System-wide memory free percentage: 101%", "unavailable"),
+    ("", "unavailable"),
+])
+def test_admission_records_the_memory_pressure_reason(tmp_path, monkeypatch, sample, error):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(system.shutil, "disk_usage", lambda _: SimpleNamespace(free=system.RESERVE))
+    monkeypatch.setattr(system, "command", lambda _: sample)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            system.admission()
+    else:
+        assert system.admission()["memory_free_percent"] == 20
 
 
 def report(ratio=1.1):

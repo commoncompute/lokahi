@@ -181,6 +181,60 @@ final class LokahiXPCTests: XCTestCase {
         XCTAssertEqual(sink.violations, [])
     }
 
+    func testCorrectedMetalPrefillReceiptOverXPC() throws {
+        guard config["backend"] as? String == "metal",
+              config["kv_page_layout"] as? String == "channel-keys-corrected-values",
+              let mode = config["kv_cache"] as? String else {
+            throw XCTSkip("requires a generated fixture with corrected Metal KV")
+        }
+        let (connection, proxy) = connect()
+        defer { connection.invalidate() }
+        let sink = CollectingSink()
+        let suffix = ":\(mode):channel-keys-corrected-values:prefill"
+        for (id, content, expected) in [("cold", String(repeating: "x", count: 400), true), ("hot", "y", false)] {
+            let start = try startDocument(id, maxOutputTokens: 4)
+            var doc = try XCTUnwrap(JSONSerialization.jsonObject(with: start) as? [String: Any])
+            doc["messages"] = [["role": "user", "content": content]]
+            let request = try JSONSerialization.data(withJSONObject: doc)
+            let done = sink.expectReceipt(id, self)
+            XCTAssertNil(call { proxy.startLokahi(request, eventSink: sink, reply: $0) })
+            wait(for: [done], timeout: 30)
+            let receipt = try XCTUnwrap(sink.receipt(id))
+            XCTAssertEqual(receipt.status, .completed)
+            XCTAssertEqual(receipt.execution.backend, .metal)
+            XCTAssertEqual(receipt.execution.planID.hasSuffix(suffix), expected)
+            XCTAssertEqual(receipt.outputText, sink.text(id))
+        }
+        XCTAssertEqual(sink.violations, [])
+    }
+
+    func testOneHundredStreamsAcrossReconnects() throws {
+        let sink = CollectingSink()
+        var referenceText: String?
+        for group in 0..<5 {
+            let (connection, proxy) = connect()
+            defer { connection.invalidate() }
+            XCTAssertNotNil(call { proxy.startLokahi(Data([0xff]), eventSink: sink, reply: $0) })
+            for step in 0..<20 {
+                let id = "soak-\(group)-\(step)"
+                let done = sink.expectReceipt(id, self)
+                let request = try startDocument(id, maxOutputTokens: 12)
+                XCTAssertNil(call { proxy.startLokahi(request, eventSink: sink, reply: $0) })
+                wait(for: [done], timeout: 30)
+                let receipt = try XCTUnwrap(sink.receipt(id))
+                let text = sink.text(id)
+                XCTAssertEqual(receipt.status, .completed)
+                XCTAssertEqual(sink.kinds(id).first, .accepted)
+                XCTAssertTrue(sink.kinds(id).contains(.textDelta))
+                XCTAssertEqual(receipt.outputText, text)
+                XCTAssertEqual(receipt.usage.totalTokens, receipt.usage.promptTokens + receipt.usage.completionTokens)
+                if let referenceText { XCTAssertEqual(text, referenceText) }
+                else { referenceText = text }
+            }
+        }
+        XCTAssertEqual(sink.violations, [])
+    }
+
     func testRejectsInvalidAndUnservableRequests() throws {
         let (connection, proxy) = connect()
         defer { connection.invalidate() }

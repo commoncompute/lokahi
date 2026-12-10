@@ -16,8 +16,8 @@ import pytest
 
 from lokahi.fixtures import TinyQwen3VLSpec, write_tiny_qwen3_vl
 from lokahi.fixtures.qwen3_vl_tiny import VL_MOE_TEXT
-from lokahi.oracles import Qwen3VLReference
-from lokahi.oracles.qwen3_5_vision import Qwen35VisionConfig
+from lokahi.oracles import PagedKvReference, Qwen3VLReference
+from lokahi.oracles.qwen3_5_vision import Qwen35VisionConfig, rope_positions
 from lokahi.oracles.qwen3_vl import text_config
 
 SPEC = TinyQwen3VLSpec()
@@ -169,28 +169,205 @@ def test_image_and_deepstack_features_match_oracle(native_cli, vlm, backend, att
     np.testing.assert_allclose(got, expected, atol=tolerance * np.abs(expected).max(), rtol=0)
 
 
+@pytest.mark.parametrize("backend", _backends())
+def test_video_frame_pairs_match_oracle(native_cli, vlm, backend, tmp_path):
+    directory, oracle, _, _ = vlm
+    _skip_unsupported(directory, backend)
+    frames = list(np.random.default_rng(14).integers(0, 256, (3, *SIZES[0], 3), dtype=np.uint8))
+    files = _image_files(tmp_path, frames)
+    out = tmp_path / "video.bin"
+    video_flag = ("--video-frames", files)
+    args = ("--model", str(directory), "--backend", backend, *video_flag, "--out", str(out))
+    report = _run(native_cli, "video-features", *args)
+    width, count = oracle.language.config.hidden_size, TOKENS[0]
+    assert report == {"backend": backend, "tokens": [count, count], "width": width, "deepstack": 2}
+
+    first, odd_tail = oracle.encode_frame_pair(*frames[:2]), oracle.encode_all(frames[2])
+    reversed_pair, _ = oracle.encode_frame_pair(*frames[:2][::-1])
+    assert np.max(np.abs(first[0] - reversed_pair)) > 0.05 * np.abs(first[0]).max()
+    assert np.max(np.abs(first[0] - oracle.encode(frames[0]))) > 0.05 * np.abs(first[0]).max()
+    expected_features = np.stack([np.concatenate([first[0], odd_tail[0]])] + [
+        np.concatenate([first[1][layer], odd_tail[1][layer]]) for layer in range(2)
+    ])
+    features = np.fromfile(out, dtype=np.float32).reshape(3, 2 * count, width)
+    tolerance = 1e-5 if backend == "cpu" else 1e-3
+    np.testing.assert_allclose(features, expected_features, atol=tolerance * np.abs(expected_features).max(), rtol=0)
+
+    # Two timestamp prefixes separate the video-token runs. Chunk size 3
+    # splits both runs and later text uses the resulting M-RoPE offset.
+    video = SPEC.tower.image_token_id + 1
+    start, end = SPEC.tower.vision_start_token_id, SPEC.tower.vision_end_token_id
+    prompt = [2, 37, 48, start] + [video] * count + [end, 38, 46, start] + [video] * count + [end, 7, 29]
+    tokens = prompt + [44, 45, 46]
+    positions, _ = rope_positions(tokens, [GRIDS[0], GRIDS[0]], video)
+    where = [i for i, token in enumerate(tokens) if token == video]
+    expected = oracle.language.logits(tokens, dict(zip(where, expected_features[0])), positions,
+                                      [dict(zip(where, rows)) for rows in expected_features[1:]])[len(prompt) - 1 :]
+    flags = (*args, "--tokens", ",".join(map(str, tokens)), "--prefill", str(len(prompt)), "--prefill-chunk", "3")
+
+    def logits(mode):
+        result = _run(native_cli, "logits", *flags, "--kv-cache", mode)
+        return np.fromfile(out, dtype=np.float32).reshape(result["rows"], -1)
+
+    default = logits("auto")
+    tolerance = 2e-4 if backend == "cpu" else 2e-2
+    np.testing.assert_allclose(default, expected, atol=tolerance * np.abs(expected).max(), rtol=0)
+    np.testing.assert_array_equal(default.argmax(axis=1), expected.argmax(axis=1))
+    baseline = logits("f16")
+    paged = logits("paged-f16")
+    tolerance = 0 if backend == "cpu" else 5e-3
+    np.testing.assert_allclose(paged, baseline, atol=tolerance * np.abs(baseline).max(), rtol=0)
+    np.testing.assert_array_equal(paged.argmax(axis=1), baseline.argmax(axis=1))
+
+    # Both frame pairs occupy the first compressible page, positions 4–67.
+    # With a 32-token tail, query 100 is the first to read that packed page.
+    assert min(where) >= 4 and max(where) < 68
+    extended = prompt + np.random.default_rng(52).integers(4, 48, 106 - len(prompt)).tolist()
+    positions, _ = rope_positions(extended, [GRIDS[0], GRIDS[0]], video)
+    injected = dict(zip(where, expected_features[0]))
+    deepstack = [dict(zip(where, rows)) for rows in expected_features[1:]]
+    common = (*args, "--tokens", ",".join(map(str, extended)), "--prefill", "98", "--prefill-chunk", "7")
+    for bits, corrected in ((0, False), (2, False), (3, False), (2, True), (3, True)):
+        mode = f"tq{bits}_5" if bits else "paged-f16"
+        sketch = bool(bits) and not corrected
+        cache = PagedKvReference(bits, center_keys=sketch, fp16_tail=32, orthogonal_sketch=sketch,
+                                 channel_keys=corrected, correct_page_values=corrected)
+        reference = oracle.language.logits(extended, injected, positions, deepstack, paged_kv=cache)[97:]
+        options = ("--kv-fp16-tail", "32") if bits else ()
+        if sketch:
+            options += ("--kv-center-keys", "--kv-orthogonal-sketch")
+        if corrected:
+            options += ("--kv-page-layout", "channel-keys-corrected-values")
+        report = _run(native_cli, "logits", *common, "--kv-cache", mode, *options)
+        got = np.fromfile(out, dtype=np.float32).reshape(report["rows"], -1)
+        np.testing.assert_allclose(got, reference, rtol=0, atol=np.abs(reference).max() * (0.01 if backend == "cpu" else 0.02))
+        np.testing.assert_array_equal(got.argmax(axis=1), reference.argmax(axis=1))
+        if not bits:
+            hot = got
+        else:
+            np.testing.assert_array_equal(got[:3], hot[:3])
+            assert np.max(np.abs(got[3:] - hot[3:])) > np.abs(hot).max() * 0.001
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_video_retry_with_cached_text_prefix(native_cli, vlm, backend):
+    directory, _, _, _ = vlm
+    _skip_unsupported(directory, backend)
+    subprocess.run([native_cli.with_name("lokahi_kv_paged_tests"), "--video-prefix-retry", directory, backend],
+                   check=True, capture_output=True, text=True)
+
+
+def test_video_frame_sizes_and_placeholder_runs_fail_closed(native_cli, tmp_path):
+    directory = write_tiny_qwen3_vl(tmp_path / "model", SPEC)
+    paths = _image_files(tmp_path, _images())
+    flags = ("--model", str(directory), "--backend", "cpu")
+    assert "video frame sizes must match" in _fails(
+        native_cli, "video-features", *flags, "--video-frames", paths, "--out", str(tmp_path / "video.bin"),
+    )
+    frame = paths.split(",")[0]
+    video = SPEC.tower.image_token_id + 1
+    tokens = ",".join(map(str, [2] + [video] * (2 * TOKENS[0]) + [3]))
+    assert "separate placeholder run" in _fails(
+        native_cli, "generate", *flags, "--video-frames", ",".join([frame] * 3), "--tokens", tokens,
+    )
+
+
+@pytest.mark.parametrize("shared_config", [False, True], ids=["video-config", "shared-config"])
+def test_video_uses_its_processor_normalization_and_clip_limit(native_cli, tmp_path, shared_config):
+    directory = write_tiny_qwen3_vl(tmp_path / "model", SPEC)
+    frame_h, frame_w = SIZES[0]
+    processor = directory / "preprocessor_config.json"
+    image_config = json.loads(processor.read_text())
+    image_config["min_pixels"] = 2 * frame_h * frame_w
+    video_settings = {
+        "do_normalize": False, "rescale_factor": 1 / 128,
+        "size": {"longest_edge": 2 * frame_h * frame_w},
+    }
+    if shared_config:
+        image_config.update(video_settings)
+    else:
+        (directory / "video_preprocessor_config.json").write_text(json.dumps(video_settings))
+    processor.write_text(json.dumps(image_config))
+    oracle = Qwen3VLReference.load(directory)
+    frames = list(np.random.default_rng(17).integers(0, 256, (2, frame_h, frame_w, 3), dtype=np.uint8))
+    paths = _image_files(tmp_path, frames)
+    out = tmp_path / "video.bin"
+    flags = ("--model", str(directory), "--backend", "cpu", "--out", str(out))
+    _run(native_cli, "video-features", *flags, "--video-frames", paths)
+    features, deepstack = oracle.encode_frame_pair(*frames)
+    expected = np.stack([features, *deepstack])
+    actual = np.fromfile(out, dtype=np.float32).reshape(expected.shape)
+    np.testing.assert_allclose(actual, expected, atol=1e-5 * np.abs(expected).max(), rtol=0)
+    assert "outside the processor" in _fails(native_cli, "image-features", *flags, "--images", paths)
+    assert "clip pixel limit" in _fails(
+        native_cli, "video-features", *flags, "--video-frames", paths + "," + paths.split(",")[0],
+    )
+
+
 # Chunks of 3 end passes inside both images; the deepstack rows still land on
 # every image token.
 @pytest.mark.parametrize("backend", _backends())
 @pytest.mark.parametrize("chunk", [512, 7, 3])
-def test_logits_with_images_match_oracle(native_cli, vlm, backend, chunk, tmp_path):
+@pytest.mark.parametrize("kv_cache", ["auto", "paged-f16"])
+def test_logits_with_images_match_oracle(native_cli, vlm, backend, chunk, kv_cache, tmp_path):
     directory, oracle, images, files = vlm
     _skip_unsupported(directory, backend)
     tokens = PROMPT + [44, 45, 46]
     out = tmp_path / "logits.bin"
-    report = _run(
-        native_cli, "logits", "--model", str(directory), "--backend", backend,
-        "--tokens", ",".join(map(str, tokens)), "--prefill", str(len(PROMPT)), "--prefill-chunk", str(chunk),
-        "--images", files, "--out", str(out),
-    )
-    got = np.fromfile(out, dtype=np.float32).reshape(report["rows"], -1)
-    injected, positions, delta, deepstack = oracle._inputs(PROMPT, images)
-    later = np.arange(len(PROMPT), len(tokens)) + delta
-    full = np.concatenate([positions, np.broadcast_to(later, (3, later.size))], axis=1)
-    expected = oracle.language.logits(tokens, injected, full, deepstack)[len(PROMPT) - 1 :]
-    tolerance = 2e-4 if backend == "cpu" else 2e-2
+
+    def logits(mode):
+        report = _run(
+            native_cli, "logits", "--model", str(directory), "--backend", backend,
+            "--tokens", ",".join(map(str, tokens)), "--prefill", str(len(PROMPT)), "--prefill-chunk", str(chunk),
+            "--images", files, "--out", str(out), "--kv-cache", mode,
+        )
+        return np.fromfile(out, dtype=np.float32).reshape(report["rows"], -1)
+
+    got = logits(kv_cache)
+    if kv_cache == "paged-f16":
+        # CPU auto uses FP32 KV. Compare the paging change at fixed precision.
+        expected = logits("f16")
+        tolerance = 0 if backend == "cpu" else 5e-3
+    else:
+        injected, positions, delta, deepstack = oracle._inputs(PROMPT, images)
+        later = np.arange(len(PROMPT), len(tokens)) + delta
+        full = np.concatenate([positions, np.broadcast_to(later, (3, later.size))], axis=1)
+        expected = oracle.language.logits(tokens, injected, full, deepstack)[len(PROMPT) - 1 :]
+        tolerance = 2e-4 if backend == "cpu" else 2e-2
     np.testing.assert_allclose(got, expected, atol=tolerance * np.abs(expected).max(), rtol=0)
     np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))
+
+
+@pytest.mark.skipif("metal" not in _backends(), reason="Metal backend required")
+@pytest.mark.parametrize("kv_cache", ["tq2_5", "tq3_5"])
+def test_packed_image_prefix_matches_cpu_after_graduation(native_cli, tmp_path, kv_cache):
+    directory = write_tiny_qwen3_vl(tmp_path / "model", SPEC)
+    files = _image_files(tmp_path, _images())
+    # The first cold page contains image features from both images. Prefill
+    # followed by teacher-forced tokens exercises M-RoPE across graduation.
+    tokens = PROMPT + np.random.default_rng(71).integers(4, 400, 210 - len(PROMPT)).tolist()
+    out = tmp_path / "logits.bin"
+
+    def logits(backend, mode):
+        report = _run(native_cli, "logits", "--model", str(directory), "--backend", backend,
+                      "--tokens", ",".join(map(str, tokens)), "--prefill", "194", "--prefill-chunk", "37",
+                      "--images", files, "--out", str(out), "--kv-cache", mode)
+        return np.fromfile(out, dtype=np.float32).reshape(report["rows"], -1)
+
+    cpu = logits("cpu", kv_cache)
+    metal = logits("metal", kv_cache)
+    fp16 = logits("metal", "paged-f16")
+    scale = np.abs(cpu).max()
+    np.testing.assert_allclose(metal, cpu, atol=2e-2 * scale, rtol=0)
+    metal_top = metal.argmax(axis=1)
+    if kv_cache == "tq3_5":
+        np.testing.assert_array_equal(metal_top, cpu.argmax(axis=1))
+    else:
+        # The 2.5-bit fixture includes a near tie. Reject a changed winner
+        # when the CPU scores differ by more than 0.5% of the peak logit magnitude.
+        assert np.max(cpu.max(axis=1) - cpu[np.arange(len(cpu)), metal_top]) < 5e-3 * scale
+    np.testing.assert_array_equal(metal[:3], fp16[:3])
+    assert np.abs(metal[3:] - fp16[3:]).max() > 1e-3 * scale
 
 
 @pytest.mark.parametrize("backend", _backends())
@@ -292,3 +469,39 @@ def test_transposed_moe_experts_fail_closed(native_cli, tmp_path):
     write_safetensors(directory / "model.safetensors", tensors, metadata=metadata)
     assert "fused, transposed Qwen3-VL-MoE experts are not supported" in _fails(
         native_cli, "info", "--model", str(directory), "--backend", "cpu")
+
+
+@pytest.mark.skipif("metal" not in os.environ.get("LOKAHI_TEST_BACKENDS", "").split(","), reason="Apple media hardware")
+@pytest.mark.parametrize("codec", ["h264", "hevc"])
+def test_hardware_movie_ingest(native_cli, tmp_path, codec):
+    fixture = Path(__file__).resolve().parents[1] / "native/engine/tests/fixtures/make_movie.swift"
+    subprocess.run(["swift", fixture, tmp_path, codec], check=True, timeout=90, capture_output=True)
+    model = write_tiny_qwen3_vl(tmp_path / "model", SPEC)
+    base = [native_cli, "video-features", "--model", model, "--backend", "cpu"]
+    movie = ["--video-file", tmp_path / "fixture.mp4"]
+    for fps, indices in [(0, [0, 1, 2]), (1, [0, 2])]:
+        args = [*base, *movie, "--video-fps", str(fps), "--video-max-frames", str(len(indices))]
+        info = json.loads(subprocess.check_output([*args, "--out", tmp_path / "movie.f32"]))
+        assert info["hardware_video_decode"] and info["frame_seconds"] == [i * 0.5 for i in indices]
+        reference = ",".join(str(tmp_path / f"{i}.ppm") for i in indices)
+        control = json.loads(subprocess.check_output([*base, "--video-frames", reference, "--out", tmp_path / "ref.f32"]))
+        assert info["tokens"] == control["tokens"]
+        np.testing.assert_array_equal(np.fromfile(tmp_path / "movie.f32", np.float32),
+                                      np.fromfile(tmp_path / "ref.f32", np.float32))
+    # Feed the two temporal tubes through the decoder, including the odd final frame.
+    tower = SPEC.tower
+    video_token = json.loads((model / "config.json").read_text())["video_token_id"]
+    prompt = [2]
+    for _ in range(2):
+        prompt.extend([tower.vision_start_token_id] + [video_token] * 4 + [tower.vision_end_token_id, 7])
+    prompt += [8, 9]
+    decoder = [native_cli, "logits", "--model", model, "--backend", "cpu", "--threads", "1", "--kv-cache", "paged-f16",
+               "--tokens", ",".join(map(str, prompt)), "--prefill", str(len(prompt) - 1)]
+    files = ",".join(str(tmp_path / f"{i}.ppm") for i in range(3))
+    subprocess.run([*decoder, *movie, "--out", tmp_path / "movie-logits"], check=True, capture_output=True)
+    subprocess.run([*decoder, "--video-frames", files, "--out", tmp_path / "frame-logits"], check=True, capture_output=True)
+    assert (tmp_path / "movie-logits").read_bytes() == (tmp_path / "frame-logits").read_bytes()
+    for flag, value, reason in [("--video-max-frames", "2", "frame limit"), ("--video-max-pixels", "512", "pixel limit")]:
+        bad = subprocess.run([*base, *movie, flag, value, "--out", tmp_path / "invalid"], capture_output=True, text=True)
+        assert bad.returncode != 0 and reason in bad.stderr
+        assert not (tmp_path / "invalid").exists()

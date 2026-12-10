@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "governor.h"
+
 namespace lokahi {
 
 enum class DType { F32, F16, BF16, U32, I32, U16, U8, I8, I64, U64, F64, Bool };
@@ -43,6 +45,7 @@ class MappedFile {
 
  private:
   std::string path_;
+  ByteBudget::Lease mapping_;
   uint8_t* data_ = nullptr;
   size_t size_ = 0;
 };

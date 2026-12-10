@@ -89,6 +89,12 @@ MappedFile::MappedFile(const std::string& path) : path_(path) {
   }
   size_ = static_cast<size_t>(st.st_size);
   if (size_ > 0) {
+    try {
+      mapping_ = ByteBudget::Lease(inference_budget(), page_aligned_bytes(size_));
+    } catch (...) {
+      ::close(fd);
+      throw;
+    }
     void* mapped = ::mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
     if (mapped == MAP_FAILED) {
       ::close(fd);

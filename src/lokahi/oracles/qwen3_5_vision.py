@@ -39,7 +39,7 @@ Correctness evidence only.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -152,13 +152,17 @@ class Qwen35VisionConfig:
 def patchify(rgb: np.ndarray, cfg: Qwen35VisionConfig) -> np.ndarray:
     """``[H, W, 3]`` uint8 to normalized patches ``[N, C * T * P * P]`` in merge-block order."""
 
+    return _patchify_frames(np.broadcast_to(rgb, (cfg.temporal_patch_size, *rgb.shape)), cfg)
+
+
+def _patchify_frames(rgb: np.ndarray, cfg: Qwen35VisionConfig, rescale: float = 1.0 / 255.0) -> np.ndarray:
     p, m, t = cfg.patch_size, cfg.spatial_merge_size, cfg.temporal_patch_size
-    rows, cols = cfg.grid(*rgb.shape[:2])
+    if rgb.ndim != 4 or rgb.shape[0] != t or rgb.shape[-1] != 3:
+        raise ValueError("expected a complete RGB temporal patch")
+    rows, cols = cfg.grid(*rgb.shape[1:3])
     mean, std = np.asarray(cfg.image_mean, dtype=np.float32), np.asarray(cfg.image_std, dtype=np.float32)
-    image = (np.asarray(rgb, dtype=np.float32) * np.float32(1.0 / 255.0) - mean) / std  # [H, W, C]
-    chw = image.transpose(2, 0, 1)
-    frames = np.broadcast_to(chw[None], (t,) + chw.shape)  # [T, C, H, W]
-    c = chw.shape[0]
+    frames = ((np.asarray(rgb, dtype=np.float32) * np.float32(rescale) - mean) / std).transpose(0, 3, 1, 2)
+    c = frames.shape[1]
     patches = frames.reshape(t, c, rows // m, m, p, cols // m, m, p)
     # (block row, block column, row in block, column in block, channel, time, y, x)
     patches = patches.transpose(2, 5, 3, 6, 1, 0, 4, 7)
@@ -228,11 +232,27 @@ def rope_positions(token_ids: Sequence[int], grids: Sequence[tuple[int, int]], i
 class Qwen35VisionReference:
     """Float32 Qwen3.5 vision tower and merger, with the language model."""
 
-    def __init__(self, config: Qwen35VisionConfig, weights: Mapping[str, np.ndarray], language: Qwen35Reference):
+    def __init__(self, config: Qwen35VisionConfig, weights: Mapping[str, np.ndarray], language: Qwen35Reference,
+                 video_processor: Mapping[str, Any] | None = None):
         self.config = config
         self.w = dict(weights)
         self.language = language
         self.tower = "vision_tower" if "vision_tower.pos_embed" in self.w else "model.visual"
+
+        video_processor = video_processor or {}
+        self.video_rescale = 1.0
+        if video_processor.get("do_rescale", True):
+            self.video_rescale = float(video_processor.get("rescale_factor", 1 / 255))
+        mean, std = (0.0,) * 3, (1.0,) * 3
+        if video_processor.get("do_normalize", True):
+            mean = tuple(video_processor.get("image_mean") or (0.5,) * 3)
+            std = tuple(video_processor.get("image_std") or (0.5,) * 3)
+        self.video_config = replace(config, image_mean=mean, image_std=std)
+
+    def encode_frame_pair(self, first: np.ndarray, second: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
+        frames = np.stack((first, second))
+        patches = _patchify_frames(frames, self.video_config, self.video_rescale)
+        return self._encode_patches(patches, *self.config.grid(*first.shape[:2]))
 
     @classmethod
     def load(cls, model_dir: Path, processor: Mapping[str, Any] | None = None) -> "Qwen35VisionReference":
@@ -242,7 +262,10 @@ class Qwen35VisionReference:
         raw, weights = load_dense_weights(model_dir)
         if processor is None and (model_dir / "preprocessor_config.json").exists():
             processor = json.loads((model_dir / "preprocessor_config.json").read_text(encoding="utf-8"))
-        return cls(Qwen35VisionConfig.from_dict(raw, processor), weights, Qwen35Reference.load(model_dir))
+        video = model_dir / "video_preprocessor_config.json"
+        video_processor = json.loads(video.read_text(encoding="utf-8")) if video.exists() else processor
+        return cls(Qwen35VisionConfig.from_dict(raw, processor), weights, Qwen35Reference.load(model_dir),
+                   video_processor)
 
     def _patch_weight(self) -> np.ndarray:
         """The Conv3d kernel as [hidden, C * T * P * P] over (channel, time, y, x)."""
@@ -306,9 +329,11 @@ class Qwen35VisionReference:
     def encode_all(self, rgb: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
         """The features and the deepstack features (one ``[tokens, text_hidden]`` per index)."""
 
+        return self._encode_patches(patchify(rgb, self.config), *self.config.grid(*rgb.shape[:2]))
+
+    def _encode_patches(self, patches: np.ndarray, rows: int, cols: int) -> tuple[np.ndarray, list[np.ndarray]]:
         cfg, t = self.config, self.tower
-        rows, cols = cfg.grid(*rgb.shape[:2])
-        x = patchify(rgb, cfg) @ self._patch_weight().T + self.w[f"{t}.patch_embed.proj.bias"]
+        x = patches @ self._patch_weight().T + self.w[f"{t}.patch_embed.proj.bias"]
         x = (x + self._position_embeddings(rows, cols)).astype(np.float32)
         n, heads, dim = x.shape[0], cfg.num_heads, cfg.head_dim
         deepstack: list[np.ndarray] = []

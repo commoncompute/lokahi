@@ -4,16 +4,26 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "governor.h"
+#include "kv_paged.h"
 #include "sampling.h"
 #include "speculation.h"
 
 namespace lokahi {
 
 class Json;
+
+// The views remain valid until the next model step. Recurrent banks are
+// ordered by layer, with convolution history followed by DeltaNet state.
+struct SealedTextPrefix {
+  std::vector<KvPageView> pages;
+  std::vector<std::span<const std::byte>> recurrent;
+};
 
 // The Metal backend's dispatch thresholds: which kernel a pass takes and how
 // attention splits over the GPU. The defaults were measured on an M1; other
@@ -46,6 +56,18 @@ struct Tuning {
   int latent_min_block_keys = 64;
   // Decode steps encoded ahead of the one being waited on.
   int inflight_steps = 2;
+  // Contiguous Metal prefill passes to submit together. Zero submits the whole prompt.
+  int prefill_passes_per_buffer = 0;
+  // Opt in to 8x8 Metal matrix attention for splits containing only packed pages.
+  int paged_matrix_attention = 0;
+  // Read packed channel codes a SIMD word at a time during single-row Metal decode.
+  int paged_channel_words = 0;
+  int paged_paired_heads = 0;
+  // Reuse packed KV reads across two query heads in each causal prefill row.
+  int paged_paired_prefill = 0;
+  int paged_layer_major = 0;
+  // Use tiled Metal prefill when every visible KV page still has its FP16 layout.
+  int paged_flash_prefill = 0;
 };
 
 // Overrides the fields `json` (an object) names; refuses unknown fields and
@@ -58,9 +80,23 @@ struct LoadOptions {
   int max_context = 4096;
   int prefill_chunk = 512;
   unsigned cpu_threads = 0;  // 0: hardware concurrency
-  // The keys' and values' element type: auto (f16 on Metal, f32 on the CPU
-  // reference backend), f16 or f32. Latent attention keeps f32.
+  // auto (f16 on Metal, f32 on CPU), f16, f32, or the paging opt-ins
+  // paged-f16, tq2_5 and tq3_5. Latent attention keeps f32.
   std::string kv_cache = "auto";
+  std::string kv_backing_dir;  // Optional private scratch directory for full paged-f16 blocks.
+  std::optional<size_t> kv_page_budget_bytes;
+  std::optional<size_t> kv_private_row_budget_bytes;
+  std::optional<size_t> kv_backing_budget_bytes;
+  std::shared_ptr<ByteBudget> kv_backing_account;  // Optional service-wide scratch ceiling.
+  std::string kv_page_layout = "standard";
+  bool kv_center_keys = false;
+  bool kv_orthogonal_sketch = false;
+  bool kv_pack_512 = false;  // Experimental packed codec for 512-wide attention heads.
+  std::optional<bool> prefill_f32_inputs;  // Explicit precision for dense Metal prefill projections.
+  std::optional<int> kv_fp16_tail;  // Recent accepted tokens to keep in FP16 with TurboQuant.
+  int kv_fp16_layers = 0;  // Keep KV owned by the first N decoder layers in FP16 in cold pages.
+  // Only enable retention when all resets belong to the same local caller.
+  bool reuse_paged_prefix = false;
   // A qwen3_5_mtp drafter directory: a multi-token prediction head split
   // from the checkpoint (DecoderWeights::mtp).
   std::string draft_model;
@@ -85,7 +121,7 @@ struct BatchStep {
 struct GenerationTiming {
   double prefill_seconds = 0.0;      // admitted prompt to first token available
   double decode_seconds = 0.0;       // first token available to last token available
-  std::vector<double> token_times;   // host time each generated token became available
+  InferenceVector<double> token_times;   // host time each generated token became available
 };
 
 // Time and memory traffic per section of the forward pass (embedding, norms,
@@ -97,11 +133,15 @@ struct ProfileSection {
   double seconds = 0.0;
   int64_t calls = 0;
   double bytes = 0.0;
+  bool bytes_complete = true;
 };
 
 class Profiler {
  public:
-  void add(const std::string& name, double seconds, double bytes);
+  // Give hybrid decoders separate KV attention and recurrent-state timings.
+  bool separate_recurrence = false;
+  bool separate_paged_attention = false;
+  void add(const std::string& name, double seconds, std::optional<double> bytes);
   // Sections in the order they were first seen.
   const std::vector<ProfileSection>& sections() const { return sections_; }
   void clear() { sections_.clear(); }
@@ -128,6 +168,9 @@ struct PromptInjection {
   std::vector<std::pair<int, int>> blocks;
   std::vector<std::pair<int, int>> grids;
   std::vector<std::vector<float>> layer_rows;
+  // For a single Qwen2.5-VL video block, elapsed M-RoPE ticks per temporal patch.
+  // The grid describes one patch's spatial extent.
+  std::vector<int> video_time;
   bool empty() const { return positions.empty() && blocks.empty(); }
 };
 
@@ -145,20 +188,30 @@ struct InjectionRules {
 // at position `base`, indexed by offset into the prefill.
 struct InjectionPlan {
   int base = 0;
-  std::vector<int> row;       // [n] index into the injection's rows, or -1
-  std::vector<int> last_key;  // [n] the last position each token attends to
+  InferenceVector<int> row;       // [n] index into the injection's rows, or -1
+  InferenceVector<int> last_key;  // [n] the last position each token attends to
   int reach = 0;              // the most any token looks ahead: max(last_key[t] - base - t)
-  std::vector<std::pair<int, int>> blocks;  // bidirectional blocks only
+  InferenceVector<std::pair<int, int>> blocks;  // bidirectional blocks only
   // M-RoPE: [n, 3] each token's (temporal, row, column) RoPE positions, and
   // the offset of the tokens after the prefill (text positions continue
   // past an image at its start plus max(rows, columns)).
-  std::vector<int32_t> rope;
+  InferenceVector<int32_t> rope;
   int rope_offset = 0;
 
   bool empty() const { return row.empty(); }
-  // How many of `count` tokens from offset `start` a pass should take so it
-  // never splits a block: it ends where a block begins.
+  // Adjust a proposed pass to keep image blocks whole. At a block start
+  // this may extend a soft cache-tier limit up to the validated chunk size.
   int pass_length(int start, int count) const;
+};
+
+// Release the consumed features and carry RoPE forward only as far as
+// the prefill actually committed, including when a paged write throws.
+struct PrefillInjectionScope {
+  PromptInjection& active;
+  InjectionPlan& plan;
+  const int& position;
+  int& rope_offset;
+  ~PrefillInjectionScope();
 };
 
 // Fails closed unless every row and block lies inside the prefill, rows are
@@ -178,9 +231,24 @@ class Model {
   virtual int vocab_size() const = 0;
   virtual int max_context() const = 0;
   virtual int position() const = 0;
+  // Tokens restored at the start of this sequence after its last reset.
+  int reused_prefix_tokens() const { return reused_prefix_tokens_; }
+  // Pages with quantized keys when the last prompt query ran, before
+  // committing that pass or decoding any answer tokens.
+  size_t last_prefill_packed_pages() const { return last_prefill_packed_pages_; }
   virtual size_t weight_bytes() const = 0;
-  // The KV cache's element type ("f16" or "f32").
+  // The KV cache's storage mode.
   virtual const char* kv_cache() const { return "f32"; }
+  // Single-row and multi-row packed matrix dispatches over this model instance.
+  virtual std::pair<size_t, size_t> paged_matrix_dispatches() const { return {}; }
+  virtual size_t paged_flash_dispatches() const { return 0; }
+  virtual size_t paged_channel_word_dispatches() const { return 0; }
+  virtual size_t paged_paired_head_dispatches() const { return 0; }
+  // Number of attention calls encoded for visible, value-corrected Metal pages.
+  // Monotonic across sequences; compare around a single serialized prefill.
+  virtual size_t corrected_metal_attention_calls() const { return 0; }
+  virtual void set_kv_budget(KvBudgetResource resource, size_t bytes);
+  virtual std::optional<KvPageMemory> paged_kv_memory() const { return std::nullopt; }
   // What runs the model ("cpu", or the GPU such as "Apple M1, 8-core GPU"),
   // so results from different Macs carry their hardware.
   virtual std::string device() const { return "cpu"; }
@@ -192,11 +260,21 @@ class Model {
   // positions) over one copy of the weights; select_sequence makes every
   // single-sequence call (reset, prefill, decode, verify, generate, ...) act
   // on that one. decode_batch then advances several sequences by one token
-  // in one pass, reading the weights once for all of them, and returns each
-  // one's next token; batch_logits holds the pass's logits, a row per step in
+  // and returns each next token. Contiguous Metal fuses the forward pass.
+  // Paged Metal forwards one lane at a time. batch_logits holds one row per step in
   // order, until the next call.
   virtual int max_sequences() const { return 1; }
   virtual void select_sequence(int sequence);
+  // Explicit operations on the selected request. A parked request must finish
+  // restoring before its next model step. Other request slots can keep running.
+  virtual size_t spill_cold_prefix(std::shared_ptr<const KvSpillStore> store);
+  virtual bool try_prefetch_spilled_prefix();
+  virtual void restore_spilled_prefix();
+  // Internal sealed-page benchmark hooks. The checkpoint driver verifies
+  // artifact, execution options and prompt identity before calling load.
+  virtual SealedTextPrefix sealed_text_prefix() const;
+  virtual void load_text_prefix(size_t tokens, std::span<const std::string> pages,
+                                std::span<const std::string> recurrent, const KvSpillStore& store);
   virtual int sequence() const { return 0; }
   virtual std::vector<int32_t> decode_batch(const std::vector<BatchStep>& steps);
   virtual const float* batch_logits() const { return nullptr; }
@@ -205,9 +283,12 @@ class Model {
   // `profiler` (nullptr turns it off). Profiling serializes GPU work per
   // section, so it measures attribution, not the fast path's wall time.
   void set_profiler(Profiler* profiler) { profiler_ = profiler; }
+  // Absolute token position after each finished prefill pass or Metal command buffer.
+  void set_prefill_observer(std::function<void(int)> observer) { prefill_observer_ = std::move(observer); }
 
   // Append `n` tokens at the current position. Returns the logits of the last
-  // token; the pointer stays valid until the next call.
+  // token; the pointer stays valid until the next call. Input validation
+  // precedes accepting a pending draft or consuming a pending image.
   virtual const float* prefill(const int32_t* tokens, int n) = 0;
 
   // Applies `injection` to the next prefill (also the one generate starts
@@ -222,6 +303,9 @@ class Model {
   // recurrent states included. Backends that cannot roll back say so here,
   // and generate decodes one token at a time instead.
   virtual bool can_verify() const { return false; }
+  // Largest verify pass up to requested rows at the current position. A
+  // packed page must change precision at the same position as greedy decode.
+  virtual int verify_limit(int requested) const { return requested; }
   virtual const float* verify(const int32_t* tokens, int n);
   virtual void accept(int kept);
   // About what one more verified token adds to a pass, in decode steps; the
@@ -251,9 +335,12 @@ class Model {
   // Generates up to max_new tokens with `sampling` (sampling.h); generated
   // token i is drawn with step i. Backends may keep tokens on the device and
   // pipeline steps; the default runs prefill + decode and samples on the host.
+  // first_logits optionally receives the unfiltered vocabulary scores used
+  // for the first draw, before a decode step can reuse the output buffer.
   virtual std::vector<int32_t> generate(const std::vector<int32_t>& prompt, int max_new,
                                         const SamplingParams& sampling, bool stop_at_eos,
-                                        GenerationTiming* timing, const TokenCallback& on_token = {});
+                                        GenerationTiming* timing, const TokenCallback& on_token = {},
+                                        std::vector<float>* first_logits = nullptr);
 
   std::vector<int32_t> generate_greedy(const std::vector<int32_t>& prompt, int max_new, bool stop_at_eos,
                                        GenerationTiming* timing, const TokenCallback& on_token = {}) {
@@ -262,13 +349,18 @@ class Model {
 
  protected:
   virtual bool accepts_injection() const { return false; }
+  void validate_tokens(const int32_t* tokens, int n) const;
 
   // The speculative loop behind generate, for greedy sampling.
   std::vector<int32_t> generate_speculative(const std::vector<int32_t>& prompt, int max_new,
                                             const SamplingParams& sampling, bool stop_at_eos,
-                                            GenerationTiming* timing, const TokenCallback& on_token);
+                                            GenerationTiming* timing, const TokenCallback& on_token,
+                                            std::vector<float>* first_logits);
 
   Profiler* profiler_ = nullptr;
+  std::function<void(int)> prefill_observer_;
+  int reused_prefix_tokens_ = 0;
+  size_t last_prefill_packed_pages_ = 0;
   PromptInjection injection_;  // pending for the next prefill
   SpeculationOptions speculation_;
   SpeculationStats speculation_stats_;

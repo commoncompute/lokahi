@@ -12,6 +12,7 @@ typedef signed char BOOL;
 @interface NSString : NSObject
 + (instancetype)stringWithUTF8String:(const char*)s;
 - (const char*)UTF8String;
+- (NSString*)stringByAppendingString:(NSString*)s;
 @end
 @interface NSError : NSObject
 - (NSString*)localizedDescription;

@@ -9,6 +9,7 @@
 // tokens.
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 
 #include "metal/metal_decoder.h"
 
@@ -18,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <map>
 #include <string>
 #include <tuple>
@@ -27,8 +29,31 @@
 #include "decoder_kernels_source.h"
 #include "metal/metal_common.h"
 #include "metal/gpu_cores.h"
+#include "metal/metal_paged_kv.h"
+
+@interface LokahiBufferReservation : NSObject {
+ @public
+  lokahi::ByteBudget::Lease lease;
+}
+@end
+
+@implementation LokahiBufferReservation
+@end
 
 namespace lokahi {
+
+id<MTLBuffer> allocate_metal_buffer(id<MTLDevice> device, size_t bytes, MTLResourceOptions options) {
+  const auto& account = inference_budget();
+  if (!account) return [device newBufferWithLength:bytes options:options];
+  auto* reservation = [LokahiBufferReservation new];
+  reservation->lease = ByteBudget::Lease(account, page_aligned_bytes(bytes));
+  id<MTLBuffer> buffer = [device newBufferWithLength:bytes options:options];
+  if (buffer != nil) {
+    static char reservation_key;
+    objc_setAssociatedObject(buffer, &reservation_key, reservation, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+  }
+  return buffer;
+}
 
 std::string ns_error(NSError* error) {
   return error ? std::string([[error localizedDescription] UTF8String]) : std::string("unknown error");
@@ -40,13 +65,13 @@ void check_fragment_layout(id<MTLDevice> device, id<MTLCommandQueue> queue, id<M
   LK_CHECK(function != nil, "metal: missing kernel simdgroup_layout_probe");
   id<MTLComputePipelineState> probe = [device newComputePipelineStateWithFunction:function error:&error];
   LK_CHECK(probe != nil, "metal: pipeline simdgroup_layout_probe: " + ns_error(error));
-  id<MTLBuffer> out = [device newBufferWithLength:128 * sizeof(float) options:MTLResourceStorageModeShared];
+  id<MTLBuffer> out = allocate_metal_buffer(device, 128 * sizeof(float), MTLResourceStorageModeShared);
   id<MTLCommandBuffer> cb = [queue commandBuffer];
   id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
   [enc setComputePipelineState:probe];
   [enc setBuffer:out offset:0 atIndex:0];
   [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
-  [enc endEncoding];
+  end_encoding(enc);
   [cb commit];
   [cb waitUntilCompleted];
   bool matches = cb.status == MTLCommandBufferStatusCompleted;
@@ -168,6 +193,15 @@ struct GpuLayer {
   float scalar = 1.0f;  // Gemma 4's layer_scalar
 };
 
+// Only weight regions enter this table. KV, recurrent state, scratch and
+// command queues are allocated independently by each decoder.
+struct UploadedWeightRegions {
+  struct Region { BufRef ref; size_t bytes; };
+  id<MTLDevice> device = nil;
+  std::vector<Region> regions;
+  size_t allocation_bytes = 0;
+};
+
 // Packs read-only host regions into a few large GPU buffers.
 class WeightArena {
  public:
@@ -178,7 +212,21 @@ class WeightArena {
     return items_.size() - 1;
   }
 
-  void finalize() {
+  void finalize(UploadedWeightRegions* shared) {
+    if (shared && !shared->regions.empty()) {
+      LK_CHECK(shared->device == device_ && shared->regions.size() == items_.size(),
+               "metal: incompatible shared weight arena");
+      for (size_t i = 0; i < items_.size(); ++i) {
+        auto& item = items_[i];
+        const auto& region = shared->regions[i];
+        const auto* base = static_cast<const uint8_t*>([region.ref.buffer contents]);
+        LK_CHECK(item.bytes == region.bytes && std::memcmp(item.data, base + region.ref.offset, item.bytes) == 0,
+                 "metal: shared weight region differs from the checkpoint");
+        item.ref = region.ref;
+      }
+      bytes_ = shared->allocation_bytes;
+      return;
+    }
     const size_t limit = std::min<size_t>(static_cast<size_t>([device_ maxBufferLength]), size_t(1) << 32);
     size_t i = 0;
     while (i < items_.size()) {
@@ -190,8 +238,7 @@ class WeightArena {
       }
       LK_CHECK(j > i, "metal: tensor exceeds maxBufferLength");
       id<MTLBuffer> buffer =
-          [device_ newBufferWithLength:total
-                               options:MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked];
+          allocate_metal_buffer(device_, total, MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked);
       LK_CHECK(buffer != nil, "metal: weight allocation failed");
       uint8_t* base = static_cast<uint8_t*>([buffer contents]);
       size_t offset = 0;
@@ -203,6 +250,11 @@ class WeightArena {
       buffers_.push_back(buffer);
       bytes_ += total;
       i = j;
+    }
+    if (shared) {
+      shared->device = device_;
+      shared->allocation_bytes = bytes_;
+      for (const auto& item : items_) shared->regions.push_back({item.ref, item.bytes});
     }
   }
 
@@ -237,6 +289,7 @@ struct GluMulParams { int count; int silu; };
 struct RopeParams {
   int heads; int kv_heads; int head_dim; int start_pos; int capacity; float eps; float offset; int qk_norm;
   int qkv_bias; int v_norm; int rotary; int mrope; int rope_given; int rope_offset; int first_head; int batched = 0;
+  int paged_stride = 0; int paged_base = 0;
 };
 struct PerLayerCombineParams { int size; int layers; float eps; float offset; float proj_scale; float input_scale; };
 struct PerLayerGateParams { int size; int layers; int layer; int count; };
@@ -302,20 +355,35 @@ constexpr size_t kAttnScoresBudget = size_t{1} << 24;
 
 class DecoderMetal final : public Model {
  public:
-  DecoderMetal(std::shared_ptr<DecoderWeights> weights, const LoadOptions& options)
+  DecoderMetal(std::shared_ptr<DecoderWeights> weights, const LoadOptions& options,
+               UploadedWeightRegions* shared = nullptr)
       : w_(std::move(weights)), c_(w_->config), max_context_(options.max_context), sequences_(options.max_sequences),
         chunk_(std::max(1, std::min(options.prefill_chunk, options.max_context))),
         kv_f16_(kv_cache_f16(options, c_, true)),
+        kv_mode_(options.kv_cache),
+        // Half-rounded projection inputs can flip a centered key's quantization bin.
+        prefill_f32_inputs_(c_.num_experts == 0 && options.prefill_f32_inputs.value_or(
+            !c_.has_linear() && options.kv_cache == "tq2_5" && options.kv_center_keys &&
+            options.kv_page_layout == "standard" && !options.kv_orthogonal_sketch)),
         tuning_(options.tuning) {
     @autoreleasepool {
-      device_ = MTLCreateSystemDefaultDevice();
+      device_ = shared && shared->device ? shared->device : MTLCreateSystemDefaultDevice();
       LK_CHECK(device_ != nil, "metal: no Metal device");
       queue_ = [device_ newCommandQueue];
       gpu_cores_ = gpu_core_count();
       library_ = compile_kernels(device_);
       check_fragment_layout(device_, queue_, library_);
       validate();
-      upload();
+      upload(shared);
+      if (uses_paged_kv(kv_mode_)) {
+        if (sequences_ > 1) paged_slot_info_.resize(static_cast<size_t>(sequences_));
+        retain_hybrid_prefix_ = options.reuse_paged_prefix && c_.has_linear();
+        const auto layers = paged_kv_layers(c_, options.kv_fp16_layers, paged_slots_);
+        paged_.emplace(device_, queue_, layers, paged_kv_options(options, max_context_, chunk_),
+                       options.reuse_paged_prefix && !c_.has_linear(), tuning_.paged_matrix_attention != 0,
+                       tuning_.paged_channel_words != 0, tuning_.paged_paired_heads != 0, tuning_.paged_paired_prefill != 0,
+                       sequences_, sequences_ > 1 && !options.reuse_paged_prefix);
+      }
       allocate_state();
       zero_states(/*all=*/true);
     }
@@ -327,7 +395,30 @@ class DecoderMetal final : public Model {
   const char* architecture() const override { return c_.architecture.c_str(); }
   int vocab_size() const override { return c_.vocab_size; }
   int max_context() const override { return max_context_; }
-  const char* kv_cache() const override { return kv_f16_ ? "f16" : "f32"; }
+  std::pair<size_t, size_t> paged_matrix_dispatches() const override {
+    return paged_ ? paged_->matrix_dispatches() : std::pair<size_t, size_t>{};
+  }
+  size_t paged_flash_dispatches() const override { return paged_flash_dispatches_; }
+  size_t paged_channel_word_dispatches() const override { return paged_ ? paged_->channel_word_dispatches() : 0; }
+  size_t paged_paired_head_dispatches() const override { return paged_ ? paged_->paired_head_dispatches() : 0; }
+  size_t corrected_metal_attention_calls() const override { return paged_ ? paged_->corrected_attention_calls() : 0; }
+  void set_kv_budget(KvBudgetResource resource, size_t bytes) override {
+    LK_CHECK(paged_, "KV budgets require a paged cache");
+    drain();
+    paged_->set_budget(resource, bytes);
+  }
+  std::optional<KvPageMemory> paged_kv_memory() const override {
+    if (!paged_) return std::nullopt;
+    auto memory = paged_->memory();
+    if (hybrid_prefix_) {
+      memory.checkpoint_token_bytes = hybrid_prefix_->tokens.capacity() * sizeof(int32_t);
+      memory.checkpoint_private_row_bytes = hybrid_prefix_->kv.private_row_allocation_bytes();
+      for (const auto& bank : hybrid_prefix_->banks)
+        memory.checkpoint_recurrent_bytes += [bank.conv length] + [bank.delta length];
+    }
+    return memory;
+  }
+  const char* kv_cache() const override { return paged_ ? kv_mode_.c_str() : kv_f16_ ? "f16" : "f32"; }
   std::string device() const override {
     return std::string([[device_ name] UTF8String]) + ", " + std::to_string(gpu_cores_) + "-core GPU";
   }
@@ -346,28 +437,66 @@ class DecoderMetal final : public Model {
     drain();
     LK_CHECK(verify_n_ == 0, "metal: accept or decode before selecting another sequence");
     sequence_state_[static_cast<size_t>(current_)] = SequenceState{position_, rope_offset_, parity_};
+    if (paged_) {
+      paged_->select_sequence(static_cast<size_t>(sequence));
+      auto& old = paged_slot_info_[current_];
+      old = {reused_prefix_tokens_, last_prefill_packed_pages_, std::move(injection_)};
+      auto& next = paged_slot_info_[sequence];
+      reused_prefix_tokens_ = next.reused;
+      last_prefill_packed_pages_ = next.packed;
+      injection_ = std::move(next.pending);
+    }
     current_ = sequence;
     position_ = sequence_state_[static_cast<size_t>(current_)].position;
     rope_offset_ = sequence_state_[static_cast<size_t>(current_)].rope_offset;
     parity_ = sequence_state_[static_cast<size_t>(current_)].parity;
   }
+  size_t spill_cold_prefix(std::shared_ptr<const KvSpillStore> store) override {
+    LK_CHECK(paged_ && verify_n_ == 0, "metal: prefix spill requires an idle paged sequence");
+    drain();
+    return paged_->spill_cold_prefix(std::move(store));
+  }
+  bool try_prefetch_spilled_prefix() override {
+    return paged_ && paged_->try_prefetch_spilled_prefix();
+  }
+  void restore_spilled_prefix() override {
+    LK_CHECK(paged_, "metal: prefix restore requires paged KV");
+    paged_->restore_spilled_prefix();
+  }
+  SealedTextPrefix sealed_text_prefix() const override {
+    LK_CHECK(paged_ && !mtp_on_ && !c_.has_linear() && !verify_n_ && injection_.empty() && active_.empty() && !rope_offset_,
+             "checkpoint requires an idle dense text model");
+    return {paged_->dense_prefix_pages(), {}};
+  }
+  void load_text_prefix(size_t tokens, std::span<const std::string> pages, std::span<const std::string> recurrent,
+                        const KvSpillStore& store) override {
+    LK_CHECK(paged_ && !mtp_on_ && !c_.has_linear() && recurrent.empty() && !position_ && !verify_n_ && injection_.empty(),
+             "restore requires an empty dense text model");
+    paged_->load_dense_prefix(tokens, pages, store);
+    position_ = static_cast<int>(tokens);
+    reused_prefix_tokens_ = position_;
+  }
   const std::vector<int32_t>& eos_token_ids() const override { return c_.eos_token_ids; }
 
   // The selected sequence's; the others keep their contexts.
   void reset() override {
-    drain();
-    position_ = 0;
-    rope_offset_ = 0;
-    injection_ = {};
-    verify_n_ = 0;
-    parity_ = 0;
-    zero_states();
+    @autoreleasepool {
+      drain();
+      if (paged_) paged_->reset();
+      position_ = 0;
+      reused_prefix_tokens_ = 0;
+      last_prefill_packed_pages_ = 0;
+      rope_offset_ = 0;
+      injection_ = {};
+      verify_n_ = 0;
+      parity_ = 0;
+      zero_states();
+    }
   }
 
   const float* prefill(const int32_t* tokens, int n) override {
     @autoreleasepool {
       drain();
-      verify_n_ = 0;
       run_prefill(tokens, n);
       return static_cast<const float*>([logits_ contents]);
     }
@@ -376,19 +505,28 @@ class DecoderMetal final : public Model {
   const float* decode(int32_t token) override {
     @autoreleasepool {
       drain();
+      validate_tokens(&token, 1);
+      if (paged_ && verify_n_ > 0) accept(verify_n_);
       verify_n_ = 0;
-      LK_CHECK(token >= 0 && token < c_.vocab_size, "token id out of range");
-      LK_CHECK(position_ + 1 <= max_context_, "context length exceeded");
+      if (paged_) {
+        if (position_ == 0) discard_paged_prefix();
+        paged_->prepare(position_, 1);
+      }
       static_cast<int32_t*>([token_ contents])[0] = token;
       id<MTLCommandBuffer> cb = encode_decode_step(position_, 0);
       [cb commit];
       wait(cb);
-      position_ += 1;
+      if (paged_) publish_paged_pass({&token, 1});
+      else ++position_;
       return static_cast<const float*>([logits_ contents]);
     }
   }
 
   bool can_verify() const override { return true; }
+  int verify_limit(int requested) const override {
+    const int limit = std::min(requested, chunk_);
+    return paged_ ? static_cast<int>(paged_->prefill_limit(position_, limit)) : limit;
+  }
 
   // One pass over the tokens with every row's logits. Keys and values rewind
   // by position. The pass reads each Gated DeltaNet layer's buffers for the
@@ -399,11 +537,15 @@ class DecoderMetal final : public Model {
   const float* verify(const int32_t* tokens, int n) override {
     @autoreleasepool {
       drain();
-      verify_n_ = 0;
-      LK_CHECK(n > 0 && n <= chunk_, "verify takes 1 to prefill_chunk tokens");
+      LK_CHECK(n > 0 && n <= verify_limit(n), "verify exceeds the current pass limit");
       LK_CHECK(injection_.empty(), "verify cannot take an injection");
-      LK_CHECK(position_ + n <= max_context_, "context length exceeded");
-      for (int i = 0; i < n; ++i) LK_CHECK(tokens[i] >= 0 && tokens[i] < c_.vocab_size, "token id out of range");
+      validate_tokens(tokens, n);
+      if (paged_ && verify_n_ > 0) accept(verify_n_);
+      verify_n_ = 0;
+      if (paged_) {
+        if (position_ == 0) discard_paged_prefix();
+        paged_->prepare(position_, n);
+      }
       reserve_verify(n);
       std::memcpy([prompt_ contents], tokens, sizeof(int32_t) * static_cast<size_t>(n));
       struct Clear {
@@ -413,6 +555,7 @@ class DecoderMetal final : public Model {
       verifying_ = true;
       active_cb_ = [queue_ commandBuffer];
       id<MTLComputeCommandEncoder> enc = [active_cb_ computeCommandEncoder];
+      const EncodingScope encoding{enc};
       encode_forward(enc, prompt_, 0, n, position_, false, 0);
       // The last layer's residual leaves every row final-normed in h_.
       encode_qmm(enc, lm_head_, h_, n, verify_logits_);
@@ -424,10 +567,11 @@ class DecoderMetal final : public Model {
         encode_elementwise(enc, n * c_.vocab_size);
       }
       section(enc, "lm_head", profiler_ != nullptr ? traffic::linear(w_->lm_head, n) : 0.0);
-      [enc endEncoding];
+      end_encoding(enc);
       id<MTLCommandBuffer> cb = active_cb_;
       [cb commit];
       wait(cb);
+      if (paged_) paged_->stage({tokens, static_cast<size_t>(n)});
       verify_read_ = state_buffer(position_);
       verify_start_ = position_;
       verify_n_ = n;
@@ -443,6 +587,7 @@ class DecoderMetal final : public Model {
   // position's state.
   void accept(int kept) override {
     LK_CHECK(verify_n_ > 0 && kept >= 1 && kept <= verify_n_, "accept needs 1 to n tokens of the last verify");
+    if (paged_) paged_->accept(kept);
     const int n = verify_n_;
     verify_n_ = 0;
     const size_t read = verify_read_, written = 1 - read;
@@ -456,7 +601,7 @@ class DecoderMetal final : public Model {
         // it are rewritten before a draft reads them.
         const size_t row = static_cast<size_t>(c_.hidden_size) * sizeof(float);
         if (mtp_on_) encode_copy(enc, mtp_h_, mtp_h_, c_.hidden_size, row * static_cast<size_t>(kept), 0);
-        [enc endEncoding];
+        end_encoding(enc);
         [cb commit];
         wait(cb);
       }
@@ -503,49 +648,62 @@ class DecoderMetal final : public Model {
         bool& flag;
         ~Clear() { flag = false; }
       } clear{batched_};
-      batched_ = true;
-      batch_keys_ = keys;
-      active_cb_ = [queue_ commandBuffer];
-      id<MTLComputeCommandEncoder> enc = [active_cb_ computeCommandEncoder];
-      encode_forward(enc, batch_tokens_, 0, n, 0, false, 0);
-      // The last layer's residual leaves every row final-normed in h_.
-      encode_qmm(enc, lm_head_, h_, n, batch_logits_);
-      if (c_.final_logit_softcapping > 0.0f) {
-        [enc setComputePipelineState:pipeline("softcap")];
-        bind(enc, batch_logits_, 0, 0);
-        bytes(enc, c_.final_logit_softcapping, 1);
-        bytes(enc, ElementwiseParams{n * c_.vocab_size}, 2);
-        encode_elementwise(enc, n * c_.vocab_size);
-      }
-      section(enc, "lm_head", profiler_ != nullptr ? traffic::linear(w_->lm_head, n) : 0.0);
       const size_t vocab_bytes = static_cast<size_t>(c_.vocab_size) * sizeof(float);
-      const size_t history_bytes = static_cast<size_t>(max_context_) * sizeof(int32_t);
-      for (int i = 0; i < n; ++i) {
-        const BatchStep& step = steps[static_cast<size_t>(i)];
-        const bool greedy = step.sampling.greedy();
-        id<MTLComputePipelineState> pick = pipeline(greedy ? "argmax_vocab" : "sample_vocab");
-        [enc setComputePipelineState:pick];
-        bind(enc, batch_logits_, static_cast<size_t>(i) * vocab_bytes, 0);
-        bind(enc, batch_out_, static_cast<size_t>(i) * sizeof(int32_t), 1);
-        bind(enc, batch_history_, static_cast<size_t>(i) * history_bytes, 2);
-        if (greedy) {
-          bytes(enc, ArgmaxParams{c_.vocab_size, step.step}, 3);
-        } else {
-          bytes(enc, sample_params(step.sampling, c_.vocab_size, step.step), 3);
+      id<MTLComputeCommandEncoder> enc = nil;
+      const EncodingScope encoding{enc};
+      if (paged_) {
+        struct Undo {
+          int lane, position, parity;
+          std::unique_ptr<PagedKvCache::Sequence> boundary;
+        };
+        const int initial = current_;
+        std::vector<Undo> undo;
+        undo.reserve(n);
+        auto* dst = static_cast<float*>([batch_logits_ contents]);
+        try {
+          for (int i = 0; i < n; ++i) {
+            select_sequence(steps[i].sequence);
+            undo.push_back({current_, position_, parity_, paged_->checkpoint_next_append()});
+            const float* logits = decode(steps[i].token);
+            std::memcpy(dst + static_cast<size_t>(i) * c_.vocab_size, logits, vocab_bytes);
+          }
+          select_sequence(initial);
+          active_cb_ = [queue_ commandBuffer];
+          enc = [active_cb_ computeCommandEncoder];
+          return sample_batch(enc, steps);
+        } catch (...) {
+          end_encoding(enc);
+          for (auto& prior : undo) {
+            select_sequence(prior.lane);
+            paged_->rollback_append(prior.position, std::move(prior.boundary));
+            // Each one-token forward writes the opposite recurrent bank.
+            position_ = prior.position;
+            parity_ = prior.parity;
+          }
+          select_sequence(initial);
+          throw;
         }
-        [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
-            threadsPerThreadgroup:MTLSizeMake(std::min<NSUInteger>(1024, [pick maxTotalThreadsPerThreadgroup] / 32 * 32),
-                                              1, 1)];
+      } else {
+        batched_ = true;
+        batch_keys_ = keys;
+        active_cb_ = [queue_ commandBuffer];
+        enc = [active_cb_ computeCommandEncoder];
+        encode_forward(enc, batch_tokens_, 0, n, 0, false, 0);
+        // The last layer's residual leaves every row final-normed in h_.
+        encode_qmm(enc, lm_head_, h_, n, batch_logits_);
+        if (c_.final_logit_softcapping > 0.0f) {
+          [enc setComputePipelineState:pipeline("softcap")];
+          bind(enc, batch_logits_, 0, 0);
+          bytes(enc, c_.final_logit_softcapping, 1);
+          bytes(enc, ElementwiseParams{n * c_.vocab_size}, 2);
+          encode_elementwise(enc, n * c_.vocab_size);
+        }
+        section(enc, "lm_head", profiler_ != nullptr ? traffic::linear(w_->lm_head, n) : 0.0);
       }
-      section(enc, "sample", profiler_ != nullptr ? 4.0 * c_.vocab_size * n : 0.0);
-      [enc endEncoding];
-      id<MTLCommandBuffer> cb = active_cb_;
-      [cb commit];
-      wait(cb);
-      const int32_t* out = static_cast<const int32_t*>([batch_out_ contents]);
+      auto result = sample_batch(enc, steps);
       for (const BatchStep& step : steps) sequence_state_[static_cast<size_t>(step.sequence)].position += 1;
       position_ = sequence_state_[static_cast<size_t>(current_)].position;
-      return std::vector<int32_t>(out, out + n);
+      return result;
     }
   }
 
@@ -553,10 +711,11 @@ class DecoderMetal final : public Model {
     return batch_logits_ != nil ? static_cast<const float*>([batch_logits_ contents]) : nullptr;
   }
 
-  bool has_mtp() const override { return layers_.size() > static_cast<size_t>(c_.num_layers); }
+  bool has_mtp() const override { return !paged_ && layers_.size() > static_cast<size_t>(c_.num_layers); }
 
   void follow_mtp(bool on) override {
     if (on == mtp_on_) return;
+    LK_CHECK(!on || !paged_, "metal: paged KV does not support an MTP draft model");
     LK_CHECK(!on || w_->mtp.has_value(), c_.architecture + ": this checkpoint has no multi-token prediction head");
     LK_CHECK(!on || mtp_refused_.empty(), "the MTP head cannot run on Metal: " + mtp_refused_);
     LK_CHECK(!on || position_ == 0, "the MTP head must follow the model from an empty context");
@@ -585,6 +744,7 @@ class DecoderMetal final : public Model {
       const GpuLayer& G = layers_[layer];
       active_cb_ = [queue_ commandBuffer];
       id<MTLComputeCommandEncoder> enc = [active_cb_ computeCommandEncoder];
+      const EncodingScope encoding{enc};
       id<MTLComputePipelineState> pick = pipeline("argmax_vocab");
       for (int step = 0; step < count; ++step) {
         // The first draft starts from the pending hidden state, each later
@@ -615,7 +775,7 @@ class DecoderMetal final : public Model {
                                               1, 1)];
         section(enc, "sample", profiler_ != nullptr ? 4.0 * c_.vocab_size : 0.0);
       }
-      [enc endEncoding];
+      end_encoding(enc);
       id<MTLCommandBuffer> cb = active_cb_;
       [cb commit];
       wait(cb);
@@ -629,8 +789,11 @@ class DecoderMetal final : public Model {
   }
 
   std::vector<int32_t> generate(const std::vector<int32_t>& prompt, int max_new, const SamplingParams& sampling,
-                                bool stop_at_eos, GenerationTiming* timing, const TokenCallback& on_token) override {
+                                bool stop_at_eos, GenerationTiming* timing, const TokenCallback& on_token,
+                                std::vector<float>* first_logits) override {
+    if (paged_) return Model::generate(prompt, max_new, sampling, stop_at_eos, timing, on_token, first_logits);
     std::vector<int32_t> out;
+    if (first_logits) first_logits->clear();
     if (max_new <= 0) return out;
     validate_sampling(sampling);
     @autoreleasepool {
@@ -641,24 +804,30 @@ class DecoderMetal final : public Model {
         ~Restore() { target = SamplingParams{}; }
       } restore{sampling_};
       sampling_ = sampling;
+      const int available = max_context_ - position_;
+      LK_CHECK(prompt.size() <= static_cast<size_t>(available), "context length exceeded");
       const int prompt_len = static_cast<int>(prompt.size());
-      LK_CHECK(position_ + prompt_len + max_new - 1 <= max_context_, "context length exceeded");
-      verify_n_ = 0;
+      LK_CHECK(max_new - 1 <= available - prompt_len, "context length exceeded");
       speculation_stats_ = {};
       // Greedy generation with speculation verifies drafts; it waits for each
       // pass instead of pipelining steps.
       if (speculation_.max_draft > 0 && sampling.greedy()) {
-        return generate_speculative(prompt, max_new, sampling, stop_at_eos, timing, on_token);
+        return generate_speculative(prompt, max_new, sampling, stop_at_eos, timing, on_token, first_logits);
       }
+      if (inference_budget()) out.reserve(static_cast<size_t>(max_new));
       const auto& eos = c_.eos_token_ids;
       auto is_eos = [&](int32_t t) { return std::find(eos.begin(), eos.end(), t) != eos.end(); };
       const int32_t* history = static_cast<const int32_t*>([history_ contents]);
 
       const double start = now_seconds();
       run_prefill(prompt.data(), prompt_len);
+      if (first_logits) {
+        const auto* scores = static_cast<const float*>([logits_ contents]);
+        first_logits->assign(scores, scores + vocab_size());
+      }
       const double first = now_seconds();
       out.push_back(history[0]);
-      std::vector<double> times = {first};
+      InferenceVector<double> times = {first};
 
       const int base = position_;  // position of the first generated token
       std::deque<std::pair<id<MTLCommandBuffer>, int>> inflight;
@@ -695,7 +864,7 @@ class DecoderMetal final : public Model {
   }
 
  protected:
-  bool accepts_injection() const override { return true; }
+  bool accepts_injection() const override { return c_.accepts_paged_images(paged_kv_bits(kv_mode_)); }
 
  private:
   // ---- setup --------------------------------------------------------------
@@ -791,8 +960,9 @@ class DecoderMetal final : public Model {
       const int dim = c_.head_dim_of(i), dpl = dim / 32;
       LK_CHECK(dim % 32 == 0 && (dpl == 2 || dpl == 4 || dpl == 8 || dpl == 16),
                "metal: head_dim must be 64, 128, 256 or 512");
-      const int group = c_.num_heads / c_.kv_heads_of(i);
-      LK_CHECK(group >= 1 && group <= 8, "metal: heads per kv head must be between 1 and 8");
+      const int kv_heads = c_.kv_heads_of(i);
+      LK_CHECK(kv_heads > 0 && c_.num_heads > 0 && c_.num_heads % kv_heads == 0,
+               "metal: query heads must be a positive multiple of KV heads");
     };
     for (int i = 0; i < c_.num_layers; ++i) check_layer(w_->layers[static_cast<size_t>(i)], i);
     // An MTP head the kernels cannot read leaves the decoder running here and
@@ -852,11 +1022,11 @@ class DecoderMetal final : public Model {
     expert_fix_.push_back({target, ids});
   }
 
-  void upload() {
+  void upload(UploadedWeightRegions* shared) {
     WeightArena arena(device_);
     std::vector<std::pair<GpuLinear*, std::array<size_t, 3>>> linear_fix;
     std::vector<std::pair<BufRef*, size_t>> vector_fix;
-    auto add_vector = [&](const std::vector<float>& v, BufRef* target) {
+    auto add_vector = [&](std::span<const float> v, BufRef* target) {
       vector_fix.push_back({target, arena.add(v.data(), v.size() * sizeof(float))});
     };
 
@@ -899,7 +1069,7 @@ class DecoderMetal final : public Model {
     add_vector(inv_freq_global_, &inv_freq_global_buf_);
 
     std::vector<std::pair<BufRef*, BufRef*>> placeholders;
-    auto add_optional = [&](const std::vector<float>& v, BufRef* target) {
+    auto add_optional = [&](std::span<const float> v, BufRef* target) {
       if (v.empty()) placeholders.push_back({target, &placeholder_});
       else add_vector(v, target);
     };
@@ -1015,7 +1185,7 @@ class DecoderMetal final : public Model {
       add_vector(w_->mtp->hidden_norm, &mtp_hidden_norm_);
       add_vector(w_->mtp->final_norm, &mtp_final_norm_);
     }
-    arena.finalize();
+    arena.finalize(shared);
     staged_.clear();  // the arena has copied the staged expert stacks
     for (auto& [target, ids] : expert_fix_) {
       target->words = arena.get(ids[0]);
@@ -1037,17 +1207,21 @@ class DecoderMetal final : public Model {
   }
 
   id<MTLBuffer> private_buffer(size_t bytes) {
-    id<MTLBuffer> buffer = [device_ newBufferWithLength:std::max<size_t>(bytes, 16)
-                                                options:MTLResourceStorageModePrivate];
+    id<MTLBuffer> buffer = allocate_metal_buffer(device_, std::max<size_t>(bytes, 16), MTLResourceStorageModePrivate);
     LK_CHECK(buffer != nil, "metal: allocation failed");
     return buffer;
   }
 
   id<MTLBuffer> shared_buffer(size_t bytes) {
-    id<MTLBuffer> buffer = [device_ newBufferWithLength:std::max<size_t>(bytes, 16)
-                                                options:MTLResourceStorageModeShared];
+    id<MTLBuffer> buffer = allocate_metal_buffer(device_, std::max<size_t>(bytes, 16), MTLResourceStorageModeShared);
     LK_CHECK(buffer != nil, "metal: allocation failed");
     return buffer;
+  }
+
+  bool uses_flash_prefill(const GpuLayer& G) const {
+    // Eight float keys of width 512 exceed threadgroup memory.
+    return !c_.attention_sinks && (G.head_dim == 64 || G.head_dim == 128 || G.head_dim == 256 ||
+                                   (G.head_dim == 512 && kv_f16_));
   }
 
   void allocate_state() {
@@ -1071,6 +1245,7 @@ class DecoderMetal final : public Model {
         }
         continue;
       }
+      if (paged_) continue;
       const size_t slots = static_cast<size_t>(sequences_);
       if (c_.mla()) {  // one latent per position, whose prefix is also the value
         G.capacity = max_context_;
@@ -1120,8 +1295,10 @@ class DecoderMetal final : public Model {
     const size_t widest = static_cast<size_t>(std::max(max_inter_, c_.shared_intermediate));
     gate_ = private_buffer(chunk * widest * f);
     // qmm_glu's half output, which a float16 checkpoint's down projection reads.
-    gate16_ = private_buffer(chunk * widest * sizeof(uint16_t));
-    if (c_.num_experts == 0) h16_ = private_buffer(chunk * hidden * sizeof(uint16_t));
+    if (c_.num_experts == 0 && !prefill_f32_inputs_) {
+      gate16_ = private_buffer(chunk * widest * sizeof(uint16_t));
+      h16_ = private_buffer(chunk * hidden * sizeof(uint16_t));
+    }
     up_ = private_buffer(chunk * widest * f);
     if (c_.shared_intermediate > 0) shared_out_ = private_buffer(chunk * hidden * f);
     if (c_.experts_beside_mlp) {
@@ -1177,9 +1354,20 @@ class DecoderMetal final : public Model {
       int32_t* heads = static_cast<int32_t*>([head_index_ contents]);
       for (size_t i = 0; i < chunk * H; ++i) heads[i] = static_cast<int32_t>(i % H);
     }
-    const size_t partials = std::max(H * tuning_.decode_max_blocks, chunk * H * tuning_.prefill_max_blocks);
-    part_o_ = private_buffer(partials * D * f);
-    part_ml_ = private_buffer(partials * 2 * f);
+    if (!paged_) {  // Paged attention owns its own reduction buffers.
+      int partial_rows = chunk_;
+      if (!c_.mla() && std::all_of(layers_.begin(), layers_.end(), [this](const GpuLayer& G) {
+            return G.linear || uses_flash_prefill(G);
+          })) {
+        // Flash prefill writes directly to attn_. Short passes and batched
+        // decode still reduce partials, even when the batch exceeds the threshold.
+        partial_rows = std::max(sequences_, std::min(chunk_, tuning_.attn_mm_min_rows - 1));
+      }
+      const size_t partials = H * std::max<size_t>(tuning_.decode_max_blocks,
+                                                   size_t(partial_rows) * tuning_.prefill_max_blocks);
+      part_o_ = private_buffer(partials * D * f);
+      part_ml_ = private_buffer(partials * 2 * f);
+    }
     logits_ = shared_buffer(static_cast<size_t>(c_.vocab_size) * f);
     token_ = shared_buffer(sizeof(int32_t));
     history_ = shared_buffer(static_cast<size_t>(max_context_) * sizeof(int32_t));
@@ -1220,7 +1408,7 @@ class DecoderMetal final : public Model {
         }
       }
     }
-    [enc endEncoding];
+    end_encoding(enc);
     [cb commit];
     wait(cb);
   }
@@ -1380,7 +1568,8 @@ class DecoderMetal final : public Model {
     // float (half X's rounding reached later layers' routers and flipped
     // their top-k near a tie) beside half weights, and routers in float.
     const char* kernel = exact ? "qmm_f" : "qmm_fh";
-    if (c_.num_experts == 0) kernel = x == h16_ ? "qmm_hx" : (x == h_ || !l.bf16) ? "qmm_h" : "qmm_fh";
+    if (c_.num_experts == 0 && !prefill_f32_inputs_)
+      kernel = x == h16_ ? "qmm_hx" : (x == h_ || !l.bf16) ? "qmm_h" : "qmm_fh";
     [enc setComputePipelineState:quant_pipeline(kernel, l)];
     bind_weights(enc, l, 0);
     bind(enc, x, 0, 3);
@@ -1556,9 +1745,10 @@ class DecoderMetal final : public Model {
   // state at position p.
   size_t state_buffer(int p) const { return static_cast<size_t>((p + parity_) % 2); }
   // The buffer a pass from `start` writes: the one for its end position, or
-  // during a verify pass always the other one.
+  // during a verify or paged pass always the other one. Publishing a KV
+  // page can fail after GPU completion, so the input bank must survive.
   size_t written_buffer(int start, int n) const {
-    return verifying_ ? 1 - state_buffer(start) : state_buffer(start + n);
+    return verifying_ || paged_ ? 1 - state_buffer(start) : state_buffer(start + n);
   }
 
   // The conv (history from the start position's buffer to the written one)
@@ -1771,13 +1961,21 @@ class DecoderMetal final : public Model {
   }
 
   // With kv_only, only the keys and values are normed, rotated and stored.
-  void encode_rope(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, int start, bool kv_only = false) {
-    [enc setComputePipelineState:pipeline(kv_f16_ ? "qk_norm_rope_store_h" : "qk_norm_rope_store")];
+  void encode_rope(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, int start,
+                   bool kv_only = false, size_t layer = 0) {
+    [enc setComputePipelineState:pipeline(paged_ ? "qk_norm_rope_store_paged"
+                                               : kv_f16_ ? "qk_norm_rope_store_h" : "qk_norm_rope_store")];
     bind(enc, q_, 0, 0);
     bind(enc, kt_, 0, 1);
     bind(enc, vt_, 0, 2);
-    bind(enc, G.k_cache, kv_offset(G), 3);
-    bind(enc, G.v_cache, kv_offset(G), 4);
+    if (paged_) {
+      const size_t offset = paged_->layer_half_offset(paged_slots_.at(layer)) * sizeof(uint16_t);
+      bind(enc, paged_->scratch(), offset, 3);
+      bind(enc, paged_->scratch(), offset, 4);
+    } else {
+      bind(enc, G.k_cache, kv_offset(G), 3);
+      bind(enc, G.v_cache, kv_offset(G), 4);
+    }
     bind(enc, G.q_norm, 5);
     bind(enc, G.k_norm, 6);
     bind(enc, G.sliding ? inv_freq_local_buf_ : inv_freq_global_buf_, 7);
@@ -1787,7 +1985,9 @@ class DecoderMetal final : public Model {
     bytes(enc, RopeParams{c_.num_heads, G.kv_heads, G.head_dim, start, G.capacity, c_.rms_norm_eps,
                           c_.norm_offset, c_.qk_norm ? 1 : 0, c_.qkv_bias ? 1 : 0, c_.v_norm ? 1 : 0,
                           c_.rotary_dim > 0 ? c_.rotary_dim : G.head_dim, rope_axes_ != nil ? 1 : 0, given ? 1 : 0,
-                          rope_offset_, kv_only ? c_.num_heads : 0, batched_ ? 1 : 0},
+                          rope_offset_, kv_only ? c_.num_heads : 0, batched_ ? 1 : 0,
+                          paged_ ? static_cast<int>(paged_->row_half_elements()) : 0,
+                          paged_ ? static_cast<int>(paged_->scratch_base()) : 0},
           8);
     if (batched_) {
       bind(enc, batch_rows_, 0, 14);
@@ -1820,10 +2020,7 @@ class DecoderMetal final : public Model {
     const bool blocks = !plan_.empty() && plan_.reach > 0 && c_.image_blocks_apply(G.sliding);
     // A batched pass's rows are different sequences: attn_partial, row by row.
     if (n >= tuning_.attn_mm_min_rows && !c_.attention_sinks && !batched_) {
-      // 512-wide heads need the half cache (8 float keys of 512 would not fit).
-      const bool flash_width =
-          G.head_dim == 64 || G.head_dim == 128 || G.head_dim == 256 || (G.head_dim == 512 && kv_f16_);
-      if (flash_width) {
+      if (uses_flash_prefill(G)) {
         encode_attention_flash(enc, G, n, start, window, blocks);
         return;
       }
@@ -1836,8 +2033,10 @@ class DecoderMetal final : public Model {
     // spill (Gemma 4's 8 heads of 512 ran at 2.4 GB/s), so wide heads split
     // their group over threadgroups that each re-read the keys (from cache).
     const int group = c_.num_heads / G.kv_heads;
-    int g = group;
-    while (g > 1 && (g * (G.head_dim / 32) > kAttnLaneValues || group % g != 0)) --g;
+    // Each compiled kernel handles at most eight heads (64-wide heads use
+    // two values per lane). Any larger group tiles the same physical KV head.
+    int g = std::min(group, kAttnLaneValues / (G.head_dim / 32));
+    while (group % g != 0) --g;
     const int head_groups = G.kv_heads * (group / g);
     const int max_blocks =
         n == 1 ? std::clamp(tuning_.decode_groups_per_core * gpu_cores_ / head_groups, 1, tuning_.decode_max_blocks)
@@ -1880,21 +2079,28 @@ class DecoderMetal final : public Model {
   // of one head per threadgroup, for head_dim 64, 128, 256 and 512 (two
   // simdgroups per 8 rows, each holding half of the dimensions).
   void encode_attention_flash(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, int start, int window,
-                              bool blocks) {
+                              bool blocks, bool paged_flash = false) {
     const int key_base = std::max(0, start - window + 1);  // the earliest key any row of the pass sees
     const AttnMmParams params{c_.num_heads, G.kv_heads, G.head_dim, start, 0, n, key_base, start + n - key_base,
                               window, G.capacity, c_.attn_scale, c_.attn_logit_softcapping, blocks ? 1 : 0};
     const NSUInteger threads = G.head_dim == 512 ? 256 : 128;
-    [enc setComputePipelineState:pipeline("attn_flash_d" + std::to_string(G.head_dim) + (kv_f16_ ? "_h" : ""), threads)];
+    const std::string kernel = paged_flash ? "attn_flash_paged_d" + std::to_string(G.head_dim) :
+                                            "attn_flash_d" + std::to_string(G.head_dim) + (kv_f16_ ? "_h" : "");
+    [enc setComputePipelineState:pipeline(kernel, threads)];
     bind(enc, q_, 0, 0);
-    bind(enc, G.k_cache, kv_offset(G), 1);
-    bind(enc, G.v_cache, kv_offset(G), 2);
+    if (paged_flash) {
+      // The pager already bound the page table and FP16 row layout.
+      bind(enc, placeholder_, 2);
+    } else {
+      bind(enc, G.k_cache, kv_offset(G), 1);
+      bind(enc, G.v_cache, kv_offset(G), 2);
+      bind(enc, placeholder_, 8);
+    }
     bind(enc, attn_, 0, 3);
     bytes(enc, params, 4);
     bind(enc, last_key_, blocks ? sizeof(int32_t) * static_cast<size_t>(start - plan_.base) : 0, 5);
     bind(enc, placeholder_, 6);
     bind(enc, placeholder_, 7);
-    bind(enc, placeholder_, 8);
     [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((n + 31) / 32), static_cast<NSUInteger>(c_.num_heads),
                                           1)
         threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
@@ -2426,7 +2632,7 @@ class DecoderMetal final : public Model {
       [enc dispatchThreadgroups:MTLSizeMake(qmv_groups(G.gate.rows), 1, 1)
           threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
     } else if (n > kQmvNMax && !short_mma16(G.gate, n) && !decode_rows(n) && G.gate.same_format(G.up) &&
-               !G.gate.mxfp4) {
+               !G.gate.mxfp4 && !prefill_f32_inputs_) {
       // Gate and up in one pass over the staged input (qmm_glu), which is
       // half for a dense model (prefill_input) and float otherwise. A
       // float16 checkpoint's down projection stages its input in half
@@ -2482,9 +2688,9 @@ class DecoderMetal final : public Model {
   // While profiling, ends the work encoded since the previous section in its
   // own command buffer, waits for it, and books its GPU time as `name`; the
   // caller continues with a fresh encoder. A no-op otherwise.
-  void section(__strong id<MTLComputeCommandEncoder>& enc, const char* name, double traffic_bytes) {
+  void section(__strong id<MTLComputeCommandEncoder>& enc, const char* name, std::optional<double> traffic_bytes) {
     if (profiler_ == nullptr) return;
-    [enc endEncoding];
+    end_encoding(enc);
     [active_cb_ commit];
     [active_cb_ waitUntilCompleted];
     LK_CHECK([active_cb_ status] == MTLCommandBufferStatusCompleted,
@@ -2536,7 +2742,7 @@ class DecoderMetal final : public Model {
         encode_copy(enc, lin_a_, record->decay, gates);
       }
       encode_gdn_recurrence(enc, G, n, start);
-      section(enc, "attention",
+      section(enc, profiling && profiler_->separate_recurrence ? "gdn_recurrence" : "attention",
               profiling ? traffic::linear_recurrence(c_, n) +
                               (record ? traffic::rows(channels, n, 2) + traffic::rows(c_.linear_v_heads, n, 4) : 0.0)
                         : 0.0);
@@ -2564,7 +2770,7 @@ class DecoderMetal final : public Model {
                               (G.own_kv && !G.k_eq_v ? traffic::linear(L.v_proj, n) : 0.0) +
                               (c_.attn_gate_proj ? traffic::linear(L.attn_gate, n) : 0.0)
                         : 0.0);
-      encode_rope(enc, G, n, start);
+      encode_rope(enc, G, n, start, false, layer);
       // q in and out, k and v in, and k and v written to the cache.
       section(enc, "rope_kv",
               profiling ? traffic::rows(G.head_dim, n, 2 * c_.num_heads + (G.own_kv ? 2 * G.kv_heads : 0)) +
@@ -2578,8 +2784,33 @@ class DecoderMetal final : public Model {
         start += n - 1;
         n = 1;
       }
-      encode_attention(enc, G, n, start);
-      section(enc, "attention", profiling ? traffic::attention(c_, layer, start, n, kv_bytes()) : 0.0);
+      const char* attention_section = "attention";
+      if (paged_) {
+        const int window = G.sliding ? c_.sliding_window : max_context_;
+        const bool blocks = plan_.reach > 0 && c_.image_blocks_apply(G.sliding);
+        if (tuning_.paged_flash_prefill && n >= tuning_.attn_mm_min_rows && uses_flash_prefill(G) &&
+            paged_->bind_fp16_flash(enc, paged_slots_.at(layer), std::max(0, start - window + 1))) {
+          encode_attention_flash(enc, G, n, start, window, blocks, true);
+          ++paged_flash_dispatches_;
+        } else {
+          MetalPagedKv::NextEncoder next = nil;
+          if (profiling && profiler_->separate_paged_attention) {
+            auto* current = &enc;
+            next = ^id<MTLComputeCommandEncoder>(const char* name) {
+              section(*current, name, std::nullopt);
+              return *current;
+            };
+          }
+          attention_section = paged_->attend(
+              enc, q_, attn_, paged_slots_.at(layer), c_.num_heads, n, start, window, c_.attn_scale,
+              c_.attn_logit_softcapping, G.sinks.buffer, G.sinks.offset, c_.attention_sinks,
+              blocks ? last_key_ : nil, blocks ? sizeof(int32_t) * (start - plan_.base) : 0, next);
+        }
+      } else {
+        encode_attention(enc, G, n, start);
+      }
+      section(enc, attention_section, profiling && paged_kv_bits(kv_mode_) <= 0
+                                    ? std::optional{traffic::attention(c_, layer, start, n, kv_bytes())} : std::nullopt);
       const int gated = n * c_.num_heads * G.head_dim;
       if (c_.attn_output_gate) encode_mul_sigmoid(enc, attn_, out_gate_, 1, gated);
       encode_qmm(enc, G.o, attn_, n, r_);
@@ -2758,23 +2989,163 @@ class DecoderMetal final : public Model {
     section(enc, "sample", profiling ? 4.0 * c_.vocab_size : 0.0);
   }
 
-  void run_prefill(const int32_t* tokens, int n) {
-    // The pending injection applies to this prefill only.
-    active_ = std::move(injection_);
-    injection_ = {};
-    struct Clear {
-      DecoderMetal& self;
-      ~Clear() {
-        self.active_ = {};
-        self.plan_ = {};
+  void publish_paged_pass(std::span<const int32_t> tokens) {
+    const size_t written = 1 - state_buffer(position_);
+    paged_->publish(tokens);
+    position_ += static_cast<int>(tokens.size());
+    parity_ = static_cast<int>((written + static_cast<size_t>(position_)) % 2);
+  }
+
+  struct RecurrentBank {
+    id<MTLBuffer> conv, delta;
+  };
+
+  struct HybridPrefix {
+    std::vector<int32_t> tokens;
+    PagedKvCache::Sequence kv;
+    std::vector<RecurrentBank> banks;
+  };
+
+  std::vector<int32_t> sample_batch(__strong id<MTLComputeCommandEncoder>& enc, const std::vector<BatchStep>& steps) {
+    const int n = static_cast<int>(steps.size());
+    const size_t vocab_bytes = static_cast<size_t>(c_.vocab_size) * sizeof(float);
+    const size_t history_bytes = static_cast<size_t>(max_context_) * sizeof(int32_t);
+    for (int i = 0; i < n; ++i) {
+      const BatchStep& step = steps[static_cast<size_t>(i)];
+      const bool greedy = step.sampling.greedy();
+      id<MTLComputePipelineState> pick = pipeline(greedy ? "argmax_vocab" : "sample_vocab");
+      [enc setComputePipelineState:pick];
+      bind(enc, batch_logits_, static_cast<size_t>(i) * vocab_bytes, 0);
+      bind(enc, batch_out_, static_cast<size_t>(i) * sizeof(int32_t), 1);
+      bind(enc, batch_history_, static_cast<size_t>(i) * history_bytes, 2);
+      if (greedy) {
+        bytes(enc, ArgmaxParams{c_.vocab_size, step.step}, 3);
+      } else {
+        bytes(enc, sample_params(step.sampling, c_.vocab_size, step.step), 3);
       }
-    } clear{*this};
+      [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(std::min<NSUInteger>(1024, [pick maxTotalThreadsPerThreadgroup] / 32 * 32),
+                                            1, 1)];
+    }
+    section(enc, "sample", profiler_ != nullptr ? 4.0 * c_.vocab_size * n : 0.0);
+    end_encoding(enc);
+    id<MTLCommandBuffer> cb = active_cb_;
+    [cb commit];
+    wait(cb);
+    const int32_t* out = static_cast<const int32_t*>([batch_out_ contents]);
+    return std::vector<int32_t>(out, out + n);
+  }
+
+  void discard_paged_prefix() {
+    hybrid_prefix_.reset();
+    paged_->reuse_prefix({});
+  }
+
+  void transfer_recurrent_banks(size_t bank, std::vector<RecurrentBank>& saved, bool capture) {
+    // A multi-slot recurrent buffer contains every sequence. Copy only this
+    // slot into or out of the reusable checkpoint.
+    if (sequences_ > 1) {
+      id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+      id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+      auto transfer = [&](id<MTLBuffer> live, id<MTLBuffer> snapshot, size_t offset, size_t bytes) {
+        const int count = static_cast<int>(bytes / sizeof(float));
+        if (capture) encode_copy(enc, live, snapshot, count, offset, 0);
+        else encode_copy(enc, snapshot, live, count, 0, offset);
+      };
+      size_t i = 0;
+      for (const auto& layer : layers_) {
+        if (!layer.linear) continue;
+        transfer(layer.conv_history[bank], saved[i].conv, history_offset(), history_slot_bytes_);
+        transfer(layer.delta_state[bank], saved[i].delta, state_offset(), state_slot_bytes_);
+        ++i;
+      }
+      end_encoding(enc);
+      [cb commit];
+      wait(cb);
+      return;
+    }
+    size_t i = 0;
+    for (auto& layer : layers_) {
+      if (!layer.linear) continue;
+      std::swap(layer.conv_history[bank], saved[i].conv);
+      std::swap(layer.delta_state[bank], saved[i].delta);
+      ++i;
+    }
+  }
+
+  void run_paged_prefill(std::span<const int32_t> tokens) {
+    size_t begin = 0;
+    size_t packed_pages = 0;
+    const bool hybrid_prompt = retain_hybrid_prefix_ && position_ == 0 && active_.empty();
+    std::vector<RecurrentBank> spares;
+    std::optional<HybridPrefix> checkpoint;
+    if (position_ == 0) {
+      if (hybrid_prompt && hybrid_prefix_) {
+        const auto& prefix = hybrid_prefix_->tokens;
+        spares = std::move(hybrid_prefix_->banks);
+        if (prefix.size() < tokens.size() && std::equal(prefix.begin(), prefix.end(), tokens.begin())) {
+          begin = prefix.size();
+          paged_->restore_checkpoint(std::move(hybrid_prefix_->kv));
+          transfer_recurrent_banks(state_buffer(static_cast<int>(begin)), spares, false);
+        }
+        hybrid_prefix_.reset();
+      } else {
+        begin = paged_->reuse_prefix(tokens.first(tokens.size() - 1));
+      }
+      position_ = static_cast<int>(begin);
+      reused_prefix_tokens_ = position_;
+    }
+    for (; begin < tokens.size();) {
+      @autoreleasepool {
+        const size_t limit = paged_->prefill_limit(position_, std::min<size_t>(chunk_, tokens.size() - begin));
+        const size_t count = plan_.pass_length(static_cast<int>(begin), static_cast<int>(limit));
+        const auto part = tokens.subspan(begin, count);
+        if (hybrid_prompt && begin > 0 && begin + count == tokens.size()) {
+          if (spares.empty()) {
+            for (const auto& layer : layers_) {
+              if (layer.linear) spares.push_back({private_buffer(history_slot_bytes_), private_buffer(state_slot_bytes_)});
+            }
+          }
+          checkpoint.emplace(HybridPrefix{{tokens.begin(), tokens.begin() + begin}, paged_->fork_committed(),
+                                          std::move(spares)});
+        }
+        paged_->prepare(position_, count);
+        active_cb_ = [queue_ commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [active_cb_ computeCommandEncoder];
+        const EncodingScope encoding{enc};
+        encode_forward(enc, prompt_, begin * sizeof(int32_t), static_cast<int>(count), position_,
+                       begin + count == tokens.size(), 0);
+        end_encoding(enc);
+        id<MTLCommandBuffer> cb = active_cb_;
+        [cb commit];
+        wait(cb);
+        packed_pages = paged_->quantized_pages();
+        publish_paged_pass(part);
+        if (checkpoint) {
+          // A paged pass writes the opposite bank. Once published, detach
+          // its untouched input bank and leave independent scratch for decode.
+          transfer_recurrent_banks(1 - state_buffer(position_), checkpoint->banks, true);
+          hybrid_prefix_ = std::move(checkpoint);
+        }
+        begin += count;
+        if (prefill_observer_) prefill_observer_(position_);
+      }
+    }
+    last_prefill_packed_pages_ = packed_pages;
+  }
+
+  void run_prefill(const int32_t* tokens, int n) {
     LK_CHECK(n > 0, "prefill requires at least one token");
-    LK_CHECK(position_ + n <= max_context_, "context length exceeded");
-    for (int i = 0; i < n; ++i) LK_CHECK(tokens[i] >= 0 && tokens[i] < c_.vocab_size, "token id out of range");
-    LK_CHECK(!mtp_on_ || active_.empty(), "the MTP head does not take image features yet");
-    plan_ = plan_injection(active_, position_, n, c_.hidden_size, chunk_, c_.injection_rules(rope_offset_));
-    rope_offset_ = plan_.rope_offset;  // for the tokens after this prefill
+    validate_tokens(tokens, n);
+    LK_CHECK(!mtp_on_ || injection_.empty(), "the MTP head does not take image features yet");
+    auto plan = plan_injection(injection_, position_, n, c_.hidden_size, chunk_, c_.injection_rules(rope_offset_));
+    LK_CHECK(plan.rope_offset <= std::numeric_limits<int>::max() - max_context_,
+             "M-RoPE continuation exceeds integer range");
+    if (paged_ && verify_n_ > 0) accept(verify_n_);
+    verify_n_ = 0;
+    active_ = std::exchange(injection_, {});
+    plan_ = std::move(plan);
+    PrefillInjectionScope scope{active_, plan_, position_, rope_offset_};
     if (!plan_.rope.empty()) std::memcpy([rope_pos_ contents], plan_.rope.data(), sizeof(int32_t) * plan_.rope.size());
     if (!plan_.empty()) {
       if (c_.per_layer_input > 0) {
@@ -2785,10 +3156,9 @@ class DecoderMetal final : public Model {
       }
       std::memcpy([inject_index_ contents], plan_.row.data(), sizeof(int32_t) * static_cast<size_t>(n));
       std::memcpy([last_key_ contents], plan_.last_key.data(), sizeof(int32_t) * static_cast<size_t>(n));
-      inject_rows_ = [device_ newBufferWithBytes:active_.rows.data()
-                                          length:std::max<size_t>(sizeof(float) * active_.rows.size(), 16)
-                                         options:MTLResourceStorageModeShared];
-      LK_CHECK(inject_rows_ != nil, "metal: allocation failed");
+      const size_t image_bytes = sizeof(float) * active_.rows.size();
+      inject_rows_ = shared_buffer(image_bytes);
+      std::memcpy([inject_rows_ contents], active_.rows.data(), image_bytes);
       if (!active_.layer_rows.empty()) {  // every deepstack layer's rows, one after another
         layer_rows_ = shared_buffer(sizeof(float) * active_.rows.size() * active_.layer_rows.size());
         float* at = static_cast<float*>([layer_rows_ contents]);
@@ -2796,27 +3166,43 @@ class DecoderMetal final : public Model {
       }
     }
     std::memcpy([prompt_ contents], tokens, sizeof(int32_t) * static_cast<size_t>(n));
-    active_cb_ = [queue_ commandBuffer];
-    id<MTLComputeCommandEncoder> enc = [active_cb_ computeCommandEncoder];
-    for (int begin = 0; begin < n;) {
-      // A pass never splits an image block.
-      const int count = plan_.pass_length(begin, std::min(chunk_, n - begin));
-      encode_forward(enc, prompt_, sizeof(int32_t) * static_cast<size_t>(begin), count, position_ + begin,
-                     begin + count == n, 0);
-      begin += count;
+    if (paged_) {
+      if (!active_.empty()) {
+        hybrid_prefix_.reset();
+        paged_->isolate();
+      }
+      run_paged_prefill({tokens, static_cast<size_t>(n)});
+      return;
     }
-    [enc endEncoding];
-    id<MTLCommandBuffer> cb = active_cb_;
-    [cb commit];
-    wait(cb);
+    const int pass_limit = tuning_.prefill_passes_per_buffer > 0 ? tuning_.prefill_passes_per_buffer : n;
+    for (int begin = 0; begin < n;) {
+      @autoreleasepool {
+        active_cb_ = [queue_ commandBuffer];
+        id<MTLComputeCommandEncoder> enc = [active_cb_ computeCommandEncoder];
+        const EncodingScope encoding{enc};
+        for (int pass = 0; pass < pass_limit && begin < n; ++pass) {
+          // Preserve image blocks and final logits across command-buffer boundaries.
+          const int count = plan_.pass_length(begin, std::min(chunk_, n - begin));
+          encode_forward(enc, prompt_, sizeof(int32_t) * static_cast<size_t>(begin), count, position_ + begin,
+                         begin + count == n, 0);
+          begin += count;
+        }
+        end_encoding(enc);
+        id<MTLCommandBuffer> cb = active_cb_;
+        [cb commit];
+        wait(cb);
+      }
+      if (prefill_observer_) prefill_observer_(position_ + begin);
+    }
     position_ += n;
   }
 
   id<MTLCommandBuffer> encode_decode_step(int pos, int history_index) {
     active_cb_ = [queue_ commandBuffer];
     id<MTLComputeCommandEncoder> enc = [active_cb_ computeCommandEncoder];
+    const EncodingScope encoding{enc};
     encode_forward(enc, token_, 0, 1, pos, true, history_index);
-    [enc endEncoding];
+    end_encoding(enc);
     pending_.push_back(active_cb_);
     return active_cb_;
   }
@@ -2828,6 +3214,7 @@ class DecoderMetal final : public Model {
   }
 
   void drain() {
+    active_cb_ = nil;
     std::vector<id<MTLCommandBuffer>> pending;
     pending.swap(pending_);
     for (id<MTLCommandBuffer> cb : pending) [cb waitUntilCompleted];
@@ -2852,6 +3239,19 @@ class DecoderMetal final : public Model {
   id<MTLBuffer> batch_tokens_ = nil, batch_rows_ = nil, batch_logits_ = nil, batch_out_ = nil, batch_history_ = nil;
   int chunk_;
   bool kv_f16_;  // standard attention's keys and values stored as FP16
+  std::string kv_mode_;
+  bool prefill_f32_inputs_;
+  std::vector<size_t> paged_slots_;
+  std::optional<MetalPagedKv> paged_;
+  struct PagedSlotInfo {
+    int reused = 0;
+    size_t packed = 0;
+    PromptInjection pending;
+  };
+  std::vector<PagedSlotInfo> paged_slot_info_;
+  bool retain_hybrid_prefix_ = false;
+  std::optional<HybridPrefix> hybrid_prefix_;
+  size_t paged_flash_dispatches_ = 0;
   int position_ = 0;
 
   id<MTLDevice> device_ = nil;
@@ -2866,7 +3266,7 @@ class DecoderMetal final : public Model {
   BufRef final_norm_, placeholder_, inv_freq_local_buf_, inv_freq_global_buf_, per_layer_proj_norm_;
   BufRef unit_norm_;  // weights for a scale-free hidden_size norm, with embed_norm
   int max_head_dim_ = 0, max_kv_width_ = 0, max_inter_ = 0;  // the largest over layers
-  std::vector<float> inv_freq_local_, inv_freq_global_, placeholder_data_, unit_norm_data_;
+  InferenceVector<float> inv_freq_local_, inv_freq_global_, placeholder_data_, unit_norm_data_;
   std::vector<GpuLayer> layers_;
   size_t device_weight_bytes_ = 0;
 
@@ -2970,6 +3370,16 @@ std::unique_ptr<Model> make_decoder_metal(std::shared_ptr<DecoderWeights> weight
   return std::make_unique<DecoderMetal>(std::move(weights), options);
 }
 
+std::array<std::unique_ptr<Model>, 2> make_matched_metal_decoders(
+    std::shared_ptr<DecoderWeights> weights, const std::array<LoadOptions, 2>& options, size_t& shared_weight_bytes) {
+  UploadedWeightRegions shared;
+  std::array<std::unique_ptr<Model>, 2> models;
+  for (size_t i = 0; i < models.size(); ++i)
+    models[i] = std::make_unique<DecoderMetal>(weights, options[i], &shared);
+  shared_weight_bytes = shared.allocation_bytes;
+  return models;
+}
+
 std::vector<int32_t> metal_sample_rows(const std::vector<float>& logits, int vocab, const SamplingParams& params,
                                        int first_step, int steps) {
   validate_sampling(params);
@@ -3011,7 +3421,7 @@ std::vector<int32_t> metal_sample_rows(const std::vector<float>& logits, int voc
           [enc setBytes:&p length:sizeof(p) atIndex:3];
         }
         [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
-        [enc endEncoding];
+        end_encoding(enc);
         [cb commit];
         [cb waitUntilCompleted];
         LK_CHECK([cb status] == MTLCommandBufferStatusCompleted, "metal: command buffer failed: " + ns_error([cb error]));

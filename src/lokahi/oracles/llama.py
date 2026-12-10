@@ -54,6 +54,8 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
+from .turboquant import PagedKvReference
+
 # The type the engine's KV cache stores keys and values in (np.float16 for
 # its FP16 cache); None keeps them exact.
 KV_STORAGE = None
@@ -284,7 +286,8 @@ class LlamaFamilyReference:
         bias = self.w.get(f"{name}.bias")
         return out + bias if bias is not None else out
 
-    def _attention(self, index: int, x: np.ndarray, positions: np.ndarray) -> np.ndarray:
+    def _attention(self, index: int, x: np.ndarray, positions: np.ndarray,
+                   paged_kv: PagedKvReference | None = None) -> np.ndarray:
         """``positions`` [3, tokens]: each token's temporal, row and column RoPE positions."""
 
         cfg = self.config
@@ -303,6 +306,11 @@ class LlamaFamilyReference:
         angles = positions[cfg.rope_axes()].T
         q = np.concatenate([_rope(q[..., :rot], angles, inv_freq), q[..., rot:]], axis=-1) * factor
         k = np.concatenate([_rope(k[..., :rot], angles, inv_freq), k[..., rot:]], axis=-1) * factor
+        if paged_kv is not None:
+            out = paged_kv.attention(q, k, v, layer=index, slot=index,
+                                     window=cfg.sliding_window if cfg.sliding(index) else None,
+                                     sinks=self.w.get(f"{prefix}.sinks"))
+            return self._project(f"{prefix}.o_proj", out.reshape(tokens, heads * dim))
         if KV_STORAGE is not None:  # keys and values as a cache of that type holds them
             k = k.astype(KV_STORAGE).astype(np.float32)
             v = v.astype(KV_STORAGE).astype(np.float32)
@@ -424,7 +432,8 @@ class LlamaFamilyReference:
 
     def logits(self, token_ids: Sequence[int], injected: Mapping[int, np.ndarray] | None = None,
                positions: np.ndarray | None = None,
-               deepstack: Sequence[Mapping[int, np.ndarray]] = ()) -> np.ndarray:
+               deepstack: Sequence[Mapping[int, np.ndarray]] = (), *,
+               paged_kv: PagedKvReference | None = None) -> np.ndarray:
         """Return ``[len(token_ids), vocab]`` float32 logits.
 
         ``injected`` replaces the embeddings at some positions (image
@@ -440,9 +449,11 @@ class LlamaFamilyReference:
         x = self.w["model.embed_tokens"][tokens].copy()
         for position, row in (injected or {}).items():
             x[position] = row
+        # Existing fixture oracles override the three-argument attention hook.
+        cache_args = () if paged_kv is None else (paged_kv,)
         for index in range(cfg.num_hidden_layers):
             prefix = f"model.layers.{index}"
-            x = x + self._attention(index, self._norm(f"{prefix}.input_layernorm", x), positions)
+            x = x + self._attention(index, self._norm(f"{prefix}.input_layernorm", x), positions, *cache_args)
             x = x + self._mlp(index, self._norm(f"{prefix}.post_attention_layernorm", x))
             for position, row in (deepstack[index] if index < len(deepstack) else {}).items():
                 x[position] = x[position] + row

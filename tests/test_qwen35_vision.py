@@ -18,9 +18,10 @@ import pytest
 from lokahi.fixtures import TinyQwen35VisionSpec, write_tiny_qwen35_vision
 from lokahi.fixtures.qwen35_vision_tiny import VISION_TEXT
 from lokahi.oracles import Qwen35VisionReference
-from lokahi.oracles.qwen3_5_vision import Qwen35VisionConfig
+from lokahi.oracles.qwen3_5_vision import Qwen35VisionConfig, rope_positions
+from lokahi.oracles.turboquant import PagedKvReference
 
-SPEC = TinyQwen35VisionSpec()
+SPEC = TinyQwen35VisionSpec(video_token_id=501)
 VARIANTS = {
     "qwen3.5-vlm-mlx": SPEC,
     "qwen3.5-vlm-hf": replace(SPEC, text=replace(VISION_TEXT, mlx=False, seed=1), seed=301),
@@ -158,6 +159,40 @@ def test_image_features_match_oracle(native_cli, vlm, backend, attention_rows, t
     expected = np.concatenate([oracle.encode(image) for image in images])
     tolerance = 1e-5 if backend == "cpu" else 1e-3
     np.testing.assert_allclose(got, expected, atol=tolerance * np.abs(expected).max(), rtol=0)
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_video_pairs_in_hybrid_kv_cache(native_cli, vlm, backend, tmp_path):
+    directory, oracle, _, _ = vlm
+    _skip_unsupported(directory, backend)
+    frames = np.random.default_rng(73).integers(0, 256, (3, *SIZES[0], 3), dtype=np.uint8)
+    paths = _image_files(tmp_path, frames)
+    out = tmp_path / "video.bin"
+    flags = ("--model", str(directory), "--backend", backend, "--video-frames", paths, "--out", str(out))
+    _run(native_cli, "video-features", *flags)
+    first, _ = oracle.encode_frame_pair(frames[0], frames[1])
+    last, _ = oracle.encode_frame_pair(frames[2], frames[2])
+    features = np.concatenate((first, last))
+    assert np.max(abs(first - oracle.encode_frame_pair(frames[1], frames[0])[0])) > 0.05 * np.max(abs(first))
+    actual = np.fromfile(out, dtype=np.float32).reshape(features.shape)
+    np.testing.assert_allclose(actual, features, rtol=0, atol=(1e-5 if backend == "cpu" else 1e-3) * np.abs(features).max())
+
+    # Both frame pairs enter the first cold page before the scored text.
+    cfg = oracle.config
+    video = SPEC.video_token_id
+    block = [cfg.vision_start_token_id, *([video] * len(first)), cfg.vision_end_token_id]
+    tokens = [2, 41, *block, 7, 42, *block]
+    tokens += np.random.default_rng(81).integers(4, 400, 202 - len(tokens)).tolist()
+    injected = dict(zip([i for i, token in enumerate(tokens) if token == video], features, strict=True))
+    positions, _ = rope_positions(tokens, [GRIDS[0], GRIDS[0]], video)
+    for mode, bits in [("f16", 0), ("tq2_5", 2), ("tq3_5", 3)]:
+        reference = PagedKvReference(bits, center_keys=bool(bits))
+        expected = oracle.language.logits(tokens, injected, positions, paged_kv=reference)[197:]
+        _run(native_cli, "logits", *flags, "--tokens", ",".join(map(str, tokens)), "--prefill", "198",
+             "--prefill-chunk", "7", "--kv-cache", mode, *(["--kv-center-keys"] if bits else []))
+        actual = np.fromfile(out, dtype=np.float32).reshape(expected.shape)
+        np.testing.assert_allclose(actual, expected, rtol=0, atol=0.02 * np.max(abs(expected)))
+        np.testing.assert_array_equal(actual.argmax(axis=1), expected.argmax(axis=1))
 
 
 # Chunks of 3 split both images: the images attend causally, so a pass may

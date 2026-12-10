@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from lokahi.fixtures import TinyQwen25VLSpec, write_tiny_qwen2_5_vl
-from lokahi.oracles import Qwen2VisionConfig, Qwen2VLReference, Qwen25VisionConfig, Qwen25VLReference
+from lokahi.oracles import PagedKvReference, Qwen2VisionConfig, Qwen2VLReference, Qwen25VisionConfig, Qwen25VLReference
 from lokahi.oracles.qwen2_5_vl import text_config, window_index
 
 SPEC = TinyQwen25VLSpec()
@@ -234,6 +234,50 @@ def _image_files(directory: Path, images: list[np.ndarray]) -> str:
 def _skip_unsupported(directory: Path, backend: str) -> None:
     if backend == "metal" and "quantization" not in json.loads((directory / "config.json").read_text()):
         pytest.skip("the Metal backend reads quantized checkpoints only")
+
+
+@pytest.mark.parametrize("layout", ["mlx", "hf5"])
+@pytest.mark.parametrize("backend", _backends())
+@pytest.mark.parametrize("packed", [False, True])
+def test_video_clock_and_frame_pairs(native_cli, tmp_path, layout, backend, packed):
+    directory = write_tiny_qwen2_5_vl(tmp_path / "model", replace(SPEC, layout=layout))
+    _skip_unsupported(directory, backend)
+    oracle = Qwen25VLReference.load(directory)
+    rng = np.random.default_rng(859)
+    frames = rng.integers(0, 256, (5, *SIZES[0], 3), dtype=np.uint8)
+    flags = ["--model", str(directory), "--backend", backend, "--video-frames", _image_files(tmp_path, frames)]
+    features = np.concatenate([oracle.encode_frame_pair(frames[i], frames[min(i + 1, 4)])[0] for i in (0, 2, 4)])
+    out = tmp_path / "features.bin"
+    _run(native_cli, "video-features", *flags, "--out", str(out))
+    np.testing.assert_allclose(np.fromfile(out, np.float32).reshape(features.shape), features,
+                               atol=np.abs(features).max() * (1e-5 if backend == "cpu" else 1e-3), rtol=0)
+
+    t = SPEC.tower
+    prompt = [11, t.vision_start_token_id] + [t.image_token_id + 1] * len(features) + [t.vision_end_token_id, 17]
+    if packed:
+        prompt.extend(rng.integers(8, 490, 214 - len(prompt)).tolist())
+    tokens = prompt + [19, 21]
+    injection = dict(enumerate(features, 2))
+    h, w = GRIDS[0]
+    coords = [[0, 0, 0], [1, 1, 1]]
+    coords += [[2 + int(pair * 46.5), 2 + y, 2 + x] for pair in range(3) for y in range(h) for x in range(w)]
+    coords += [[2 + max(h, w) + j] * 3 for j in range(len(prompt) - len(coords))]
+    next_position = np.max(coords) + 1
+    coords += [[next_position + j] * 3 for j in range(2)]
+    clock_flags = ["--tokens", ",".join(map(str, tokens)), "--prefill", str(len(prompt)),
+                   "--prefill-chunk", "7", "--video-seconds-per-pair", "23.25"]
+    modes = [("tq3_5", 3), ("tq2_5", 2)] if packed else [("f16", None), ("paged-f16", 0)]
+    for mode, bits in modes:
+        cache = PagedKvReference(bits, center_keys=packed) if bits is not None else None
+        reference = oracle.language.logits(tokens, injection, np.asarray(coords).T, paged_kv=cache)[len(prompt) - 1:]
+        kv_flags = ["--kv-cache", mode] + (["--kv-center-keys"] if packed else [])
+        _run(native_cli, "logits", *flags, *clock_flags, "--out", str(out), *kv_flags)
+        got = np.fromfile(out, np.float32).reshape(reference.shape)
+        np.testing.assert_array_equal(got.argmax(1), reference.argmax(1))
+        # Small projection differences can cross a packed-code threshold.
+        cpu_tolerance = 0.002 if packed else 2e-4
+        np.testing.assert_allclose(got, reference, atol=np.abs(reference).max() * (cpu_tolerance if backend == "cpu" else .02),
+                                   rtol=0)
 
 
 @pytest.fixture(scope="module", params=sorted(VARIANTS))

@@ -54,6 +54,14 @@ class VisionEncoder {
 
   virtual const char* backend() const = 0;
   virtual int image_token_id() const = 0;
+  // A negative ID means the tower does not take video frames.
+  virtual int video_token_id() const { return -1; }
+  // Positive when each sampled frame is encoded separately. The input is an
+  // already resized RGB frame and the budget counts its pooled feature rows.
+  virtual int single_frame_video_token_limit() const { return 0; }
+  // Qwen2.5-VL encodes elapsed seconds in one clip-wide M-RoPE grid.
+  // A zero rate denotes the timestamp-separated Qwen3 frame-pair layout.
+  virtual int video_tokens_per_second() const { return 0; }
   virtual int text_hidden_size() const = 0;
   // The side every image has, for models with one square size; 0 when sizes vary.
   virtual int fixed_size() const { return 0; }
@@ -66,11 +74,15 @@ class VisionEncoder {
   // The (rows, columns) an image's tokens fill, row by row, for models whose
   // decoder positions follow it (Qwen3.5's M-RoPE); {0, 0} for the others.
   virtual std::pair<int, int> token_grid(int /*width*/, int /*height*/) const { return {0, 0}; }
+  // Spatial token grid for one tube of a preprocessed video clip.
+  virtual std::pair<int, int> video_token_grid(int width, int height, size_t padded_frames) const;
   // An image at an accepted size to its features [tokens_for(width, height),
   // text_hidden_size].
   virtual std::vector<float> encode(const Image& image) = 0;
   // The features with any deepstack rows.
   virtual ImageFeatures encode_features(const Image& image) { return {encode(image), {}}; }
+  // Encode a single temporal tube of two already resized RGB8 frames.
+  virtual ImageFeatures encode_frame_pair(const Image& first, const Image& second);
   // Caps the query rows of each attention pass, so a tower that holds an
   // image's attention scores (Qwen's on Metal) holds rows x patches of them
   // at a time; 0 picks a budget. Encoders that never hold them ignore it.
@@ -85,5 +97,11 @@ class VisionEncoder {
 PromptInjection place_images(const std::vector<int32_t>& tokens, int start, int image_token, int width,
                              const std::vector<ImageFeatures>& images,
                              const std::vector<std::pair<int, int>>& grids = {});
+
+// Positive ticks_per_pair joins the spatial grids into one timed Qwen2.5-VL clip.
+// Zero uses separate video placeholder runs with timestamp text between them.
+PromptInjection place_video(const std::vector<int32_t>& tokens, int start, int video_token, int width,
+                            const std::vector<ImageFeatures>& pairs, const std::vector<std::pair<int, int>>& grids,
+                            float ticks_per_pair);
 
 }  // namespace lokahi

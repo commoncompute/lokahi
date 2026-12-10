@@ -18,6 +18,7 @@ from lokahi.fixtures import TinyGemma3Spec, TinyGemma3VisionSpec, write_tiny_gem
 from lokahi.fixtures.gemma3_vision_tiny import image_prompt
 from lokahi.oracles import Gemma3VisionReference, SiglipConfig
 from lokahi.oracles.siglip import preprocess
+from lokahi.oracles.turboquant import PagedKvReference
 
 SPEC = TinyGemma3VisionSpec()
 # The window (3) is shorter than an image (4 tokens): the window still applies
@@ -175,24 +176,55 @@ def test_image_features_match_oracle_across_tiles(native_cli, backend, tmp_path)
 # Chunks of 5 and 4 would cut an image block (positions 4-7 and 13-16); the
 # engine ends those passes where the block begins.
 @pytest.mark.parametrize("backend", _backends())
-@pytest.mark.parametrize("chunk", [512, 5, 4])
-def test_logits_with_images_match_oracle(native_cli, vlm, backend, chunk, tmp_path):
+@pytest.mark.parametrize(("chunk", "cache"), [
+    (512, "auto"), (5, "auto"), (4, "auto"), (5, "paged-f16"), (5, "tq2_5"), (5, "tq3_5"),
+])
+def test_logits_with_images_match_oracle(native_cli, vlm, backend, chunk, cache, tmp_path):
     directory, oracle, images, files = vlm
-    tokens = PROMPT + [44, 45]  # decoded after the prompt's prefill
+    # The first image straddles the sealed-page boundary at token 68.
+    prompt = [7] * 62 + PROMPT if cache == "paged-f16" else PROMPT
+    bits = {"tq2_5": 2, "tq3_5": 3}.get(cache)
+    if bits:
+        # The first image crosses position 164, when the second page would
+        # normally become cold. The first page is already compressed.
+        prompt = np.random.default_rng(11).integers(8, 90, 158).tolist() + PROMPT
+    tokens = prompt + [44, 45]  # decoded after the prompt's prefill
     out = tmp_path / "logits.bin"
-    report = _run(
-        native_cli, "logits", "--model", str(directory), "--backend", backend,
-        "--tokens", ",".join(map(str, tokens)), "--prefill", str(len(PROMPT)), "--prefill-chunk", str(chunk),
-        "--images", files, "--out", str(out),
+    args = (
+        "logits", "--model", str(directory), "--backend", backend,
+        "--tokens", ",".join(map(str, tokens)), "--prefill", str(len(prompt)), "--images", files,
     )
+    flags = ("--kv-fp16-tail", "32", "--kv-center-keys") if bits else ()
+    report = _run(native_cli, *args, "--prefill-chunk", str(chunk), "--kv-cache", cache, *flags, "--out", str(out))
     assert report["backend"] == backend
     vocab = oracle.language.config.vocab_size
     got = np.fromfile(out, dtype=np.float32).reshape(report["rows"], vocab)
-    injected, blocks = oracle.placement(PROMPT, [preprocess(image) for image in images])
-    expected = oracle.language.logits(tokens, injected, blocks)[len(PROMPT) - 1 :]
-    tolerance = 2e-4 if backend == "cpu" else 2e-2
+    injected, blocks = oracle.placement(prompt, [preprocess(image) for image in images])
+    ref = PagedKvReference(bits, center_keys=True, fp16_tail=32) if bits else None
+    expected = oracle.language.logits(tokens, injected, blocks, kv_f16=cache == "paged-f16",
+                                      paged_kv=ref)[len(prompt) - 1 :]
+    cpu_tolerance = 0.01 if bits else 2e-4
+    tolerance = cpu_tolerance if backend == "cpu" else 2e-2
     np.testing.assert_allclose(got, expected, atol=tolerance * np.abs(expected).max(), rtol=0)
     np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))
+    if cache == "paged-f16":
+        reference_out = tmp_path / "contiguous.bin"
+        _run(native_cli, *args, "--prefill-chunk", str(chunk), "--kv-cache", "f16", "--out", str(reference_out))
+        contiguous = np.fromfile(reference_out, dtype=np.float32).reshape(got.shape)
+        np.testing.assert_allclose(got, contiguous, atol=2e-4 * np.abs(contiguous).max(), rtol=0)
+        np.testing.assert_array_equal(got.argmax(axis=1), contiguous.argmax(axis=1))
+        causal = oracle.language.logits(tokens, injected, (), kv_f16=True)[len(prompt) - 1 :]
+        assert np.max(np.abs(got - expected)) < np.max(np.abs(got - causal))
+    if bits:
+        fp16 = oracle.language.logits(tokens, injected, blocks, kv_f16=True)[len(prompt) - 1 :]
+        assert np.max(np.abs(expected - fp16)) > 0.01 * np.abs(fp16).max()
+        np.testing.assert_array_equal(got.argmax(1), fp16.argmax(1))
+        # A single large prefill must apply the same mask and page transitions.
+        wide = tmp_path / "wide.bin"
+        _run(native_cli, *args, "--prefill-chunk", "256", "--kv-cache", cache, *flags, "--out", str(wide))
+        large = np.fromfile(wide, dtype=np.float32).reshape(got.shape)
+        np.testing.assert_allclose(large, got, atol=tolerance * np.abs(expected).max(), rtol=0)
+        np.testing.assert_array_equal(large.argmax(1), got.argmax(1))
 
 
 @pytest.mark.parametrize("backend", _backends())

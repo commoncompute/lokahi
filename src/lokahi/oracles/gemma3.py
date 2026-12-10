@@ -28,6 +28,7 @@ import numpy as np
 
 from ..formats.mlx_quant import dequantize_affine, dequantize_mxfp4, quant_spec_for
 from ..formats.safetensors import bf16_to_f32, f32_to_bf16, read_safetensors
+from .turboquant import PagedKvReference
 
 
 @dataclass(frozen=True)
@@ -193,7 +194,8 @@ class Gemma3Reference:
         return _rms_norm(x, self.w[name], self.config.rms_norm_eps)
 
     def _attention(self, index: int, x: np.ndarray, positions: np.ndarray,
-                   blocks: Sequence[tuple[int, int]] = ()) -> np.ndarray:
+                   blocks: Sequence[tuple[int, int]] = (), *, kv_f16: bool = False,
+                   paged_kv: PagedKvReference | None = None) -> np.ndarray:
         cfg = self.config
         prefix = f"model.layers.{index}.self_attn"
         tokens = x.shape[0]
@@ -208,6 +210,14 @@ class Gemma3Reference:
         factor = 1.0 if sliding else cfg.rope_linear_factor
         q = _rope(q, positions, theta, factor)
         k = _rope(k, positions, theta, factor)
+        if paged_kv is not None:
+            out = paged_kv.attention(q, k, v, layer=index, slot=index, image_blocks=blocks,
+                                     window=cfg.sliding_window if sliding else None,
+                                     scale=cfg.query_pre_attn_scalar ** -0.5, softcap=cfg.attn_logit_softcapping)
+            return out.reshape(tokens, heads * dim) @ self.w[f"{prefix}.o_proj"].T
+        if kv_f16:
+            k = k.astype(np.float16).astype(np.float32)
+            v = v.astype(np.float16).astype(np.float32)
 
         i = positions[:, None]
         j = positions[None, :]
@@ -246,12 +256,14 @@ class Gemma3Reference:
         return (gate * up) @ self.w[f"{prefix}.down_proj"].T
 
     def logits(self, token_ids: Sequence[int], injected: Mapping[int, np.ndarray] | None = None,
-               blocks: Sequence[tuple[int, int]] = ()) -> np.ndarray:
+               blocks: Sequence[tuple[int, int]] = (), *, kv_f16: bool = False,
+               paged_kv: PagedKvReference | None = None) -> np.ndarray:
         """Return ``[len(token_ids), vocab]`` float32 logits.
 
         ``injected`` maps prompt positions to rows that replace their (scaled)
         token embeddings, unscaled (image features); ``blocks`` are the
         ``[begin, end)`` ranges that attend bidirectionally (one per image).
+        With ``kv_f16``, round the stored keys and values to binary16 before attention.
         """
 
         cfg = self.config
@@ -262,7 +274,8 @@ class Gemma3Reference:
             x[position] = row
         for index in range(cfg.num_hidden_layers):
             prefix = f"model.layers.{index}"
-            attn = self._attention(index, self._norm(f"{prefix}.input_layernorm", x), positions, blocks)
+            attn = self._attention(index, self._norm(f"{prefix}.input_layernorm", x), positions, blocks,
+                                   kv_f16=kv_f16, paged_kv=paged_kv)
             x = x + self._norm(f"{prefix}.post_attention_layernorm", attn)
             mlp = self._mlp(index, self._norm(f"{prefix}.pre_feedforward_layernorm", x))
             x = x + self._norm(f"{prefix}.post_feedforward_layernorm", mlp)

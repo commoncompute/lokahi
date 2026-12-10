@@ -141,6 +141,50 @@ def test_oracle_matches_mlx_vlm_with_an_image(tmp_path, text):
     assert int(np.array(delta).reshape(-1)[0]) == our_delta
 
 
+def test_qwen35_full_video_matches_mlx_vlm(tmp_path):
+    import mlx.core as mx
+    from benchmarks.mlx_video_tower import BatchedVideoTower
+    from mlx_vlm.utils import load_model
+    from mlx_vlm.models.qwen3_vl import processing_qwen3_vl as processing
+
+    if not hasattr(processing, "Qwen3VLVideoProcessor"):
+        pytest.skip("this MLX-VLM version lacks the Qwen3-VL video processor")
+    spec = TinyQwen35VisionSpec(video_token_id=501)
+    directory = write_tiny_qwen35_vision(tmp_path / "model", spec)
+    oracle = Qwen35VisionReference.load(directory)
+    model = load_model(directory)
+    model.update(_float32(model.parameters()))
+    frames = np.stack([_image((32, 64), i) for i in range(3)])
+    processor = processing.Qwen3VLVideoProcessor(patch_size=spec.patch_size, merge_size=spec.spatial_merge_size,
+                                                 temporal_patch_size=2, min_pixels=1, max_pixels=4 * frames[0].size)
+    clip = processor(videos=[frames])
+    grid = mx.array(clip["video_grid_thw"])
+    pixels = mx.array(clip["pixel_values_videos"])
+    assert grid.tolist() == [[2, *oracle.config.grid(*frames[0].shape[:2])]]
+    features = np.concatenate([oracle.encode_frame_pair(frames[0], frames[1])[0],
+                               oracle.encode_frame_pair(frames[2], frames[2])[0]])
+    for tower in (model.vision_tower, BatchedVideoTower(model.vision_tower, 1)):
+        got, layers = tower(pixels, grid)
+        assert not layers
+        np.testing.assert_allclose(np.array(got), features, rtol=0, atol=1e-5 * np.max(abs(features)))
+
+    rows, cols = oracle.merged_grid(frames[0])
+    video = spec.video_token_id
+    block = [spec.vision_start_token_id, *([video] * (rows * cols)), spec.vision_end_token_id]
+    prompt = [2, 41, *block, 7, 42, *block, 3, 11]
+    ids = mx.array([prompt])
+    positions, delta = rope_positions(prompt, [(rows, cols)] * 2, video)
+    mlx_pos, mlx_delta = model.language_model.get_rope_index(ids, video_grid_thw=grid)
+    np.testing.assert_array_equal(np.array(mlx_pos)[:, 0, :], positions)
+    assert int(mlx_delta.item()) == delta
+    injected = dict(zip([i for i, token in enumerate(prompt) if token == video], features, strict=True))
+    expected = oracle.language.logits(prompt, injected, positions)
+    result = model(ids, pixel_values_videos=pixels, video_grid_thw=grid)
+    logits = np.array(result.logits[0].astype(mx.float32))
+    np.testing.assert_allclose(logits, expected, rtol=0, atol=2e-3 * np.max(abs(expected)))
+    np.testing.assert_array_equal(logits.argmax(axis=1), expected.argmax(axis=1))
+
+
 # ---------------------------------------------------------------------------
 # Qwen3-VL: Qwen3.5's tower with deepstack, in front of Qwen 3 or Qwen 3 MoE.
 #
@@ -212,6 +256,34 @@ def test_qwen3_vl_matches_mlx_vlm(tmp_path, mlx_layout):
     ours, our_delta = rope_positions(prompt, [(rows, cols)], oracle.config.image_token_id)
     np.testing.assert_array_equal(np.array(positions)[:, 0, :], ours)
     assert int(np.array(delta).reshape(-1)[0]) == our_delta
+
+
+def test_qwen3_vl_frame_pairs_match_full_mlx_clip(tmp_path):
+    import mlx.core as mx
+
+    from benchmarks.mlx_video_tower import BatchedVideoTower
+    from lokahi.fixtures import TinyQwen3VLSpec
+
+    processing = pytest.importorskip("mlx_vlm.models.qwen3_vl.processing_qwen3_vl")
+    if not hasattr(processing, "Qwen3VLVideoProcessor"):
+        pytest.skip("this MLX-VLM version lacks the Qwen3-VL video processor")
+    oracle, model, image, _, _ = _qwen3_vl(tmp_path, TinyQwen3VLSpec())
+    cfg = oracle.config
+    frames = np.stack([image, *[_image(image.shape[:2], seed) for seed in range(3, 7)]])
+    processor = processing.Qwen3VLVideoProcessor(patch_size=cfg.patch_size, merge_size=cfg.spatial_merge_size,
+                                                 temporal_patch_size=2, min_pixels=1, max_pixels=4 * image.size)
+    clip = processor(videos=[frames])
+    assert clip["video_grid_thw"].tolist() == [[3, *cfg.grid(*image.shape[:2])]]
+    pixels, grid = mx.array(clip["pixel_values_videos"]), mx.array(clip["video_grid_thw"])
+    pairs = []
+    for first in range(0, len(frames), 2):
+        features, layers = oracle.encode_frame_pair(frames[first], frames[min(first + 1, len(frames) - 1)])
+        pairs.append([features, *layers])
+    expected = [np.concatenate(layer) for layer in zip(*pairs, strict=True)]
+    for tower in (model.vision_tower, BatchedVideoTower(model.vision_tower, 1), BatchedVideoTower(model.vision_tower, 2)):
+        features, layers = tower(pixels, grid)
+        for result, reference in zip([features, *layers], expected, strict=True):
+            np.testing.assert_allclose(np.array(result), reference, rtol=0, atol=1e-5 * np.abs(reference).max())
 
 
 def test_qwen3_vl_moe_text_model_matches_mlx_vlm(tmp_path):

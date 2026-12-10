@@ -8,6 +8,7 @@
 #include <functional>
 #include <initializer_list>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -61,6 +62,12 @@ void test_json() {
   EXPECT(throws([] { Json::parse("{\"a\": 1,}"); }));
   EXPECT(throws([] { Json::parse("[1, 2"); }));
   EXPECT(throws([] { Json::parse("{} extra"); }));
+  const char* tokenizer = R"({"noise":[{"vocab":{"end":9}}],"model":{"vocab":{"end":2,"end":3}}})";
+  EXPECT(Json::parse_path(tokenizer, {"model", "vocab", "end"}).as_int() == 3);
+  EXPECT(Json::parse_path(tokenizer, {"noise"}).as_array()[0].at("vocab").at("end").as_int() == 9);
+  EXPECT(Json::parse_path(tokenizer, {"noise", "vocab"}).is_null());
+  EXPECT(Json::parse_path(tokenizer, {"model", "missing"}).is_null());
+  EXPECT(throws([] { Json::parse_path(R"({"keep":2,"other":[1,]})", {"keep"}); }));
 }
 
 void test_half() {
@@ -286,6 +293,22 @@ void test_thread_pool() {
   bool all = true;
   for (int h : hits) all = all && h == 50;
   EXPECT(all);
+
+  // Both worker and caller failures must reach the owner after the other
+  // chunks finish. The same pool must be usable on the next pass.
+  for (size_t failing : {0u, 2u}) {
+    std::vector<int> visits(4, 0);
+    EXPECT(throws([&] {
+      pool.parallel_for(visits.size(), [&](size_t b, size_t) {
+        ++visits[b];
+        if (b == failing) throw std::runtime_error("injected row failure");
+      });
+    }));
+    EXPECT(visits == std::vector<int>(4, 1));
+  }
+  std::vector<int> final(4, 0);
+  pool.parallel_for(final.size(), [&](size_t b, size_t) { ++final[b]; });
+  EXPECT(final == std::vector<int>(4, 1));
 }
 
 void test_unicode() {
@@ -1333,7 +1356,8 @@ void test_qwen2_5_vl_config() {
   EXPECT(vision.qwen2_5() && vision.depth == 32 && vision.hidden_size == 1280 && vision.patch_size == 14);
   EXPECT(vision.window == 4 && vision.full_attention == std::vector<int>({7, 15, 23, 31}) && vision.deepstack.empty());
   EXPECT(vision.position_side == 0 && vision.text_hidden_size == 2048 && vision.factor() == 28);
-  EXPECT(vision.min_pixels == 3136 && vision.max_pixels == 12845056 && std::fabs(vision.mean[0] - 0.48145466f) < 1e-7f);
+  EXPECT(vision.min_pixels == 3136 && vision.max_pixels == 12845056 &&
+         std::fabs(vision.image_pixels.mean[0] - 0.48145466f) < 1e-7f);
   // A window_size that is not a multiple of the merged patch floors, as in
   // Transformers (112 // 2 // 14 == 4, 120 // 2 // 14 == 4).
   std::string wider = kQwen25VL3BConfig;
@@ -1380,10 +1404,10 @@ class GeometryEncoder final : public Qwen35VisionEncoder {
  public:
   explicit GeometryEncoder(Qwen35VisionConfig c) : Qwen35VisionEncoder(weights(std::move(c))) {}
   const char* backend() const override { return "test"; }
-  ImageFeatures encode_features(const Image&) override { return {}; }
   using Qwen35VisionEncoder::run_order;
 
  private:
+  ImageFeatures encode_tube(const Image&, const Image*) override { return {}; }
   static std::shared_ptr<const Qwen35VisionWeights> weights(Qwen35VisionConfig c) {
     auto w = std::make_shared<Qwen35VisionWeights>();
     w->config = std::move(c);
@@ -1420,6 +1444,26 @@ void test_qwen2_5_vl_window_order() {
          bounds[7] == 8);
 }
 
+void test_timed_video_plan() {
+  const std::vector<int32_t> tokens{7, 501, 501, 501, 501, 501, 501, 8};
+  std::vector<ImageFeatures> pairs(3);
+  for (auto& pair : pairs) pair.rows = {1, 2};
+  std::vector<std::pair<int, int>> grids(3, {1, 2});
+  const auto clip = place_video(tokens, 10, 501, 1, pairs, grids, 3.5f);
+  EXPECT(clip.video_time == std::vector<int>({0, 3, 7}));
+  const auto plan = plan_injection(clip, 10, 8, 1, 3, {false, true, 0});
+  EXPECT(plan.rope == InferenceVector<int32_t>({10,10,10, 11,11,11, 11,11,12, 14,11,11,
+                                           14,11,12, 18,11,11, 18,11,12, 13,13,13}));
+  EXPECT(18 + plan.rope_offset == 19);
+  EXPECT(throws([&] { place_video(tokens, 10, 501, 1, pairs, grids, 0); }));
+  auto separated = tokens;
+  separated.insert(separated.begin() + 3, 8);
+  EXPECT(throws([&] { place_video(separated, 10, 501, 1, pairs, grids, 3.5f); }));
+  pairs[0].rows.resize(1);
+  pairs[1].rows.resize(3);
+  EXPECT(throws([&] { place_video(tokens, 10, 501, 1, pairs, grids, 3.5f); }));
+}
+
 void test_mrope_injection_plan() {
   // Two images in a 20-token prefill at position 10, after earlier images
   // moved RoPE positions 5 ahead: a 2x3 grid at 12 and a 4x2 grid at 20.
@@ -1438,7 +1482,7 @@ void test_mrope_injection_plan() {
   expected.insert(expected.end(), {20, 20, 20, 21, 21, 21});  // 5 + max(2, 3) - 6 = 2 ahead
   for (int j = 0; j < 8; ++j) expected.insert(expected.end(), {22, 22 + j / 2, 22 + j % 2});
   expected.insert(expected.end(), {26, 26, 26, 27, 27, 27});  // 2 + max(4, 2) - 8 = -2
-  EXPECT(plan.rope == expected && plan.rope_offset == -2);
+  EXPECT(std::ranges::equal(plan.rope, expected) && plan.rope_offset == -2);
   // Causal images: passes of 4 may split them, so the plan keeps no blocks.
   EXPECT(plan.blocks.empty() && plan.reach == 0 && plan.pass_length(0, 4) == 4 && plan.last_key[3] == 13);
 
@@ -1449,6 +1493,12 @@ void test_mrope_injection_plan() {
   auto fails = [&](PromptInjection bad, InjectionRules rules) {
     return throws([&] { plan_injection(bad, 10, 20, 1, 4, rules); });
   };
+  PromptInjection orphan_rows;
+  orphan_rows.rows = {1.0f};
+  EXPECT(fails(orphan_rows, mrope));
+  PromptInjection orphan_grid;
+  orphan_grid.grids = {{1, 1}};
+  EXPECT(fails(orphan_grid, mrope));
   PromptInjection no_grids = injection;
   no_grids.grids.clear();
   PromptInjection short_grid = injection;
@@ -1485,11 +1535,13 @@ void test_qwen3_5_vision_config() {
   const Qwen35VisionConfig c = Qwen35VisionConfig::from_json(config, &processor);
   EXPECT(c.depth == 12 && c.hidden_size == 768 && c.head_dim() == 64 && c.position_side == 48);
   EXPECT(c.factor() == 32 && c.min_pixels == 65536 && c.max_pixels == 16777216 && c.text_hidden_size == 1024);
-  EXPECT(c.mean[0] == 0.5f && c.std[2] == 0.5f && std::fabs(c.rescale * 255.0f - 1.0f) < 1e-6f);
+  EXPECT(c.image_pixels.mean[0] == 0.5f && c.image_pixels.std[2] == 0.5f &&
+         std::fabs(c.image_pixels.rescale * 255.0f - 1.0f) < 1e-6f);
   // min_pixels and max_pixels override the size's edges; CLIP's mean and std are the default.
   const Json legacy = Json::parse(R"({"min_pixels": 3136, "max_pixels": 12845056})");
   const Qwen35VisionConfig old = Qwen35VisionConfig::from_json(config, &legacy);
-  EXPECT(old.min_pixels == 3136 && old.max_pixels == 12845056 && std::fabs(old.mean[0] - 0.48145466f) < 1e-7f);
+  EXPECT(old.min_pixels == 3136 && old.max_pixels == 12845056 &&
+         std::fabs(old.image_pixels.mean[0] - 0.48145466f) < 1e-7f);
   EXPECT(throws([&] { Qwen35VisionConfig::from_json(config, nullptr); }));
 
   // Qwen/Qwen3.8-27B's tower: 27 blocks 1152 wide (16 heads of 72), without
@@ -1614,6 +1666,7 @@ int main() {
   test_prompt_lookup_drafter();
   test_draft_budget();
   test_mrope_injection_plan();
+  test_timed_video_plan();
   test_qwen3_vl_config();
   test_qwen2_5_vl_config();
   test_qwen2_vl_config();

@@ -11,6 +11,7 @@ cmake --build build/engine -j
 ./build/engine/lokahi info --model /path/to/mlx-snapshot
 ./build/engine/lokahi run --model DIR --prompt "Explain unified memory in one paragraph."
 ./build/engine/lokahi generate --model DIR --prompt "Aloha" --max-new 64     # JSON: tokens + text
+./build/engine/lokahi generate --model DIR --prompt "Aloha" --first-token-probes 1,2
 ./build/engine/lokahi generate --model DIR --prompt "Aloha" --temperature 0.7 --top-p 0.9 --seed 7
 ./build/engine/lokahi tokenize --model DIR --text "Aloha kākou"
 ./build/engine/lokahi pretokenize --model DIR --text "Aloha kākou"          # words BPE runs on
@@ -21,6 +22,11 @@ cmake --build build/engine -j
 ./build/engine/lokahi image-geometry --model VLM --width 1024 --height 768   # the processor's resize target
 ./build/engine/lokahi generate --model VLM --tokens-file prompt.txt --images photo.ppm --max-new 64
 ```
+
+For a long prompt, pass `--prefill-trace NEW.jsonl` to `generate`. Each
+completed prefill chunk flushes its cumulative token count and elapsed seconds
+to the new file. On macOS the trace includes the process footprint and resident
+bytes when available. The last complete line survives an interrupted run.
 
 ## Status
 
@@ -246,6 +252,31 @@ each block in `deepstack_visual_indexes` (increasing, inside the tower), a
 merger of its own that LayerNorms each concatenated square instead of each
 patch gives one more set of rows, which `encode_features` returns
 (`ImageFeatures::deepstack`) and `image-features` writes after the rows.
+
+For Qwen3-VL, Qwen3.5 and their MoE variants with a video token and
+two-frame temporal patches, `video-features --model DIR --video-frames
+A.ppm,B.ppm,... --out FILE` takes ordered, predecoded RGB8 PPM frames at
+the processor's target size. Each pair produces a spatial grid and, on
+models with deepstack, the corresponding feature rows. An odd clip repeats the last frame. `generate` and
+`logits` accept the same frame list alongside a tokenized prompt containing
+one run of video placeholders per pair, separated by timestamp text.
+
+Gemma 4 checkpoints with a `video_token_id` use the same three commands.
+Supply ordered RGB8 PPMs at the video processor's output size. Each frame
+produces its own block of pooled rows, including the final frame in an
+odd-length clip. For `generate` and `logits`, put each block at a separate
+run of the checkpoint's video token in the timestamped prompt. The native
+encoder enforces the video processor's per-frame token budget.
+
+Qwen2.5-VL uses one contiguous run of video placeholders for the clip.
+Pass `--video-seconds-per-pair SECONDS` to `logits` or `generate` with
+the elapsed time between the starts of successive sampled frame pairs.
+The default is one second. The model's `vision_config.tokens_per_second`
+sets the temporal RoPE scale. For 64 frames sampled as 32 adjacent pairs
+across 15 minutes, use `--video-seconds-per-pair 28.125`.
+The same `video-features` command exports the per-pair features.
+The caller supplies sampling, timestamps and resizing.
+
 MLX-VLM 0.4.4 drops deepstack when it chains its pieces (it keeps
 `mx.eval`'s `None` as the features, and its MoE model's
 `_deepstack_process` returns its input) and swaps the MoE tower's two
@@ -329,6 +360,217 @@ runs that kernel on arbitrary logits for testing.
 - The CPU backend keeps float32 unless `--kv-cache f16` asks it to round keys
   and values as Metal stores them.
 
+**Bounded movie input on macOS.** On a Metal build, `video-features`, `logits`
+and `generate` accept `--video-file clip.mp4` in place of `--video-frames`.
+A local H.264 or HEVC track must decode through VideoToolbox hardware. Selected
+frames reach Metal as IOSurface textures and are copied to RGB for the existing
+vision encoders. Inputs must already have an accepted model geometry and display
+orientation. The defaults admit up to 32 frames, 2,073,600 pixels per frame and
+256 MiB of retained RGB. Set `--video-max-frames` and `--video-max-pixels` for
+the workload. `--video-fps N` keeps the earliest displayed frame in each occupied
+1/N-second interval. A zero rate keeps every frame. `video-features` records
+selected presentation times. Prompts for timestamp-text models still supply
+their own timestamp labels.
+
+**Gemma 4 Unified vision.** Its encoder-free CPU projector accepts model-sized
+RGB images and individual video frames. Use `--vision-backend cpu` with a
+Metal language decoder, or select `auto`. The generated CPU fixture checks
+merged patches, both positional axes, projected features and image-conditioned
+logits against NumPy under two checkpoint naming conventions.
+
+**Experimental paged KV.** Select `--kv-cache paged-f16` to store FP16
+pages, or `--kv-cache tq2_5` / `--kv-cache tq3_5` to compress older pages.
+For example:
+
+On Metal, `generate-batch --kv-cache paged-f16` (or either TurboQuant mode)
+holds one live paged sequence per prompt. Forward passes run serially per lane.
+Only enable `--reuse-paged-prefix 1` for requests in the same trusted input
+namespace. The batch report counts each sequence's page leases and reports the
+cache-wide physical allocations separately.
+
+`--kv-page-budget-bytes` caps aligned sealed KV allocations per model, including
+shared leases and transient replacements. `--kv-backing-budget-bytes` caps live
+FP16 scratch-file mappings when `--kv-backing-dir` is set.
+`--kv-private-row-budget-bytes` caps the FP16 payload of staged tokens and
+partially filled pages across the model's sequences. A fork retains the
+same committed rows and releases its reservations with the last reference.
+The JSON report includes `cache_live_private_row_bytes` and
+`cache_peak_private_row_bytes`. Weights, activations and GPU working
+buffers require separate accounting.
+
+The service accepts the same option names with underscores. All three limits
+default to unlimited, and zero denies allocation for that resource. C callers
+can set the page and backing limits at load through `lokahi_model_load_paged_v1`.
+Call `lokahi_model_set_kv_budget_v1` with `LOKAHI_KV_PRIVATE_ROWS` before
+prefill to cap private rows. The setter also accepts changes between steps
+and preserves the previous limit if a reduction would fall below live usage.
+
+On the text service, `ram_budget_bytes` caps tracked inference allocations
+across its loaded models. The service takes the lower of that setting and
+the wire request's `max_runtime_memory_bytes` during prefill and decode.
+It batches requests with the same effective limit. Mapped weight files,
+CPU state and numerical scratch, Metal buffers, prompt and generated IDs,
+and paged KV all reserve against the same ceiling. The original KV resource
+limits still apply. Metal buffer and weight-map reservations include
+page rounding. The estimate charges the mapped checkpoint and the separate
+Metal copy while both exist.
+
+This limit covers the engine's tracked allocations. Process footprint also
+includes thread stacks, library or driver allocations, heap overhead and
+request parsing. Read the receipt's process-memory metric separately when
+qualifying a host.
+
+`ssd_budget_bytes` sets a service-wide limit on live FP16 scratch files
+for file-backed KV. Their mappings also count toward the RAM ceiling.
+The durable packed-prefix store has its own persistent directory limit.
+
+Pass `serve --memory-report PATH` to write one JSON record after stdin
+closes and all requests finish. It reports peak tracked inference bytes,
+peak SSD scratch bytes and peak process RSS. The wire stream stays on
+stdout and the report goes to the file.
+
+```sh
+lokahi generate --model DIR --backend metal --kv-cache tq3_5 --tokens-file prompt.txt --max-new 32
+```
+
+Both `logits` and `generate` report the selected `kv_cache`. For paged
+modes their JSON also records the packed interval used by the last prompt
+query and the sequence's KV allocation counters after the final token.
+Channel-key layouts include their `kv_page_layout` name.
+
+For accuracy comparisons, `--prefill-f32-inputs` keeps dense Metal
+projection inputs in FP32 during prefill. Large projections still stage
+dequantized weights in FP16. The service accepts `"prefill_f32_inputs": true`
+in the model-load configuration. The retrieval and edit benchmarks forward
+the option to every KV mode and record it in the manifest.
+Dense attention-only Metal models using standard centered 2.5-bit keys and the Gaussian
+sketch default to FP32 projection inputs. The original half-input comparison
+can be replayed with `--prefill-f32-inputs 0`. The paired timing worker sets
+the same explicit precision in both arms.
+
+These modes use conventional attention KV and keep a four-token
+FP16 sink. TurboQuant keeps at least the most recent 128 accepted tokens
+in FP16 by default. Use `--kv-fp16-tail N` or the service setting
+`"kv_fp16_tail": N` to choose 32–256 tokens. A sealed 64-token page becomes
+eligible for compression when all its tokens lie outside that tail. The first
+query that can read a packed page is at zero-based position `4 + 64 + N`.
+TurboQuant supports head widths 64, 128 and 256. For experimental packing
+of 512-wide heads, add `--kv-pack-512` to a packed mode or set
+`kv_pack_512` in the service configuration. On Metal, those heads use
+the generic attention kernel. The `auto` backend selects CPU when a paged mode is requested.
+The local CLI can reuse complete pages and matching FP16 rows from its
+previous text request after reset for attention-only decoders. The new
+sequence owns its partial rows. The CLI enables retention by default for
+`bench`, `profile` and `generate-batch`. A single `generate` call
+allocates a prompt checkpoint only with `--reuse-paged-prefix 1`.
+Use `--reuse-paged-prefix 0` to measure
+cold prefill on every repetition. Both `bench` and `profile` report
+`reused_prefix_tokens`. In `bench`, `prompt_tokens_per_second` covers
+the whole prompt and `evaluated_prompt_tokens_per_second` counts only
+tokens the decoder evaluated in the timed prefill. On Qwen3.5 and Qwen3-Next, pages
+contain only the full-attention layers. Gated DeltaNet keeps its native
+recurrent state and convolution history. With local prefix reuse enabled,
+the decoder keeps both states and the matching KV pages at the
+start of a long text prompt's final prefill pass. A later text prompt
+that shares those tokens resumes there. A prompt that changes an earlier
+token or supplies image features starts cold. Single-pass prompts do
+not produce a checkpoint. The CLI reports the checkpoint's recurrent
+buffers, token IDs and private KV rows separately in `paged_kv_memory`.
+Shared sealed pages already count toward `cache_live_page_bytes`.
+Metal retains the input buffers from the final prefill pass and restores
+them with their KV pages. The generated end-to-end Metal check is pending.
+Service requests use separate prefix
+lifetimes. All three paged modes
+support greedy prompt-lookup speculation. TurboQuant limits each verification
+pass to the next cold-page transition. Accepted tokens can then trigger
+packing before the next query, just as in ordinary decoding.
+The paged decoder supports causal image prefill, including Qwen3-VL's
+M-RoPE and deepstack rows. A sequence consuming image features stops
+publishing pages to the shared token-prefix index. With `paged-f16`, Gemma 3
+and Gemma 4 can also attend to later patches of the same image in the layers
+specified by the model. Each bidirectional image block must fit one prefill
+chunk. Gemma 3 also supports both TurboQuant modes. If a page would become
+eligible for compression inside a Gemma 3 image, all queries in that image
+use the page precision in effect at its start. The first query after the
+image can read the newly compressed pages. Gemma 4 checkpoints that enable
+bidirectional image attention currently require FP16 or a contiguous cache.
+Use `--backend metal` with any of these modes for the shared-buffer path on
+a unified-memory Mac. It runs one sequence at a time and synchronizes
+each forward pass before publishing KV. Metal packs eligible cold pages
+directly into aligned shared buffers and publishes them once the GPU completes
+the pack. Attention reads the packed keys and values from those same pages,
+then inverse-rotates the packed value contribution once per query head. The
+CPU backend uses its own reference packer with the same page format.
+Metal tier-2 argument-buffer devices read pages through a GPU page table and
+combine independent softmax splits in parallel.
+
+For TurboQuant experiments, set `--kv-fp16-layers N` on the CLI or
+`"kv_fp16_layers": N` in the service config to keep keys and values
+owned by the first `N` decoder layers in FP16 even in cold pages. `N` defaults
+to zero and must be smaller than the model's decoder layer count. Layers that
+share KV use the owning layer's precision.
+
+`--kv-center-keys` enables per-page key centering for `tq2_5` and
+`tq3_5`. The service configuration accepts the same option as
+`"kv_center_keys": true`. When a 64-token page turns cold, each packed KV head stores
+its mean key in FP16 and quantizes each key's deviation from that mean.
+Attention adds the query–mean dot product before scaling, soft capping
+and softmax. The mean costs two bytes per head coordinate per page,
+or 0.25 extra bits per cold key coordinate before allocation alignment.
+Values keep their original origin. A head whose input K and V alias
+therefore needs separate packed value codes when centering is enabled.
+
+For experiments with per-coordinate key ranges, select
+`--kv-page-layout channel-keys` with `--kv-cache tq2_5` or `tq3_5`.
+Each sealed page stores its minimum and maximum FP16 key per head coordinate
+and uses three or four bits per key coordinate. The values use two or three
+bits, respectively. `--kv-page-layout channel-keys-corrected-values` also
+stores the mean reconstruction error of the nonzero value vectors in FP16
+for each head coordinate. Attention weights that correction by the mass on
+visible nonzero values in the page. Zero-norm values decode exactly to zero.
+Use `"kv_page_layout"` with the same names in the
+service configuration. Omitting the option selects `standard`.
+
+These layouts use their own key encoding and require the default settings
+for `--kv-center-keys`, `--kv-orthogonal-sketch` and Metal's
+`paged_matrix_attention` tuning option. Paged generation reports the active
+experimental layout and includes its bounds in `resident_key_center_bytes`.
+The corrected layout also reports `resident_value_correction_bytes` in
+`paged_kv_memory`. On the M1 the corrected layout matched the generated
+CPU/NumPy references and reproduced the FP16 answers on two short retrieval
+and two video questions. FP16 and the corrected layout each answered one
+of the video questions correctly. Long-context quality and speed remain open.
+[M1 checks and answers](../../docs/evidence/apple_m1_channel_values_decoder_and_answers_20261206.json)
+
+With `--kv-orthogonal-sketch` (service setting `"kv_orthogonal_sketch": true`),
+the codec uses orthogonal directions for the one-bit key residual. The
+default uses independent Gaussian directions. Both methods use the same
+packed page size. Paged `generate` reports `kv_orthogonal_sketch: true`
+when the experimental projection is active.
+
+Paged `generate` outputs and each `bench` repetition include
+`paged_kv_memory` after generation. `fp16_equivalent_bytes` counts the
+physical KV heads for every committed and staged token at FP16 precision.
+The sequence reports its sealed resident payload, its aligned page
+allocation, private FP16 row allocations, and any spilled payload.
+`resident_code_bytes` includes scalar indices and QJL signs.
+`resident_norm_bytes`, `resident_key_center_bytes` and
+`resident_fp16_row_bytes`, together with any value correction, account for the rest of the sealed resident
+payload. FP16 rows in protected layers count even inside a compressed page.
+Private rows and alignment padding appear outside this breakdown.
+`cache_live_page_bytes` counts each aligned allocation once across
+sequences and outstanding Metal leases. `cache_peak_page_bytes` is the
+lifetime high-water mark for those allocations. These byte counts cover
+the pager's KV data. Process RSS, recurrent state, codec tables and
+Metal scratch buffers have separate lifetimes.
+
+The native paged cache can park an idle sequence's packed cold pages in a
+private SSD store. It keeps the FP16 sink and tail resident and verifies the
+digest of every restored page before republishing the prefix. Parking and
+restoring are explicit cache API calls. Run the generated macOS storage
+fixture by setting `LOKAHI_KV_SPILL_TEST_DIR` to an approved SSD directory
+when invoking CTest.
+
 **Numerics.** Activations, norms and attention are float32, and the KV cache is
 FP16 as above. Weights stay packed (2 to 8 bits, or MXFP4) and are dequantized
 inside the kernels.
@@ -353,9 +595,10 @@ token does not grow with the output.
 
 `lokahi profile` reports where a forward pass spends its time. It runs warmup
 generations, then one prefill and `--max-new` decode steps. Each section is
-reported with its total time, its call count and the minimum memory traffic
-its math requires. Sections follow each backend's own fused work, so the
-names differ:
+reported with its total time, call count and estimated operand bytes.
+`bytes_complete` is false if any call in the section lacks an estimate,
+as happens with packed KV attention. In that case `bytes` includes only
+the calls with estimates. Sections follow each backend's own fused work.
 
 - **Metal:** embed, norm, qkv, rope_kv, attention, o_proj, residual_norm, mlp
   (or router and experts), per_layer_input (Gemma 4), lm_head and sample. Each section is its own command buffer, and its time is
@@ -366,8 +609,18 @@ names differ:
 
 The per-section synchronization makes profiled runs slower than `bench`. Use
 the shares to choose work, and `bench` to measure it.
+
+On Metal, `lokahi profile --packed-stages --kv-cache tq2_5` (also
+`tq3_5`) splits decode attention into `packed_query` for the query
+transform, `packed_page_scan` for attention over visible packed and FP16
+pages, and `packed_combine` for the final reduction and inverse rotation.
+Layers that see only FP16 pages retain the ordinary `attention` section.
+Hybrid layers report their recurrent updates under `gdn_recurrence`.
+Prefill keeps the usual section boundaries.
+
 [`benchmarks/attribution.py`](../../benchmarks/attribution.py) ranks the
-sections by time above their bandwidth floor
+sections by time above their estimated bandwidth floor when all sections
+have estimates, and by elapsed time otherwise
 ([improvement loop](../../docs/IMPROVEMENT_LOOP.md)). Tokens are unchanged by
 profiling (`tests/test_native_engine.py`).
 
@@ -381,6 +634,45 @@ are encoded ahead. Their defaults were measured on an M1. `--tuning F.json`
 (any command) or the service config's `"tuning"` object overrides them
 (`Tuning` in `src/model.h` lists the fields and their ranges), and `bench`
 reports the tuning it ran.
+
+For long contiguous Metal prefills, `{"prefill_passes_per_buffer": 8}`
+submits and waits after at most eight prefill passes. Zero (the default)
+submits the whole prompt together. The prefill chunk and image blocks
+still determine the tokens in each pass. Paged KV already submits at its
+cache boundaries and releases temporary Metal objects after each pass.
+
+With packed Metal KV, `{"paged_matrix_attention": 1}` lets up to eight queries
+sharing a KV head reuse each unpacked key and value fragment. Complete splits
+of packed pages can take this path once there are at least four queries per
+KV head across the current rows. The default is zero. Native logits report
+single-row and multi-row dispatch counts when this kernel runs.
+
+For single-row TurboQuant decode, use
+`{"paged_paired_heads": 1}` to let two adjacent query heads share each
+packed KV read. This requires tier-2 Metal argument buffers, an even
+number of query heads per KV head, and head width 64, 128 or 256.
+Both channel-key layouts also support width 512. With corrected values,
+each query applies the page correction in proportion to its own attention
+on nonzero value rows.
+Use `{"paged_paired_prefill": 1}` to select the same kernel for causal
+prefill batches with two or more rows. Each pair stays within one row
+and uses that row's position and sliding window. Both switches default
+to zero. Only splits containing exclusively packed pages qualify.
+Native logits and generation report the total `paged_paired_head_dispatches`
+across the enabled paths.
+
+For either channel-key page layout, `{"paged_channel_words": 1}` enables an
+experimental single-row Metal decoder kernel. Each SIMD group reads packed
+keys and values in blocks of 32 coordinates. It requires tier-2 argument
+buffers and word-aligned page rows and layer offsets. The default is zero.
+The native decode benchmark accepts `--channel-words` with `--kv-page-layout`
+and records how many dispatches used it during timed decode.
+
+With packed KV, `{"paged_layer_major": 1}` in the `--tuning` JSON groups the
+64 token records for each physical layer together inside a sealed page.
+The default is token order. Both use the same codec and page size. The
+native `lokahi_kv_decode_bench` worker accepts `--layer-major` for its packed
+comparison arm. Its hardware speed comparison is pending.
 
 Every value in range computes the same results up to rounding: the parity
 suite runs each range's two ends against the oracle at the long-prefill bar

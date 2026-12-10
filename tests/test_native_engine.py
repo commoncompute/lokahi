@@ -554,7 +554,8 @@ def test_gated_deltanet_chunks_match_oracle_tightly(native_cli, chunk, tmp_path)
                                         ("gemma4-e2b-shape", 3), ("qwen3-moe-top2-of-8", 3),
                                         ("gpt-oss-mxfp4-yarn", 3), ("qwen3.5-mlx", 3), ("qwen3-next-mlx", 3),
                                         ("deepseek-v3-absorbed-grouped", 3), ("deepseek-v2-lite-geometry", 3),
-                                        ("llama3-tied-rope-llama3", 12), ("qwen3-moe-top2-of-8", 12),
+                                        ("llama3-tied-rope-llama3", 12), ("qwen3-qk-norm-hd128", 12),
+                                        ("qwen3-moe-top2-of-8", 12),
                                         ("qwen3.5-mlx", 12), ("deepseek-v3-absorbed-grouped", 12)])
 def test_batched_decode_matches_each_sequence_alone(native_cli, name, count, tmp_path):
     if "metal" not in _backends():
@@ -566,11 +567,18 @@ def test_batched_decode_matches_each_sequence_alone(native_cli, name, count, tmp
     (tmp_path / "prompts.txt").write_text("\n".join(",".join(map(str, p)) for p in prompts) + "\n")
     steps = 6
     out = tmp_path / "logits.bin"
+    tuning = []
+    if name == "qwen3-qk-norm-hd128" and count == 12:
+        # One block per row makes twelve batched reductions exceed both the
+        # single-token workspace and the seven-row short-prefill workspace.
+        config = tmp_path / "tuning.json"
+        config.write_text(json.dumps({"attn_mm_min_rows": 8, "prefill_max_blocks": 1, "decode_max_blocks": 1}))
+        tuning = ["--tuning", str(config)]
     # One warmup first: the measured run resets and reuses every sequence,
     # whose caches and recurrent states must start clean.
     report = _run(native_cli, "generate-batch", "--model", str(directory), "--backend", "metal",
                   "--prompts-file", str(tmp_path / "prompts.txt"), "--max-new", str(steps), "--out", str(out),
-                  "--warmups", "1")
+                  "--warmups", "1", *tuning)
     assert report["sequences"] == len(prompts)
     vocab = oracle.config.vocab_size
     got = np.fromfile(out, dtype=np.float32).reshape(steps - 1, len(prompts), vocab)
@@ -580,7 +588,8 @@ def test_batched_decode_matches_each_sequence_alone(native_cli, name, count, tmp
         tokens = prompt + generated[:steps - 1]
         alone = tmp_path / f"alone{i}.bin"
         rows = _run(native_cli, "logits", "--model", str(directory), "--backend", "metal",
-                    "--tokens", ",".join(map(str, tokens)), "--prefill", str(len(prompt)), "--out", str(alone))["rows"]
+                    "--tokens", ",".join(map(str, tokens)), "--prefill", str(len(prompt)), "--out", str(alone),
+                    *tuning)["rows"]
         single = np.fromfile(alone, dtype=np.float32).reshape(rows, vocab)[1:]
         np.testing.assert_allclose(got[:, i], single, atol=1e-4 * np.abs(single).max(), rtol=0)
         if name not in ("gpt-oss-mxfp4-yarn", "qwen3.5-mlx"):
@@ -732,7 +741,9 @@ def test_unsupported_muse_glimmer_configurations_fail_closed(native_cli, tmp_pat
 
 def test_unknown_kv_cache_type_fails_closed(native_cli, tmp_path):
     directory = write_tiny_qwen35(tmp_path / "model", QWEN35_VARIANTS["qwen3.5-mlx"])
-    assert "kv_cache must be auto, f16 or f32, not 'bf16'" in _load_error(native_cli, directory, "cpu", "bf16")
+    assert "kv_cache must be auto, f16, f32, paged-f16, tq2_5 or tq3_5, not 'bf16'" in _load_error(
+        native_cli, directory, "cpu", "bf16"
+    )
 
 
 def _speculative_run(native_cli, directory, backend, prompt, reference, *extra):
@@ -1600,6 +1611,44 @@ def test_generation_config_eos_replaces_the_config_eos(native_cli, backend, tmp_
     assert tokens(expected[stop], {"eos_token_id": None, "top_k": 20}) == expected[: stop + 1]
     (directory / "generation_config.json").write_text("[1]")
     assert "generation_config.json must be an object" in _load_error(native_cli, directory)
+
+
+@pytest.mark.parametrize("backend", _backends())
+@pytest.mark.parametrize("cache", ["f16", "paged-f16", "tq2_5", "tq3_5"])
+def test_tokenizer_eos_ends_the_turn(native_cli, backend, cache, tmp_path):
+    tokenizers = pytest.importorskip("tokenizers")
+
+    directory = write_tiny_qwen35(tmp_path / "model", QWEN35_VARIANTS["qwen3.5-mlx"])
+    _skip_unsupported(directory, backend)
+    prompt = TOKENS[:6]
+    expected = Qwen35Reference.load(directory).greedy(prompt, 12)
+    stop = next(i for i in range(2, 8) if expected[i] not in expected[:i])
+    unused = next(t for t in range(64) if t not in expected)
+    _edit_text_config(directory, {"eos_token_id": unused})
+    marker = "<|im_end|>"
+    vocab = {str(i): i for i in range(expected[stop])}
+    tokenizer = tokenizers.Tokenizer(tokenizers.models.BPE(vocab, []))
+    tokenizer.add_special_tokens([marker])
+    assert tokenizer.token_to_id(marker) == expected[stop]
+    tokenizer.save(str(directory / "tokenizer.json"))
+    args = ("generate", "--model", str(directory), "--backend", backend, "--kv-cache", cache,
+            "--tokens", ",".join(map(str, prompt)), "--max-new", "12")
+    for eos in (marker, {"content": marker, "special": True}):
+        (directory / "tokenizer_config.json").write_text(json.dumps({"eos_token": eos}))
+        assert _run(native_cli, *args)["tokens"] == expected[: stop + 1]
+    assert _run(native_cli, *args, "--no-eos-stop")["tokens"] == expected
+    # An explicit numeric stop remains effective alongside the tokenizer's EOS.
+    (directory / "generation_config.json").write_text(json.dumps({"eos_token_id": [expected[0]]}))
+    assert _run(native_cli, *args)["tokens"] == expected[:1]
+    # Tokenizers may also name an existing vocabulary piece as their EOS.
+    (directory / "generation_config.json").unlink()
+    vocab[marker] = expected[stop]
+    tokenizers.Tokenizer(tokenizers.models.BPE(vocab, [])).save(str(directory / "tokenizer.json"))
+    assert _run(native_cli, *args)["tokens"] == expected[: stop + 1]
+    if cache == "f16":
+        pieces = [(token, -1.0) for token in vocab]
+        tokenizers.Tokenizer(tokenizers.models.Unigram(pieces)).save(str(directory / "tokenizer.json"))
+        assert _run(native_cli, *args)["tokens"] == expected[: stop + 1]
 
 
 @pytest.mark.parametrize(

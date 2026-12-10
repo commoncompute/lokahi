@@ -51,7 +51,8 @@ bool is_qwen3_5_vision(const Json& config) {
          vision != nullptr && vision->is_object();
 }
 
-Qwen35VisionConfig Qwen35VisionConfig::from_json(const Json& config, const Json* preprocessor) {
+Qwen35VisionConfig Qwen35VisionConfig::from_json(const Json& config, const Json* preprocessor,
+                                                const Json* video_preprocessor) {
   LK_CHECK(is_qwen3_5_vision(config),
            "config.json has no Qwen3.5, Qwen3-VL, Qwen2.5-VL or Qwen2-VL vision_config");
   const Json& v = config.at("vision_config");
@@ -111,6 +112,16 @@ Qwen35VisionConfig Qwen35VisionConfig::from_json(const Json& config, const Json*
   LK_CHECK(text_fields != nullptr && text_fields->at("hidden_size").as_int() == c.text_hidden_size,
            who + ": out_hidden_size must be the text model's hidden_size");
   c.image_token_id = static_cast<int>(config.at("image_token_id").as_int());
+  if (const Json* token = config.find("video_token_id"); token != nullptr && !token->is_null() &&
+      (c.qwen3_5() || c.qwen2_5()) && c.temporal_patch_size == 2) {
+    const int64_t video_token = token->as_int();
+    LK_CHECK(video_token >= 0 && video_token <= std::numeric_limits<int>::max() &&
+                 video_token < text_fields->at("vocab_size").as_int() &&
+                 video_token != c.image_token_id,
+             who + ": invalid video_token_id");
+    c.video_token_id = static_cast<int>(video_token);
+    if (c.qwen2_5()) c.video_tokens_per_second = positive(v, "tokens_per_second", 2, who);
+  }
 
   // Qwen2VLImageProcessorFast: min_pixels / max_pixels override the size's
   // shortest_edge / longest_edge; the mean and std default to CLIP's.
@@ -128,30 +139,45 @@ Qwen35VisionConfig Qwen35VisionConfig::from_json(const Json& config, const Json*
   c.min_pixels = bound(min_pixels, "shortest_edge");
   c.max_pixels = bound(max_pixels, "longest_edge");
   LK_CHECK(c.min_pixels > 0 && c.min_pixels <= c.max_pixels, who + ": bad pixel bounds");
-  LK_CHECK(preprocessor->int_or("patch_size", c.patch_size) == c.patch_size &&
-               preprocessor->int_or("temporal_patch_size", c.temporal_patch_size) == c.temporal_patch_size &&
-               preprocessor->int_or("merge_size", c.merge) == c.merge,
-           who + ": the processor's patch geometry does not match vision_config");
-  const Json* rescale = preprocessor->find("do_rescale");
-  c.rescale = rescale == nullptr || !rescale->is_bool() || rescale->as_bool()
-                  ? static_cast<float>(preprocessor->number_or("rescale_factor", 1.0 / 255.0))
-                  : 1.0f;
-  const float clip_mean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
-  const float clip_std[3] = {0.26862954f, 0.26130258f, 0.27577711f};
-  std::copy_n(clip_mean, 3, c.mean);
-  std::copy_n(clip_std, 3, c.std);
-  const Json* normalize = preprocessor->find("do_normalize");
-  if (normalize != nullptr && normalize->is_bool() && !normalize->as_bool()) {
-    std::fill_n(c.mean, 3, 0.0f);
-    std::fill_n(c.std, 3, 1.0f);
-  } else {
-    for (const auto& [key, out] : {std::pair{"image_mean", c.mean}, std::pair{"image_std", c.std}}) {
-      const Json* values = preprocessor->find(key);
+  auto configure_pixels = [&](const Json& processor, Normalization& pixels) {
+    LK_CHECK(processor.int_or("patch_size", c.patch_size) == c.patch_size &&
+                 processor.int_or("temporal_patch_size", c.temporal_patch_size) == c.temporal_patch_size &&
+                 processor.int_or("merge_size", c.merge) == c.merge,
+             who + ": the processor's patch geometry does not match vision_config");
+    const Json* rescale = processor.find("do_rescale");
+    pixels.rescale = rescale == nullptr || !rescale->is_bool() || rescale->as_bool()
+                         ? static_cast<float>(processor.number_or("rescale_factor", 1.0 / 255.0)) : 1.0f;
+    const Json* normalize = processor.find("do_normalize");
+    if (normalize != nullptr && normalize->is_bool() && !normalize->as_bool()) {
+      std::fill_n(pixels.mean, 3, 0.0f);
+      std::fill_n(pixels.std, 3, 1.0f);
+      return;
+    }
+    for (const auto& [key, out] : {std::pair{"image_mean", pixels.mean}, std::pair{"image_std", pixels.std}}) {
+      const Json* values = processor.find(key);
       if (values == nullptr || values->is_null()) continue;
-      LK_CHECK(values->is_array() && values->as_array().size() == 3,
-               who + ": " + key + " must have 3 values");
+      LK_CHECK(values->is_array() && values->as_array().size() == 3, who + ": " + key + " must have 3 values");
       for (int ch = 0; ch < 3; ++ch) out[ch] = static_cast<float>(values->as_array()[static_cast<size_t>(ch)].as_number());
     }
+  };
+  const float clip_mean[3] = {0.48145466f, 0.4578275f, 0.40821073f};
+  const float clip_std[3] = {0.26862954f, 0.26130258f, 0.27577711f};
+  std::copy_n(clip_mean, 3, c.image_pixels.mean);
+  std::copy_n(clip_std, 3, c.image_pixels.std);
+  configure_pixels(*preprocessor, c.image_pixels);
+  if (c.video_token_id >= 0) {
+    // Some Qwen checkpoints keep processor settings for both modalities in
+    // preprocessor_config.json. A dedicated video file takes precedence.
+    const Json& video = video_preprocessor ? *video_preprocessor : *preprocessor;
+    if (c.qwen2_5()) {
+      std::copy_n(clip_mean, 3, c.video_pixels.mean);
+      std::copy_n(clip_std, 3, c.video_pixels.std);
+    }
+    configure_pixels(video, c.video_pixels);
+    const Json* video_size = video.find("size");
+    if (video_size != nullptr && video_size->is_object()) c.max_video_pixels = video_size->int_or("longest_edge", 0);
+    c.max_video_pixels = video.int_or("max_pixels", c.max_video_pixels);
+    LK_CHECK(c.max_video_pixels >= 0, who + ": invalid video pixel limit");
   }
   return c;
 }
@@ -161,8 +187,16 @@ std::shared_ptr<Qwen35VisionWeights> Qwen35VisionWeights::load(const std::string
   const std::string preprocessor_path = directory + "/preprocessor_config.json";
   const bool has_preprocessor = std::ifstream(preprocessor_path, std::ios::binary).good();
   if (has_preprocessor) preprocessor = Json::parse(read_text_file(preprocessor_path));
+  Json video_preprocessor;
+  const std::string video_path = directory + "/video_preprocessor_config.json";
+  const std::string type = config.string_or("model_type", "");
+  const bool has_video_preprocessor = type != "qwen2_vl" &&
+                                     config.find("video_token_id") != nullptr &&
+                                     std::ifstream(video_path, std::ios::binary).good();
+  if (has_video_preprocessor) video_preprocessor = Json::parse(read_text_file(video_path));
   auto w = std::make_shared<Qwen35VisionWeights>();
-  w->config = Qwen35VisionConfig::from_json(config, has_preprocessor ? &preprocessor : nullptr);
+  w->config = Qwen35VisionConfig::from_json(config, has_preprocessor ? &preprocessor : nullptr,
+                                           has_video_preprocessor ? &video_preprocessor : nullptr);
   const Qwen35VisionConfig& c = w->config;
   w->checkpoint = std::make_shared<Checkpoint>(Checkpoint::open_directory(directory));
   const Checkpoint& ck = *w->checkpoint;
@@ -191,6 +225,7 @@ std::shared_ptr<Qwen35VisionWeights> Qwen35VisionWeights::load(const std::string
   const bool channels_last = conv.shape == mlx_shape;
   const std::vector<float> raw = vector_of(ck, conv_name, hidden * 3 * T * P * P);
   w->patch_weight.assign(static_cast<size_t>(hidden * 3 * P * P), 0.0f);
+  if (c.video_token_id >= 0) w->video_patch_weight.resize(raw.size());
   for (int64_t o = 0; o < hidden; ++o) {
     for (int64_t ch = 0; ch < 3; ++ch) {
       for (int64_t y = 0; y < P; ++y) {
@@ -199,7 +234,12 @@ std::shared_ptr<Qwen35VisionWeights> Qwen35VisionWeights::load(const std::string
           for (int64_t f = 0; f < T; ++f) {
             const int64_t at = channels_last ? (((o * T + f) * P + y) * P + x) * 3 + ch
                                              : (((o * 3 + ch) * T + f) * P + y) * P + x;
-            sum += raw[static_cast<size_t>(at)];
+            const float weight = raw[static_cast<size_t>(at)];
+            sum += weight;
+            if (c.video_token_id >= 0) {
+              const size_t index = static_cast<size_t>((((o * 3 + ch) * T + f) * P + y) * P + x);
+              w->video_patch_weight[index] = weight;
+            }
           }
           w->patch_weight[static_cast<size_t>(((o * 3 + ch) * P + y) * P + x)] = static_cast<float>(sum);
         }
@@ -290,18 +330,38 @@ int Qwen35VisionEncoder::tokens_for(int width, int height) const {
   return rows * cols;
 }
 
-std::pair<int, int> Qwen35VisionEncoder::token_grid(int width, int height) const {
-  const Qwen35VisionConfig& c = config();
-  const int m = c.factor();
+std::pair<int, int> Qwen35VisionEncoder::spatial_grid(int width, int height) const {
+  const int m = config().factor();
   const std::string size = std::to_string(width) + "x" + std::to_string(height);
   LK_CHECK(width > 0 && height > 0 && width % m == 0 && height % m == 0,
            "a " + size + " image is not an accepted size: sides must be multiples of " + std::to_string(m) +
                " (resize to target_size)");
+  return {height / m, width / m};
+}
+
+std::pair<int, int> Qwen35VisionEncoder::token_grid(int width, int height) const {
+  const Qwen35VisionConfig& c = config();
+  const auto grid = spatial_grid(width, height);
+  const std::string size = std::to_string(width) + "x" + std::to_string(height);
   const int64_t area = int64_t{width} * height;
   LK_CHECK(area >= c.min_pixels && area <= c.max_pixels,
            "a " + size + " image is outside the processor's " + std::to_string(c.min_pixels) + " to " +
                std::to_string(c.max_pixels) + " pixels (resize to target_size)");
-  return {height / m, width / m};
+  return grid;
+}
+
+std::pair<int, int> Qwen35VisionEncoder::video_token_grid(int width, int height, size_t padded_frames) const {
+  LK_CHECK(video_token_id() >= 0, "this vision tower does not take video frame pairs");
+  LK_CHECK(padded_frames > 0 && padded_frames % 2 == 0, "video frame count must cover whole pairs");
+  const auto grid = spatial_grid(width, height);
+  const int64_t max_pixels = config().max_video_pixels;
+  if (config().qwen2_5()) {
+    LK_CHECK(!max_pixels || int64_t{width} * height <= max_pixels, "video frame exceeds the processor's pixel limit");
+  } else {
+    LK_CHECK(max_pixels == 0 || padded_frames <= static_cast<uint64_t>(max_pixels / (int64_t{width} * height)),
+             "video frames exceed the processor's clip pixel limit");
+  }
+  return grid;
 }
 
 std::pair<int, int> Qwen35VisionEncoder::patch_position(int index, int cols) const {
@@ -346,18 +406,35 @@ std::vector<int> Qwen35VisionEncoder::run_order(int rows, int cols, std::vector<
   return order;
 }
 
-std::vector<float> Qwen35VisionEncoder::patches(const Image& image) const {
+ImageFeatures Qwen35VisionEncoder::encode_frame_pair(const Image& first, const Image& second) {
+  (void)video_token_grid(first.width, first.height, 2);
+  LK_CHECK(first.width == second.width && first.height == second.height, "video frame sizes must match");
+  return encode_tube(first, &second);
+}
+
+std::vector<float> Qwen35VisionEncoder::patches(const Image& image, const Image* second) const {
   const Qwen35VisionConfig& c = config();
-  const int p = c.patch_size, rows = image.height / p, cols = image.width / p, width = 3 * p * p;
+  const auto& pixels = second != nullptr ? c.video_pixels : c.image_pixels;
+  const int p = c.patch_size, rows = image.height / p, cols = image.width / p, width = c.patch_width(second != nullptr);
+  const Image* frames[] = {&image, second};
+  const int count = second != nullptr ? 2 : 1;
+  for (int f = 0; f < count; ++f) {
+    LK_CHECK(frames[f]->rgb.size() == static_cast<size_t>(image.width) * image.height * 3,
+             "RGB8 frame data does not match its size");
+  }
   std::vector<float> out(static_cast<size_t>(rows) * cols * width);
   for (int index = 0; index < rows * cols; ++index) {
     const auto [gy, gx] = patch_position(index, cols);
     float* row = out.data() + static_cast<size_t>(index) * width;
     for (int ch = 0; ch < 3; ++ch) {
-      for (int ky = 0; ky < p; ++ky) {
-        for (int kx = 0; kx < p; ++kx) {
-          const uint8_t value = image.rgb[(static_cast<size_t>(gy * p + ky) * image.width + gx * p + kx) * 3 + ch];
-          row[(ch * p + ky) * p + kx] = (static_cast<float>(value) * c.rescale - c.mean[ch]) / c.std[ch];
+      for (int f = 0; f < count; ++f) {
+        const auto& rgb = frames[f]->rgb;
+        for (int ky = 0; ky < p; ++ky) {
+          for (int kx = 0; kx < p; ++kx) {
+            const uint8_t value = rgb[(static_cast<size_t>(gy * p + ky) * image.width + gx * p + kx) * 3 + ch];
+            row[((ch * count + f) * p + ky) * p + kx] =
+                (static_cast<float>(value) * pixels.rescale - pixels.mean[ch]) / pixels.std[ch];
+          }
         }
       }
     }
@@ -407,13 +484,15 @@ class Qwen35VisionCpu final : public Qwen35VisionEncoder {
   Qwen35VisionCpu(std::shared_ptr<const Qwen35VisionWeights> weights, unsigned threads)
       : Qwen35VisionEncoder(std::move(weights)), pool_(threads) {
     const Qwen35VisionConfig& c = config();
-    patch_ = dense_view("patch_embed", weights_->patch_weight, c.hidden_size, int64_t{3} * c.patch_size * c.patch_size);
+    patch_ = dense_view("patch_embed", weights_->patch_weight, c.hidden_size, c.patch_width(false));
+    if (video_token_id() >= 0) {
+      video_patch_ = dense_view("video_patch_embed", weights_->video_patch_weight, c.hidden_size, c.patch_width(true));
+    }
   }
 
   const char* backend() const override { return "cpu"; }
-  ImageFeatures encode_features(const Image& image) override;
-
  private:
+  ImageFeatures encode_tube(const Image& image, const Image* second) override;
   // A merger over the patch rows x [N, hidden], into the text width.
   std::vector<float> merge(const Qwen35VisionWeights::Merger& m, const std::vector<float>& x, int64_t N,
                            bool per_patch);
@@ -428,7 +507,7 @@ class Qwen35VisionCpu final : public Qwen35VisionEncoder {
   }
 
   ThreadPool pool_;
-  Linear patch_;
+  Linear patch_, video_patch_;
 };
 
 std::vector<float> Qwen35VisionCpu::merge(const Qwen35VisionWeights::Merger& m, const std::vector<float>& x,
@@ -451,19 +530,20 @@ std::vector<float> Qwen35VisionCpu::merge(const Qwen35VisionWeights::Merger& m, 
   return features;
 }
 
-ImageFeatures Qwen35VisionCpu::encode_features(const Image& image) {
+ImageFeatures Qwen35VisionCpu::encode_tube(const Image& image, const Image* second) {
   const Qwen35VisionConfig& c = config();
   const Qwen35VisionWeights& w = *weights_;
-  const auto [token_rows, token_cols] = token_grid(image.width, image.height);
+  const auto [token_rows, token_cols] = second != nullptr ? spatial_grid(image.width, image.height)
+                                                          : token_grid(image.width, image.height);
   const int rows = token_rows * c.merge, cols = token_cols * c.merge;
   const int64_t N = int64_t{rows} * cols, hidden = c.hidden_size, inter = c.intermediate_size;
   const int64_t heads = c.num_heads, D = c.head_dim();
   const size_t sn = static_cast<size_t>(N);
 
-  const std::vector<float> patch_rows = patches(image);
+  const std::vector<float> patch_rows = patches(image, second);
   std::vector<float> x(sn * hidden), h(sn * hidden), qkv(sn * 3 * hidden), attn(sn * hidden), r(sn * hidden),
       f(sn * inter), g(c.qwen2_5() ? sn * inter : 0);
-  matmul(patch_, patch_rows.data(), N, x.data(), pool_);
+  matmul(second != nullptr ? video_patch_ : patch_, patch_rows.data(), N, x.data(), pool_);
   if (!w.patch_bias.empty()) add_rows(x.data(), w.patch_bias, N);
   if (c.position_side > 0) {
     for (int64_t t = 0; t < N; ++t) add_position(x.data() + t * hidden, static_cast<int>(t), rows, cols);

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -16,6 +17,8 @@
 
 #include "chat_template.h"
 #include "common.h"
+#include "decoder.h"
+#include "governor.h"
 #include "json.h"
 #include "model.h"
 #include "text_stream.h"
@@ -76,6 +79,7 @@ struct Request {
   wire::StreamValidator stream;
   LoadedModel* model = nullptr;
   std::vector<int32_t> prompt;
+  ByteBudget::Lease prompt_memory, output_memory;
   int64_t next_sequence = 0;
   double admitted = 0.0;  // now_seconds()
   std::atomic<bool> cancelled{false};
@@ -93,6 +97,11 @@ struct Outcome {
 
 wire::Failure failure(std::string code, std::string stage, bool retryable, std::string message) {
   return wire::Failure{std::move(code), std::move(stage), retryable, bounded(std::move(message))};
+}
+
+wire::Failure execution_error(const std::exception& error, const char* stage) {
+  return failure(dynamic_cast<const ByteBudgetExceeded*>(&error) ? "memory-limit" : "engine-error",
+                 stage, false, error.what());
 }
 
 }  // namespace
@@ -113,6 +122,35 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
   options.backend = config.string_or("backend", options.backend);
   options.max_context = static_cast<int>(config.int_or("max_context", options.max_context));
   options.kv_cache = config.string_or("kv_cache", options.kv_cache);
+  auto byte_limit = [&](const char* key) -> std::optional<size_t> {
+    const auto* value = config.find(key);
+    if (!value) return std::nullopt;
+    // JSON numbers use doubles. Accept byte counts only in the exact integer range.
+    LK_CHECK(value->as_number() >= 0 && value->as_number() <= 9007199254740991.0,
+             std::string(key) + " must be a nonnegative exact byte count");
+    return static_cast<size_t>(value->as_int());
+  };
+  options.ram_budget_bytes = byte_limit("ram_budget_bytes");
+  options.ssd_budget_bytes = byte_limit("ssd_budget_bytes");
+  options.kv_page_budget_bytes = byte_limit("kv_page_budget_bytes");
+  options.kv_private_row_budget_bytes = byte_limit("kv_private_row_budget_bytes");
+  options.kv_backing_budget_bytes = byte_limit("kv_backing_budget_bytes");
+  if (const auto* directory = config.find("kv_backing_dir")) options.kv_backing_dir = directory->as_string();
+  options.kv_page_layout = config.string_or("kv_page_layout", options.kv_page_layout);
+  if (const Json* sketch = config.find("kv_orthogonal_sketch")) options.kv_orthogonal_sketch = sketch->as_bool();
+  if (const Json* wide = config.find("kv_pack_512")) options.kv_pack_512 = wide->as_bool();
+  if (const Json* center = config.find("kv_center_keys")) options.kv_center_keys = center->as_bool();
+  if (const Json* precise = config.find("prefill_f32_inputs")) options.prefill_f32_inputs = precise->as_bool();
+  if (const Json* tail = config.find("kv_fp16_tail")) {
+    const double count = tail->as_number();
+    LK_CHECK(count >= 32 && count <= 256, "kv_fp16_tail must be between 32 and 256");
+    options.kv_fp16_tail = static_cast<int>(tail->as_int());
+  }
+  if (const Json* layers = config.find("kv_fp16_layers")) {
+    const double count = layers->as_number();
+    LK_CHECK(count >= 0 && count <= std::numeric_limits<int>::max(), "kv_fp16_layers out of range");
+    options.kv_fp16_layers = static_cast<int>(layers->as_int());
+  }
   options.queue_limit = static_cast<int>(config.int_or("queue_limit", options.queue_limit));
   options.max_sequences = static_cast<int>(config.int_or("max_sequences", options.max_sequences));
   if (const Json* tuning = config.find("tuning")) options.tuning = tuning_from_json(*tuning);
@@ -124,18 +162,38 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
 }
 
 struct Service::Impl {
-  explicit Impl(ServiceOptions o) : options(std::move(o)) {
+  explicit Impl(ServiceOptions o) : options(std::move(o)),
+      service_limit(options.ram_budget_bytes.value_or(std::numeric_limits<size_t>::max())),
+      ram(std::make_shared<ByteBudget>(service_limit, "runtime inference memory")),
+      ssd(std::make_shared<ByteBudget>(options.ssd_budget_bytes.value_or(std::numeric_limits<size_t>::max()),
+                                      "runtime SSD scratch")) {
+    const InferenceBudgetScope memory(ram);
     LoadOptions load;
     load.backend = options.backend;
     load.max_context = options.max_context;
     load.kv_cache = options.kv_cache;
+    load.kv_orthogonal_sketch = options.kv_orthogonal_sketch;
+    load.kv_pack_512 = options.kv_pack_512;
+    load.kv_page_budget_bytes = options.kv_page_budget_bytes;
+    load.kv_private_row_budget_bytes = options.kv_private_row_budget_bytes;
+    load.kv_backing_budget_bytes = options.kv_backing_budget_bytes;
+    load.kv_backing_dir = options.kv_backing_dir;
+    load.kv_backing_account = ssd;
+    load.kv_page_layout = options.kv_page_layout;
+    load.kv_center_keys = options.kv_center_keys;
+    load.prefill_f32_inputs = options.prefill_f32_inputs;
+    load.kv_fp16_tail = options.kv_fp16_tail;
+    load.kv_fp16_layers = options.kv_fp16_layers;
     load.max_sequences = options.max_sequences;
     load.tuning = options.tuning;
     for (const ServiceModel& m : options.models) {
       models.push_back(std::make_unique<LoadedModel>(m, load));
       models.back()->busy.assign(static_cast<size_t>(options.max_sequences), false);
     }
-    worker = std::thread([this] { options.max_sequences > 1 ? work_batched() : work(); });
+    worker = std::thread([this] {
+      const InferenceBudgetScope memory(ram);
+      options.max_sequences > 1 ? work_batched() : work();
+    });
   }
 
   ~Impl() {
@@ -229,8 +287,9 @@ struct Service::Impl {
       return failure("deadline-exceeded", "not_started", false, "the deadline passed before admission");
     }
     const size_t weights = r.model->model->weight_bytes();
-    const int64_t ceiling = s.memory.max_resident_weight_bytes.value_or(s.memory.max_runtime_memory_bytes);
-    if (static_cast<int64_t>(weights) > ceiling) {
+    const int64_t ceiling = std::min(s.memory.max_runtime_memory_bytes,
+                                   s.memory.max_resident_weight_bytes.value_or(s.memory.max_runtime_memory_bytes));
+    if (weights > static_cast<size_t>(ceiling)) {
       return failure("memory-limit", "not_started", true,
                      "the model's " + std::to_string(weights) + " weight bytes exceed the request's memory ceiling");
     }
@@ -304,8 +363,11 @@ struct Service::Impl {
         queue.pop_front();
         running.push_back(r);
       }
-      finish(*r, run(*r));
+      auto outcome = run(*r);
+      if (r->output_memory && uses_paged_kv(options.kv_cache)) r->model->model->reset();
+      finish(*r, std::move(outcome));
       release(r);
+      ram->set_limit(service_limit);
     }
   }
 
@@ -326,6 +388,7 @@ struct Service::Impl {
     Generation(Impl& service, Request& request, double started)
         : self(service),
           r(request),
+          corrected_calls_before_prefill(request.model->model->corrected_metal_attention_calls()),
           queue_ms((started - request.admitted) * 1000.0),
           text(request.model->tokenizer, request.start.sampling.stop),
           last_flush(started) {
@@ -334,6 +397,12 @@ struct Service::Impl {
       sampling.top_p = static_cast<float>(s.sampling.top_p);
       sampling.seed = s.sampling.seed ? static_cast<uint64_t>(*s.sampling.seed)
                                       : (uint64_t{std::random_device{}()} << 32) ^ std::random_device{}();
+    }
+
+    // Capture this before another sequence starts prefill or decode. Both
+    // workers have synchronized the first token's GPU work at this point.
+    void finish_prefill() {
+      used_corrected_prefill = r.model->model->corrected_metal_attention_calls() != corrected_calls_before_prefill;
     }
 
     void flush() {
@@ -386,6 +455,9 @@ struct Service::Impl {
       const bool at_eos = !tokens.empty() && std::find(eos.begin(), eos.end(), tokens.back()) != eos.end();
       Outcome out = self.base_outcome(r);
       out.status = "completed";
+      if (used_corrected_prefill) {
+        out.plan_id += std::string(":") + r.model->model->kv_cache() + ":channel-keys-corrected-values:prefill";
+      }
       out.finish_reason =
           text.stopped() || at_eos || generated < r.start.objective.max_output_tokens ? "stop" : "length";
       out.output_text = text.text();
@@ -396,6 +468,8 @@ struct Service::Impl {
 
     Impl& self;
     Request& r;
+    size_t corrected_calls_before_prefill;
+    bool used_corrected_prefill = false;
     double queue_ms;
     SamplingParams sampling;
     TextStream text;
@@ -405,13 +479,30 @@ struct Service::Impl {
     bool deadline_hit = false;
   };
 
-  // A request that cannot start: cancelled or out of time in the queue.
+  size_t request_limit(const Request& r) const {
+    return std::min(service_limit, static_cast<size_t>(r.start.memory.max_runtime_memory_bytes));
+  }
+
+  // Admit the worker's already resident state and the output token IDs before
+  // running the prompt. The same limit holds through every decode pass.
   std::optional<Outcome> refused_at_start(Request& r, double started) {
     const double queue_ms = (started - r.admitted) * 1000.0;
     if (r.cancelled) return cancelled_outcome(r, "not_started", "cancelled before it started", queue_ms);
     if (unix_ms() >= r.start.deadline_unix_ms) {
       return failed_outcome(r, failure("deadline-exceeded", "not_started", false, "the deadline passed in the queue"),
                             queue_ms, 0, {});
+    }
+    const size_t limit = request_limit(r);
+    if (!ram->set_limit(limit)) {
+      return failed_outcome(r, failure("memory-limit", "not_started", true,
+                            "resident inference allocations exceed the request's runtime memory ceiling"),
+                            queue_ms, 0, {});
+    }
+    try {
+      r.prompt_memory = ByteBudget::Lease(ram, r.prompt.capacity() * sizeof(int32_t));
+      r.output_memory = ByteBudget::Lease(ram, static_cast<size_t>(r.start.objective.max_output_tokens) * sizeof(int32_t));
+    } catch (const ByteBudgetExceeded& error) {
+      return failed_outcome(r, failure("memory-limit", "not_started", true, error.what()), queue_ms, 0, {});
     }
     return std::nullopt;
   }
@@ -423,13 +514,17 @@ struct Service::Impl {
     Generation g(*this, r, started);
     GenerationTiming timing;
     std::vector<int32_t> tokens;
+    int64_t generated = 0;
     try {
       model.reset();
       tokens = model.generate(r.prompt, static_cast<int>(r.start.objective.max_output_tokens), g.sampling, true,
-                              &timing, [&](int32_t token) { return g.on_token(token); });
+                              &timing, [&](int32_t token) {
+                                if (++generated == 1) g.finish_prefill();
+                                return g.on_token(token);
+                              });
     } catch (const std::exception& error) {
       const char* stage = r.sent_text.empty() ? "running" : "partial_output";
-      return failed_outcome(r, failure("engine-error", stage, false, error.what()), g.queue_ms, 0, timing);
+      return failed_outcome(r, execution_error(error, stage), g.queue_ms, generated, timing);
     }
     return g.complete(tokens, timing);
   }
@@ -462,7 +557,12 @@ struct Service::Impl {
         // In admission order, while the front request's model has a free
         // sequence (a full model holds back the queue behind it).
         while (!queue.empty()) {
-          LoadedModel* m = queue.front()->model;
+          const auto& next = queue.front();
+          // A lower ceiling must not change the limits of requests already
+          // computing. Batch only requests with the same effective ceiling.
+          if ((!slots.empty() && request_limit(*slots.front()->r) != request_limit(*next)) ||
+              (!starting.empty() && request_limit(*starting.front()) != request_limit(*next))) break;
+          LoadedModel* m = next->model;
           const auto holding = [&](const std::shared_ptr<Request>& other) { return other->model == m; };
           const int64_t held = std::count_if(running.begin(), running.end(), holding);
           if (held >= options.max_sequences) break;
@@ -473,6 +573,7 @@ struct Service::Impl {
       }
       for (const auto& r : starting) begin(slots, r);
       step(slots);
+      if (slots.empty()) ram->set_limit(service_limit);
     }
   }
 
@@ -496,10 +597,14 @@ struct Service::Impl {
     try {
       m.model->select_sequence(slot->sequence);
       m.model->reset();
+      const auto output_limit = static_cast<size_t>(r->start.objective.max_output_tokens);
+      slot->tokens.reserve(output_limit);
+      slot->timing.token_times.reserve(output_limit);
       const float* logits = m.model->prefill(r->prompt.data(), static_cast<int>(r->prompt.size()));
+      slot->g->finish_prefill();
       token = sample_token(logits, m.model->vocab_size(), slot->g->sampling, 0);
     } catch (const std::exception& error) {
-      end(*slot, failed_outcome(*r, failure("engine-error", "running", false, error.what()), slot->g->queue_ms, 0,
+      end(*slot, failed_outcome(*r, execution_error(error, "running"), slot->g->queue_ms, 0,
                                 slot->timing));
       return;
     }
@@ -532,12 +637,28 @@ struct Service::Impl {
       std::vector<int32_t> next;
       try {
         next = m->model->decode_batch(steps);
-      } catch (const std::exception& error) {
-        for (Slot* row : rows) {
-          const char* stage = row->r->sent_text.empty() ? "running" : "partial_output";
-          end(*row, failed_outcome(*row->r, failure("engine-error", stage, false, error.what()), row->g->queue_ms,
-                                   static_cast<int64_t>(row->tokens.size()), row->timing));
+      } catch (const ByteBudgetExceeded& error) {
+        // Paged decode rolls all lanes back on a refused allocation. Replay
+        // independently so a lane at a page boundary cannot fail its peers.
+        if (rows.size() == 1) {
+          fail_step(*rows.front(), error);
+          continue;
         }
+        for (size_t i = 0; i < rows.size(); ++i) {
+          Slot& row = *rows[i];
+          int32_t token;
+          try {
+            token = m->model->decode_batch({steps[i]}).front();
+          } catch (const std::exception& individual_error) {
+            fail_step(row, individual_error);
+            continue;
+          }
+          row.timing.token_times.push_back(now_seconds());
+          if (!take(row, token)) end(row, row.g->complete(row.tokens, row.timing));
+        }
+        continue;
+      } catch (const std::exception& error) {
+        for (Slot* row : rows) fail_step(*row, error);
         continue;
       }
       const double now = now_seconds();
@@ -566,7 +687,17 @@ struct Service::Impl {
   }
 
   // Delivers a slot's receipt and frees its sequence.
+  void fail_step(Slot& row, const std::exception& error) {
+    const char* stage = row.r->sent_text.empty() ? "running" : "partial_output";
+    end(row, failed_outcome(*row.r, execution_error(error, stage), row.g->queue_ms,
+                            static_cast<int64_t>(row.tokens.size()), row.timing));
+  }
+
   void end(Slot& slot, Outcome out) {
+    if (uses_paged_kv(options.kv_cache)) {
+      slot.r->model->model->select_sequence(slot.sequence);
+      slot.r->model->model->reset();
+    }
     out.metrics.maximum_batch_size = slot.largest_batch;
     finish(*slot.r, std::move(out));
     slot.r->model->busy[static_cast<size_t>(slot.sequence)] = false;
@@ -694,6 +825,8 @@ struct Service::Impl {
   }
 
   ServiceOptions options;
+  const size_t service_limit;
+  const std::shared_ptr<ByteBudget> ram, ssd;
   std::vector<std::unique_ptr<LoadedModel>> models;
   std::mutex mutex;
   std::condition_variable cv, idle_cv;
@@ -710,5 +843,9 @@ Service::~Service() = default;
 void Service::start(std::string_view document, EnvelopeSink sink) { impl_->start(document, std::move(sink)); }
 void Service::control(std::string_view document) { impl_->control(document); }
 void Service::wait_idle() { impl_->wait_idle(); }
+
+ServiceMemoryPeaks Service::memory_peaks() const {
+  return {impl_->ram->peak(), impl_->ssd->peak(), peak_rss_bytes()};
+}
 
 }  // namespace lokahi

@@ -17,6 +17,7 @@ from .qwen3_5_vision import Qwen35VisionConfig, Qwen35VisionReference
 from .qwen3_vl import Qwen3VLReference
 from .sampling import SamplingParams
 from .siglip import Gemma3VisionReference, SiglipConfig
+from .turboquant import PagedKvReference, TurboQuantOracle
 
 __all__ = [
     "DeepseekConfig",
@@ -32,6 +33,7 @@ __all__ = [
     "LlamaFamilyReference",
     "MuseGlimmerConfig",
     "MuseGlimmerReference",
+    "PagedKvReference",
     "Qwen25VLReference",
     "Qwen2VLReference",
     "Qwen2VisionConfig",
@@ -43,4 +45,5 @@ __all__ = [
     "Qwen3VLReference",
     "SamplingParams",
     "SiglipConfig",
+    "TurboQuantOracle",
 ]

@@ -56,12 +56,11 @@ class Gemma4VisionConfig:
     image_token_id: int
     boi_token_id: int
     eoi_token_id: int
+    use_clipped_linears: bool = False
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> "Gemma4VisionConfig":
         v = raw["vision_config"]
-        if v.get("use_clipped_linears"):
-            raise NotImplementedError("clipped linears")
         heads = int(v.get("num_attention_heads", 12))
         if int(v.get("num_key_value_heads", heads)) != heads:
             raise NotImplementedError("grouped-query attention in the vision tower")
@@ -78,6 +77,7 @@ class Gemma4VisionConfig:
             rope_theta=float((v.get("rope_parameters") or {}).get("rope_theta", 100.0)),
             rms_norm_eps=float(v.get("rms_norm_eps", 1e-6)),
             standardize=bool(v.get("standardize", False)),
+            use_clipped_linears=bool(v.get("use_clipped_linears", False)),
             image_token_id=int(raw["image_token_id"]),
             boi_token_id=int(raw["boi_token_id"]),
             eoi_token_id=int(raw["eoi_token_id"]),
@@ -178,6 +178,14 @@ class Gemma4VisionReference:
     def _norm(self, name: str, x: np.ndarray) -> np.ndarray:
         return _rms(x, self.config.rms_norm_eps) * self.w[name]
 
+    def _project(self, name: str, x: np.ndarray) -> np.ndarray:
+        if self.config.use_clipped_linears:
+            x = np.clip(x, self.w[name + ".input_min"], self.w[name + ".input_max"])
+        y = x @ self.w[name + ".linear"].T
+        if self.config.use_clipped_linears:
+            y = np.clip(y, self.w[name + ".output_min"], self.w[name + ".output_max"])
+        return y
+
     def encode(self, rgb: np.ndarray) -> np.ndarray:
         """An RGB8 image ``[H, W, 3]`` at an accepted size to features ``[tokens, text_hidden]``."""
 
@@ -193,9 +201,9 @@ class Gemma4VisionReference:
         for index in range(cfg.num_hidden_layers):
             layer = f"{t}.encoder.layers.{index}"
             h = self._norm(f"{layer}.input_layernorm", x)
-            q = (h @ self.w[f"{layer}.self_attn.q_proj.linear"].T).reshape(n, heads, dim)
-            k = (h @ self.w[f"{layer}.self_attn.k_proj.linear"].T).reshape(n, heads, dim)
-            v = (h @ self.w[f"{layer}.self_attn.v_proj.linear"].T).reshape(n, heads, dim)
+            q = self._project(f"{layer}.self_attn.q_proj", h).reshape(n, heads, dim)
+            k = self._project(f"{layer}.self_attn.k_proj", h).reshape(n, heads, dim)
+            v = self._project(f"{layer}.self_attn.v_proj", h).reshape(n, heads, dim)
             q = _rope_2d(self._norm(f"{layer}.self_attn.q_norm", q), positions, cfg.rope_theta)
             k = _rope_2d(self._norm(f"{layer}.self_attn.k_norm", k), positions, cfg.rope_theta)
             v = _rms(v, cfg.rms_norm_eps)
@@ -206,11 +214,11 @@ class Gemma4VisionReference:
                 probs = np.exp(scores)
                 probs /= probs.sum(axis=-1, keepdims=True)
                 out[:, head, :] = (probs @ v[:, head, :]).astype(np.float32)
-            attn = out.reshape(n, heads * dim) @ self.w[f"{layer}.self_attn.o_proj.linear"].T
+            attn = self._project(f"{layer}.self_attn.o_proj", out.reshape(n, heads * dim))
             x = x + self._norm(f"{layer}.post_attention_layernorm", attn)
             h = self._norm(f"{layer}.pre_feedforward_layernorm", x)
-            gate = _gelu_tanh(h @ self.w[f"{layer}.mlp.gate_proj.linear"].T)
-            mlp = (gate * (h @ self.w[f"{layer}.mlp.up_proj.linear"].T)) @ self.w[f"{layer}.mlp.down_proj.linear"].T
+            gate = _gelu_tanh(self._project(f"{layer}.mlp.gate_proj", h))
+            mlp = self._project(f"{layer}.mlp.down_proj", gate * self._project(f"{layer}.mlp.up_proj", h))
             x = x + self._norm(f"{layer}.post_feedforward_layernorm", mlp)
         # Pool k x k squares of the (rows, columns) patch grid, row-major.
         k = cfg.pooling_kernel_size

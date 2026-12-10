@@ -141,8 +141,11 @@ def window_index(rows: int, cols: int, window: int) -> tuple[np.ndarray, list[in
 class Qwen25VLReference(Qwen35VisionReference):
     """Float32 Qwen2.5-VL: the window-attention tower and merger, then the Qwen 2 text model."""
 
-    def __init__(self, config: Qwen25VisionConfig, weights: Mapping[str, np.ndarray], language: LlamaFamilyReference):
-        super().__init__(config, weights, language)
+    def __init__(self, config: Qwen25VisionConfig, weights: Mapping[str, np.ndarray], language: LlamaFamilyReference,
+                 video_processor: Mapping[str, Any] | None = None):
+        pixels = {"image_mean": (0.48145466, 0.4578275, 0.40821073),
+                  "image_std": (0.26862954, 0.26130258, 0.27577711), **(video_processor or {})}
+        super().__init__(config, weights, language, pixels)
         self.tower = next(t for t in ("vision_tower", "model.visual", "visual") if f"{t}.patch_embed.proj" in self.w)
 
     @classmethod
@@ -153,7 +156,10 @@ class Qwen25VLReference(Qwen35VisionReference):
         raw, weights = load_dense_weights(model_dir)
         if processor is None and (model_dir / "preprocessor_config.json").exists():
             processor = json.loads((model_dir / "preprocessor_config.json").read_text(encoding="utf-8"))
-        return cls(Qwen25VisionConfig.from_dict(raw, processor), weights, LlamaFamilyReference(text_config(raw), weights))
+        video = model_dir / "video_preprocessor_config.json"
+        video_processor = json.loads(video.read_text(encoding="utf-8")) if video.exists() else processor
+        return cls(Qwen25VisionConfig.from_dict(raw, processor), weights, LlamaFamilyReference(text_config(raw), weights),
+                   video_processor)
 
     def _norm(self, name: str, x: np.ndarray) -> np.ndarray:
         return _rms_norm(x, self.w[name], 1e-6)
@@ -164,10 +170,12 @@ class Qwen25VLReference(Qwen35VisionReference):
     def encode_all(self, rgb: np.ndarray) -> tuple[np.ndarray, list[np.ndarray]]:
         """The features (and no deepstack features)."""
 
+        return self._encode_patches(patchify(rgb, self.config), *self.config.grid(*rgb.shape[:2]))
+
+    def _encode_patches(self, patches: np.ndarray, rows: int, cols: int) -> tuple[np.ndarray, list[np.ndarray]]:
         cfg, t = self.config, self.tower
         m = cfg.spatial_merge_size
-        rows, cols = cfg.grid(*rgb.shape[:2])
-        x = (patchify(rgb, cfg) @ self._patch_weight().T).astype(np.float32)
+        x = (patches @ self._patch_weight().T).astype(np.float32)
         n, heads, dim, square = x.shape[0], cfg.num_heads, cfg.head_dim, m * m
         # Transformers' window order: merged tokens window by window, each
         # token's merge x merge patches together; RoPE follows the patches.

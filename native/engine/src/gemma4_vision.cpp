@@ -31,12 +31,10 @@ bool is_gemma4_vision(const Json& config) {
 Gemma4VisionConfig Gemma4VisionConfig::from_json(const Json& config, const Json* processor) {
   LK_CHECK(is_gemma4_vision(config), "config.json has no Gemma 4 vision_config");
   const Json& v = config.at("vision_config");
-  const Json* bool_clip = v.find("use_clipped_linears");
-  LK_CHECK(bool_clip == nullptr || !bool_clip->is_bool() || !bool_clip->as_bool(),
-           "gemma4 vision: clipped linears are not supported yet");
   LK_CHECK(v.string_or("hidden_activation", "gelu_pytorch_tanh") == "gelu_pytorch_tanh",
            "gemma4 vision: unsupported activation " + v.string_or("hidden_activation", ""));
   Gemma4VisionConfig c;
+  if (const Json* clip = v.find("use_clipped_linears")) c.use_clipped_linears = clip->as_bool();
   c.hidden_size = static_cast<int>(v.at("hidden_size").as_int());
   c.intermediate_size = static_cast<int>(v.at("intermediate_size").as_int());
   c.num_layers = static_cast<int>(v.at("num_hidden_layers").as_int());
@@ -64,6 +62,19 @@ Gemma4VisionConfig Gemma4VisionConfig::from_json(const Json& config, const Json*
     }
   }
   c.image_token_id = static_cast<int>(config.at("image_token_id").as_int());
+  if (const Json* id = config.find("video_token_id"); id && !id->is_null()) {
+    c.video_token_id = static_cast<int>(id->as_int());
+    LK_CHECK(c.video_token_id >= 0 && c.video_token_id != c.image_token_id, "gemma4 vision: invalid video token");
+    if (processor) {
+      if (const Json* video = processor->find("video_processor"); video && video->is_object()) {
+        c.max_video_tokens_per_frame = static_cast<int>(video->int_or("max_soft_tokens", 70));
+        LK_CHECK(video->int_or("patch_size", c.patch_size) == c.patch_size &&
+                     video->int_or("pooling_kernel_size", c.pooling) == c.pooling,
+                 "gemma4 video processor and tower must use the same patch geometry");
+      }
+    }
+    LK_CHECK(c.max_video_tokens_per_frame > 0, "gemma4 vision: invalid video frame token budget");
+  }
   const Json* text = config.find("text_config");
   c.text_hidden_size = static_cast<int>((text != nullptr ? *text : config).at("hidden_size").as_int());
   LK_CHECK(c.patch_size > 0 && c.pooling > 0 && c.max_soft_tokens > 0, "gemma4 vision: bad patch geometry");
@@ -86,6 +97,20 @@ std::shared_ptr<Gemma4VisionWeights> Gemma4VisionWeights::load(const std::string
     LK_CHECK(out.rows == rows && out.cols == cols, module + ": unexpected shape");
     return out;
   };
+  auto projection = [&](const std::string& module, int64_t rows, int64_t cols) {
+    Projection out{linear(module + ".linear", rows, cols), std::nullopt};
+    if (c.use_clipped_linears) {
+      ClipBounds bounds;
+      load_vector(ck, module + ".input_min", 1, &bounds.input_min);
+      load_vector(ck, module + ".input_max", 1, &bounds.input_max);
+      load_vector(ck, module + ".output_min", 1, &bounds.output_min);
+      load_vector(ck, module + ".output_max", 1, &bounds.output_max);
+      LK_CHECK(bounds.input_min <= bounds.input_max && bounds.output_min <= bounds.output_max,
+               module + ": invalid projection clip bounds");
+      out.clip = bounds;
+    }
+    return out;
+  };
   const std::string t = "vision_tower";
   w->input_proj = linear(t + ".patch_embedder.input_proj", hidden, int64_t{3} * c.patch_size * c.patch_size);
   w->positions = &ck.get(t + ".patch_embedder.position_embedding_table");
@@ -103,13 +128,13 @@ std::shared_ptr<Gemma4VisionWeights> Gemma4VisionWeights::load(const std::string
     L.post_feedforward_norm = vector_of(ck, base + ".post_feedforward_layernorm.weight", hidden);
     L.q_norm = vector_of(ck, base + ".self_attn.q_norm.weight", c.head_dim);
     L.k_norm = vector_of(ck, base + ".self_attn.k_norm.weight", c.head_dim);
-    L.q_proj = linear(base + ".self_attn.q_proj.linear", width, hidden);
-    L.k_proj = linear(base + ".self_attn.k_proj.linear", width, hidden);
-    L.v_proj = linear(base + ".self_attn.v_proj.linear", width, hidden);
-    L.o_proj = linear(base + ".self_attn.o_proj.linear", hidden, width);
-    L.gate_proj = linear(base + ".mlp.gate_proj.linear", inter, hidden);
-    L.up_proj = linear(base + ".mlp.up_proj.linear", inter, hidden);
-    L.down_proj = linear(base + ".mlp.down_proj.linear", hidden, inter);
+    L.q_proj = projection(base + ".self_attn.q_proj", width, hidden);
+    L.k_proj = projection(base + ".self_attn.k_proj", width, hidden);
+    L.v_proj = projection(base + ".self_attn.v_proj", width, hidden);
+    L.o_proj = projection(base + ".self_attn.o_proj", hidden, width);
+    L.gate_proj = projection(base + ".mlp.gate_proj", inter, hidden);
+    L.up_proj = projection(base + ".mlp.up_proj", inter, hidden);
+    L.down_proj = projection(base + ".mlp.down_proj", hidden, inter);
     w->layers.push_back(std::move(L));
   }
   if (c.standardize) {
@@ -133,16 +158,17 @@ void Gemma4VisionWeights::position_row(int axis, int index, float* out) const {
 }
 
 std::pair<int, int> Gemma4VisionEncoder::target_size(int width, int height) const {
-  // Gemma4ImageProcessor's get_aspect_ratio_preserving_size.
-  const Gemma4VisionConfig& c = config();
+  return gemma4_image_size(width, height, config().side_multiple(), config().max_soft_tokens);
+}
+
+std::pair<int, int> gemma4_image_size(int width, int height, int m, int max_tokens) {
   LK_CHECK(width > 0 && height > 0, "gemma4 vision: empty image");
-  const double target_px = static_cast<double>(c.max_patches()) * c.patch_size * c.patch_size;
+  const double target_px = static_cast<double>(max_tokens) * m * m;
   const double factor = std::sqrt(target_px / (static_cast<double>(height) * width));
-  const int m = c.side_multiple();
   int th = static_cast<int>(std::floor(factor * height / m)) * m;
   int tw = static_cast<int>(std::floor(factor * width / m)) * m;
   LK_CHECK(th != 0 || tw != 0, "gemma4 vision: the image would resize to 0 x 0");
-  const int max_side = (c.max_patches() / (c.pooling * c.pooling)) * m;
+  const int max_side = max_tokens * m;
   if (th == 0) {
     th = m;
     tw = std::min(static_cast<int>(std::floor(static_cast<double>(width) / height)) * m, max_side);
@@ -247,13 +273,30 @@ std::vector<float> Gemma4VisionCpu::encode(const Image& image) {
     for (int64_t t = 0; t < count; ++t) rms_norm(data + t * size, weight, size, c.rms_norm_eps, data + t * size);
   };
 
+  std::vector<float> clipped;
+  auto project = [&](const Gemma4VisionWeights::Projection& projection, const float* input, float* output) {
+    if (const auto& bounds = projection.clip) {
+      clipped.resize(sn * projection.matrix.cols);
+      std::transform(input, input + clipped.size(), clipped.begin(), [&](float x) {
+        return std::clamp(x, bounds->input_min, bounds->input_max);
+      });
+      input = clipped.data();
+    }
+    matmul(projection.matrix, input, N, output, pool_);
+    if (const auto& bounds = projection.clip) {
+      std::transform(output, output + sn * projection.matrix.rows, output, [&](float x) {
+        return std::clamp(x, bounds->output_min, bounds->output_max);
+      });
+    }
+  };
+
   for (const Gemma4VisionWeights::Layer& L : w.layers) {
     for (int64_t t = 0; t < N; ++t) {
       rms_norm(x.data() + t * hidden, L.input_norm.data(), hidden, c.rms_norm_eps, h.data() + t * hidden);
     }
-    matmul(L.q_proj, h.data(), N, q.data(), pool_);
-    matmul(L.k_proj, h.data(), N, k.data(), pool_);
-    matmul(L.v_proj, h.data(), N, v.data(), pool_);
+    project(L.q_proj, h.data(), q.data());
+    project(L.k_proj, h.data(), k.data());
+    project(L.v_proj, h.data(), v.data());
     norm_rows(q.data(), N * heads, D, L.q_norm.data());
     norm_rows(k.data(), N * heads, D, L.k_norm.data());
     norm_rows(v.data(), N * heads, D, nullptr);
@@ -292,17 +335,17 @@ std::vector<float> Gemma4VisionCpu::encode(const Image& image) {
         }
       }
     });
-    matmul(L.o_proj, attn.data(), N, r.data(), pool_);
+    project(L.o_proj, attn.data(), r.data());
     for (int64_t t = 0; t < N; ++t) {
       float* rr = r.data() + t * hidden;
       rms_norm(rr, L.post_attention_norm.data(), hidden, c.rms_norm_eps, rr);
       for (int64_t i = 0; i < hidden; ++i) x[static_cast<size_t>(t * hidden + i)] += rr[i];
       rms_norm(x.data() + t * hidden, L.pre_feedforward_norm.data(), hidden, c.rms_norm_eps, h.data() + t * hidden);
     }
-    matmul(L.gate_proj, h.data(), N, gate.data(), pool_);
-    matmul(L.up_proj, h.data(), N, up.data(), pool_);
+    project(L.gate_proj, h.data(), gate.data());
+    project(L.up_proj, h.data(), up.data());
     for (size_t i = 0; i < gate.size(); ++i) gate[i] = gelu_tanh(gate[i]) * up[i];
-    matmul(L.down_proj, gate.data(), N, r.data(), pool_);
+    project(L.down_proj, gate.data(), r.data());
     for (int64_t t = 0; t < N; ++t) {
       float* rr = r.data() + t * hidden;
       rms_norm(rr, L.post_feedforward_norm.data(), hidden, c.rms_norm_eps, rr);

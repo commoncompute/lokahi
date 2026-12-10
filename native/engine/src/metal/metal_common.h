@@ -10,6 +10,22 @@ namespace lokahi {
 
 std::string ns_error(NSError* error);
 
+// Reserve owned buffers before creation; release after the last Metal
+// command or owner drops the buffer. No-copy views use the source's lease.
+id<MTLBuffer> allocate_metal_buffer(id<MTLDevice> device, size_t bytes, MTLResourceOptions options);
+
+inline void end_encoding(__strong id<MTLComputeCommandEncoder>& encoder) {
+  [encoder endEncoding];
+  encoder = nil;
+}
+
+// A reservation can fail after the encoder has bound earlier layers. End
+// that encoder on unwind without submitting its incomplete command buffer.
+struct EncodingScope {
+  __strong id<MTLComputeCommandEncoder>& encoder;
+  ~EncodingScope() { end_encoding(encoder); }
+};
+
 // The engine's kernels (decoder_kernels.metal), compiled from source.
 id<MTLLibrary> compile_kernels(id<MTLDevice> device);
 

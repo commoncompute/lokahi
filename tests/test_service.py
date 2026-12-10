@@ -20,6 +20,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from copy import deepcopy
@@ -131,9 +132,11 @@ class Streams:
 class Server:
     """`lokahi serve` with documents written and read line by line."""
 
-    def __init__(self, cli: Path, config: Path):
-        self.process = subprocess.Popen([str(cli), "serve", "--config", str(config)], stdin=subprocess.PIPE,
-                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    def __init__(self, cli: Path, config: Path, *, memory_report=None):
+        command = [str(cli), "serve", "--config", str(config)]
+        if memory_report is not None:
+            command += ["--memory-report", str(memory_report)]
+        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.streams = Streams()
         self.errors: list[str] = []
         self._err = threading.Thread(target=self._read_errors, daemon=True)
@@ -167,8 +170,8 @@ class Server:
         return code
 
 
-def _serve(cli, config, docs) -> Server:
-    server = Server(cli, config)
+def _serve(cli, config, docs, *, memory_report=None) -> Server:
+    server = Server(cli, config, memory_report=memory_report)
     for doc in docs:
         server.send(doc)
     assert server.close() == 0
@@ -202,19 +205,114 @@ def test_greedy_request_streams_the_oracle_output(native_cli, tiny, tmp_path):
 
 
 def test_service_config_sets_the_kv_cache(native_cli, tiny, tmp_path):
-    # "kv_cache" reaches the model loader: FP16 keys and values (the CPU
-    # rounds them as Metal stores them) give the same greedy text here, and an
-    # unknown type stops the service from starting.
+    # "kv_cache" reaches the model loader. Both FP16 layouts give the same
+    # greedy text here, and an unknown type stops the service from starting.
     directory = tiny[0]
     bad = subprocess.run([str(native_cli), "serve", "--config", str(_config(tmp_path / "bad.json", directory,
                                                                              kv_cache="bf16"))],
                          input=b"", capture_output=True)
-    assert bad.returncode != 0 and b"kv_cache must be auto, f16 or f32, not 'bf16'" in bad.stderr
+    assert bad.returncode != 0 and b"not 'bf16'" in bad.stderr and b"paged-f16" in bad.stderr
+    invalid = _config(tmp_path / "center.json", directory, kv_cache="paged-f16", kv_center_keys=True)
+    bad_center = subprocess.run([str(native_cli), "serve", "--config", str(invalid)], input=b"", capture_output=True)
+    assert bad_center.returncode and b"kv-center-keys requires TurboQuant" in bad_center.stderr
     _, _, text = _expected_greedy(tiny, 16)
-    server = _serve(native_cli, _config(tmp_path / "c.json", directory, kv_cache="f16", text_flush_ms=0),
-                    [_start("req-f16")])
-    receipt = server.streams.receipt("req-f16")
-    assert receipt["status"] == "completed" and receipt["output_text"] == text, receipt
+    for mode, options in (("f16", {}), ("paged-f16", {}), ("tq3_5", {"kv_fp16_tail": 256})):
+        request = f"req-{mode}"
+        server = _serve(native_cli, _config(tmp_path / f"{mode}.json", directory, kv_cache=mode, text_flush_ms=0, **options),
+                        [_start(request)])
+        receipt = server.streams.receipt(request)
+        assert receipt["status"] == "completed" and receipt["output_text"] == text, receipt
+
+
+@pytest.mark.parametrize(("mode", "tail", "message"), [
+    ("f16", 64, "kv-fp16-tail requires TurboQuant"),
+    ("tq3_5", 31, "between 32 and 256"),
+    ("tq3_5", 257, "between 32 and 256"),
+    ("tq3_5", 40.5, "expected integer"),
+])
+def test_service_validates_fp16_tail(native_cli, tiny, tmp_path, mode, tail, message):
+    path = _config(tmp_path / "tail.json", tiny[0], kv_cache=mode, kv_fp16_tail=tail)
+    result = subprocess.run([native_cli, "serve", "--config", path], input=b"", capture_output=True)
+    assert result.returncode and message in result.stderr.decode()
+
+
+@pytest.mark.parametrize(("mode", "layers", "message"), [
+    ("f16", 1, "kv-fp16-layers requires TurboQuant"),
+    ("tq3_5", 4, "smaller than the number of decoder layers"),
+    ("tq3_5", -1, "out of range"),
+    ("tq3_5", 2**32, "out of range"),
+    ("tq3_5", 0.5, "expected integer"),
+])
+def test_service_validates_fp16_layers(native_cli, tiny, tmp_path, mode, layers, message):
+    path = _config(tmp_path / "layers.json", tiny[0], kv_cache=mode, kv_fp16_layers=layers)
+    result = subprocess.run([native_cli, "serve", "--config", path], input=b"", capture_output=True)
+    assert result.returncode and message in result.stderr.decode()
+
+
+@pytest.mark.parametrize(("option", "flag", "values", "repetitions", "max_new"), [
+    ("kv_fp16_layers", "--kv-fp16-layers", (0, 2), 12, 6),
+    ("kv_orthogonal_sketch", "--kv-orthogonal-sketch", (False, True), 10, 12),
+])
+def test_service_selects_cold_page_encoding(native_cli, tiny, tmp_path, option, flag, values, repetitions, max_new):
+    directory, _, tokenizer = tiny
+    messages = [{"role": "user", "content": "red green blue " * repetitions}]
+    prompt = _prompt_ids(tokenizer, messages)
+    outputs = []
+    for value in values:
+        args = [native_cli, "generate", "--model", directory, "--backend", "cpu", "--kv-cache", "tq3_5",
+                "--kv-center-keys", "--kv-fp16-tail", "32", flag, str(int(value)),
+                "--tokens", ",".join(map(str, prompt)), "--max-new", str(max_new)]
+        tokens = json.loads(subprocess.check_output(args))["tokens"]
+        config = _config(tmp_path / f"{option}-{value}.json", directory, kv_cache="tq3_5",
+                         kv_center_keys=True, kv_fp16_tail=32, **{option: value})
+        request = _start("req-retained", max_output=max_new, messages=messages)
+        receipt = _serve(native_cli, config, [request]).streams.receipt("req-retained")
+        assert receipt["status"] == "completed", receipt
+        assert receipt["output_text"] == tokenizer.decode(tokens, skip_special_tokens=True)
+        outputs.append(receipt["output_text"])
+    assert outputs[0] != outputs[1]
+
+
+def test_service_selects_channel_page_layout(native_cli, tiny, tmp_path):
+    directory, _, tokenizer = tiny
+    messages = [{"role": "user", "content": "red green blue " * 15}]
+    ids = _prompt_ids(tokenizer, messages)
+    args = [native_cli, "generate", "--model", directory, "--backend", "cpu", "--kv-cache", "tq2_5",
+            "--kv-fp16-tail", "32", "--tokens", ",".join(map(str, ids)), "--max-new", "16"]
+    default = json.loads(subprocess.check_output(args))
+    texts = []
+    for layout in ("standard", "channel-keys", "channel-keys-corrected-values"):
+        generated = json.loads(subprocess.check_output([*args, "--kv-page-layout", layout]))
+        if layout == "standard":
+            assert generated["tokens"] == default["tokens"]
+        else:
+            assert generated["kv_page_layout"] == layout
+        mem = generated["paged_kv_memory"]
+        correction = mem.get("resident_value_correction_bytes", 0)
+        assert (correction > 0) == (layout == "channel-keys-corrected-values")
+        assert mem["resident_page_payload_bytes"] == correction + sum(mem[k] for k in (
+            "resident_code_bytes", "resident_norm_bytes", "resident_key_center_bytes", "resident_fp16_row_bytes"))
+        config = _config(tmp_path / f"{layout}.json", directory, kv_cache="tq2_5", kv_page_layout=layout,
+                         kv_fp16_tail=32)
+        receipt = _serve(native_cli, config, [_start("req-layout", messages=messages)]).streams.receipt("req-layout")
+        assert receipt["status"] == "completed", receipt
+        assert receipt["execution"]["plan_id"] == "lokahi-native-gemma3-v1"
+        assert receipt["output_text"] == tokenizer.decode(generated["tokens"], skip_special_tokens=True)
+        texts.append(receipt["output_text"])
+    assert len(set(texts)) == 3
+
+
+@pytest.mark.parametrize(("options", "error"), [
+    ({"kv_page_layout": "unknown"}, "kv-page-layout expects"),
+    ({"kv_cache": "paged-f16", "kv_page_layout": "channel-keys"}, "require TurboQuant"),
+    ({"kv_cache": "tq2_5", "kv_page_layout": "channel-keys", "kv_center_keys": True}, "per-channel bounds"),
+    ({"kv_cache": "tq3_5", "kv_page_layout": "channel-keys-corrected-values",
+      "kv_orthogonal_sketch": True}, "per-channel bounds"),
+])
+def test_service_validates_page_layout(native_cli, tiny, tmp_path, options, error):
+    path = _config(tmp_path / "config.json", tiny[0], **options)
+    result = subprocess.run([native_cli, "serve", "--config", path], input=b"", capture_output=True)
+    assert result.returncode and error in result.stderr.decode()
 
 
 def test_service_config_sets_the_tuning(native_cli, tiny, tmp_path):
@@ -370,23 +468,24 @@ def _metal_or_skip():
         pytest.skip("Metal only")
 
 
-def _alone(native_cli, tiny, tmp_path, docs) -> dict[str, tuple[str, dict]]:
+def _alone(native_cli, tiny, tmp_path, docs, **load) -> dict[str, tuple[str, dict]]:
     """Each request served by itself (max_sequences 1): its text and receipt."""
     out = {}
     for doc in docs:
         server = _serve(native_cli, _config(tmp_path / f"alone-{doc['request_id']}.json", tiny[0], backend="metal",
-                                            text_flush_ms=0), [doc])
+                                            text_flush_ms=0, **load), [doc])
         out[doc["request_id"]] = (server.streams.text(doc["request_id"]), server.streams.receipt(doc["request_id"]))
     return out
 
 
-def test_batched_requests_stream_what_each_streams_alone(native_cli, tiny, tmp_path):
+@pytest.mark.parametrize("mode", ["auto", "paged-f16", "tq2_5"])
+def test_batched_requests_stream_what_each_streams_alone(native_cli, tiny, tmp_path, mode):
     _metal_or_skip()
     docs = [_start("batch-a", 16), _start("batch-b", 9), _start("batch-c", 12),
             _start("batch-d", 16, sampling={"temperature": 0.8, "top_p": 0.9, "seed": 7}),
             _start("batch-e", 5), _start("batch-f", 14)]
-    alone = _alone(native_cli, tiny, tmp_path, docs)
-    config = _config(tmp_path / "batched.json", tiny[0], backend="metal", text_flush_ms=0, max_sequences=4)
+    alone = _alone(native_cli, tiny, tmp_path, docs, kv_cache=mode)
+    config = _config(tmp_path / "batched.json", tiny[0], backend="metal", text_flush_ms=0, max_sequences=4, kv_cache=mode)
     server = _serve(native_cli, config, docs)
     largest = 0
     for doc in docs:
@@ -401,6 +500,146 @@ def test_batched_requests_stream_what_each_streams_alone(native_cli, tiny, tmp_p
     # Six requests through four sequences: some ran four at once, and the last
     # two started as earlier ones finished.
     assert largest == 4 and not server.errors
+
+
+def _messages_at(reference, length, character="x"):
+    messages = [{"role": "user", "content": ""}]
+    messages[0]["content"] = character * (length - len(_prompt_ids(reference, messages)))
+    assert len(_prompt_ids(reference, messages)) == length
+    return messages
+
+
+@pytest.mark.parametrize(("mode", "sequences"), [("tq2_5", 1), ("tq3_5", 2)])
+def test_receipt_identifies_corrected_metal_prefill(native_cli, tiny, tmp_path, mode, sequences):
+    _metal_or_skip()
+    directory, _, tokenizer = tiny
+    docs = [_start("cold", 8, messages=_messages_at(tokenizer, 180)),
+            _start("boundary", 8, messages=_messages_at(tokenizer, 100, "y")),
+            _start("short", 8, messages=_messages_at(tokenizer, 60, "z"))]
+    # At a 32-token FP16 tail the first cold page is published at token 100.
+    # The boundary request can use it in decode, after its prefill has ended.
+    for layout in ("channel-keys", "channel-keys-corrected-values"):
+        config = _config(tmp_path / f"{layout}.json", directory, backend="metal", kv_cache=mode,
+                         kv_page_layout=layout, kv_fp16_tail=32, max_sequences=sequences)
+        streams = _serve(native_cli, config, docs).streams
+        for doc in docs:
+            rid = doc["request_id"]
+            receipt = streams.receipt(rid)
+            assert receipt["status"] == "completed" and receipt["execution"]["backend"] == "metal"
+            expected = "lokahi-native-gemma3-v1"
+            if layout == "channel-keys-corrected-values" and rid == "cold":
+                expected += f":{mode}:channel-keys-corrected-values:prefill"
+            assert receipt["execution"]["plan_id"] == expected
+
+
+@pytest.mark.parametrize("backend", ["cpu", "metal"])
+def test_private_row_limit_rejects_without_streaming(native_cli, tiny, tmp_path, backend):
+    if backend == "metal":
+        _metal_or_skip()
+    doc = _start("private-rows", 8, messages=_messages_at(tiny[2], 60))
+    config = _config(tmp_path / "limit.json", tiny[0], backend=backend, kv_cache="paged-f16",
+                     kv_private_row_budget_bytes=0)
+    streams = _serve(native_cli, config, [doc]).streams
+    receipt = streams.receipt("private-rows")
+    assert receipt["status"] == "failed" and receipt["failure"]["code"] == "memory-limit"
+    assert receipt["usage"]["completion_tokens"] == 0 and streams.text("private-rows") == ""
+
+
+@pytest.mark.parametrize(("backend", "cap"), [("cpu", 4 * 2**20), ("metal", 10 * 2**20)])
+def test_runtime_budget_spans_prefill_and_unblocks_later_request(native_cli, tiny, tmp_path, backend, cap):
+    if backend == "metal":
+        _metal_or_skip()
+    request = _start("long-prefill", 8, messages=_messages_at(tiny[2], 3800))
+    control = _start("normal", 16)
+    config = _config(tmp_path / "runtime-cap.json", tiny[0], backend=backend, kv_cache="paged-f16",
+                     ram_budget_bytes=cap)
+    report = tmp_path / "peaks.json"
+    streams = _serve(native_cli, config, [request, control], memory_report=report).streams
+    peaks = json.loads(report.read_text())
+    assert 0 < peaks["peak_inference_allocation_bytes"] <= cap and peaks["peak_ssd_scratch_bytes"] == 0
+    assert peaks["peak_process_rss_bytes"] > 0
+    failed = streams.receipt("long-prefill")
+    assert failed["status"] == "failed" and failed["failure"]["code"] == "memory-limit"
+    assert "runtime inference memory" in failed["failure"]["message"]
+    assert failed["usage"]["completion_tokens"] == 0 and streams.text("long-prefill") == ""
+    expected = _expected_greedy(tiny, 16)[2]
+    result = streams.receipt("normal")
+    assert result["status"] == "completed" and result["output_text"] == expected
+
+
+def test_runtime_budget_includes_resident_weights_at_startup(native_cli, tiny, tmp_path):
+    config = _config(tmp_path / "too-small.json", tiny[0], ram_budget_bytes=1)
+    result = subprocess.run([native_cli, "serve", "--config", config], input=b"", capture_output=True)
+    assert result.returncode != 0 and b"runtime inference memory byte budget exceeded" in result.stderr
+
+
+def test_wire_runtime_budget_counts_resident_contiguous_kv(native_cli, tiny, tmp_path):
+    # Two global FP32 attention layers at this context occupy 256 MiB on
+    # their own. The generated checkpoint and actual prompt stay small.
+    config = _config(tmp_path / "fixed-cache.json", tiny[0], backend="cpu", max_context=131072)
+    low = _start("resident-too-large", memory={"max_runtime_memory_bytes": 256 * 2**20,
+                                                     "max_resident_weight_bytes": 256 * 2**20})
+    high = _start("resident-fits", 16)
+    streams = _serve(native_cli, config, [low, high]).streams
+    rejected = streams.receipt("resident-too-large")
+    assert rejected["failure"]["code"] == "memory-limit" and rejected["failure"]["stage"] == "not_started"
+    assert rejected["usage"]["completion_tokens"] == 0 and streams.text("resident-too-large") == ""
+    assert streams.receipt("resident-fits")["output_text"] == _expected_greedy(tiny, 16)[2]
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not os.environ.get("LOKAHI_KV_SPILL_TEST_DIR"),
+                    reason="file-backed KV needs private local SSD scratch on macOS")
+@pytest.mark.parametrize("backend", ["cpu", "metal"])
+def test_service_ssd_budget_refuses_file_backing_only(native_cli, tiny, tmp_path, backend):
+    if backend == "metal":
+        _metal_or_skip()
+    # Four layers with two width-64 KV heads store 2,048 bytes per FP16
+    # token. The 100-token prompt seals one full 64-token SSD page.
+    page_bytes = 64 * 2048
+    with tempfile.TemporaryDirectory(dir=os.environ["LOKAHI_KV_SPILL_TEST_DIR"]) as scratch:
+        for cap in (0, page_bytes):
+            config = _config(tmp_path / f"ssd-{cap}.json", tiny[0], backend=backend, kv_cache="paged-f16",
+                             kv_backing_dir=scratch, ssd_budget_bytes=cap)
+            docs = [_start("uses-file", 4, messages=_messages_at(tiny[2], 100)),
+                    _start("fits-ram", 4, messages=_messages_at(tiny[2], 32))]
+            report = tmp_path / f"ssd-{cap}-peaks.json"
+            streams = _serve(native_cli, config, docs, memory_report=report).streams
+            result = streams.receipt("uses-file")
+            if cap:
+                assert result["status"] == "completed"
+            else:
+                assert result["failure"]["code"] == "memory-limit"
+                assert "runtime SSD scratch" in result["failure"]["message"]
+                assert result["usage"]["completion_tokens"] == 0 and streams.text("uses-file") == ""
+            assert json.loads(report.read_text())["peak_ssd_scratch_bytes"] == cap
+            assert streams.receipt("fits-ram")["status"] == "completed"
+            assert not list(Path(scratch).iterdir())
+
+
+def test_page_limit_meters_tokens_before_failure(native_cli, tiny, tmp_path):
+    boundary = _start("boundary", 20, messages=_messages_at(tiny[2], 60))
+    config = _config(tmp_path / "limit.json", tiny[0], kv_cache="paged-f16",
+                     kv_page_budget_bytes=32768, text_flush_ms=0)
+    streams = _serve(native_cli, config, [boundary]).streams
+    receipt = streams.receipt("boundary")
+    assert receipt["failure"]["code"] == "memory-limit"
+    assert receipt["usage"] == {"prompt_tokens": 60, "completion_tokens": 8, "total_tokens": 68}
+    assert receipt["output_text"] == streams.text("boundary")
+
+
+def test_paged_batch_keeps_peer_stream_on_budget_failure(native_cli, tiny, tmp_path):
+    _metal_or_skip()
+    survivor = _start("small", 20, messages=_messages_at(tiny[2], 27))
+    boundary = _start("boundary", 20, messages=_messages_at(tiny[2], 60))
+    expected, _ = _alone(native_cli, tiny, tmp_path, [survivor], kv_cache="paged-f16")["small"]
+    config = _config(tmp_path / "bounded.json", tiny[0], backend="metal", max_sequences=2,
+                     kv_cache="paged-f16", kv_page_budget_bytes=32768, text_flush_ms=0)
+    streams = _serve(native_cli, config, [survivor, boundary]).streams
+    completed, failed = streams.receipt("small"), streams.receipt("boundary")
+    assert completed["status"] == "completed" and completed["output_text"] == expected
+    assert completed["metrics"]["maximum_batch_size"] == 2
+    assert failed["status"] == "failed" and failed["failure"]["code"] == "memory-limit"
+    assert failed["usage"]["completion_tokens"] == 8
 
 
 def test_cancelling_one_batched_request_leaves_the_others(native_cli, tiny, tmp_path):
@@ -463,3 +702,18 @@ def test_c_abi_service_streams_and_frees_with_receipts(lib, tiny, tmp_path):
         lib.lokahi_service_free(service)  # cancels the long request and delivers its receipt first
     receipt = streams.receipt("req-abi-long")
     assert receipt["status"] in ("cancelled", "completed")
+
+
+def test_sealed_page_limit_reports_a_bounded_failure(native_cli, tiny, tmp_path):
+    config = _config(tmp_path / "limit.json", tiny[0], backend="cpu", kv_cache="paged-f16", kv_page_budget_bytes=0)
+    reply = _serve(native_cli, config, [_start("bounded")]).streams.receipt("bounded")
+    assert reply["status"] == "failed" and reply["failure"]["code"] == "memory-limit"
+    assert reply["failure"]["stage"] == "running" and not reply["failure"]["retryable"]
+    assert "KV page byte budget exceeded" in reply["failure"]["message"]
+
+
+@pytest.mark.parametrize("value", [-1, 1.5, "16384", 2**54])
+def test_page_limit_rejects_inexact_config(native_cli, tiny, tmp_path, value):
+    path = _config(tmp_path / "invalid.json", tiny[0], backend="cpu", kv_cache="paged-f16", kv_page_budget_bytes=value)
+    result = subprocess.run([native_cli, "serve", "--config", path], input=b"", capture_output=True)
+    assert result.returncode != 0

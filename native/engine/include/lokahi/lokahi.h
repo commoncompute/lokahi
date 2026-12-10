@@ -35,6 +35,40 @@ typedef struct {
   int32_t generated_tokens;
 } lokahi_timing;
 
+/* Optional paged KV policy. Limits apply per model. Zero denies allocation,
+ * UINT64_MAX leaves the resource unlimited. File backing requires paged-f16
+ * and an existing private directory on local SSD. */
+typedef struct {
+  const char* mode; /* paged-f16, tq2_5, tq3_5 */
+  const char* backing_directory;
+  uint64_t page_budget_bytes;
+  uint64_t backing_budget_bytes;
+} lokahi_kv_policy_v1;
+
+typedef enum {
+  LOKAHI_KV_SEALED_PAGES = 0,
+  LOKAHI_KV_BACKING_FILES = 1,
+  LOKAHI_KV_PRIVATE_ROWS = 2
+} lokahi_kv_resource_v1;
+
+int lokahi_model_load_paged_v1(const char* directory, const lokahi_load_options* options,
+                               const lokahi_kv_policy_v1* policy, lokahi_model** out_model);
+/* Call between model steps. A rejected reduction preserves the previous limit and all live leases. */
+int lokahi_model_set_kv_budget_v1(lokahi_model* model, lokahi_kv_resource_v1 resource, uint64_t bytes);
+
+/* Packed prefix spill uses an existing private SSD directory. Its byte ceiling
+ * applies to unique packed payloads across cooperating writers and persists
+ * across reopen. UINT64_MAX removes the ceiling. FP16 scratch leases have a
+ * separate budget. A reduction below stored bytes leaves the ceiling intact. */
+int lokahi_kv_set_spill_budget_v1(const char* directory, uint64_t bytes);
+int lokahi_kv_get_spill_budget_v1(const char* directory, uint64_t* stored_bytes, uint64_t* limit_bytes);
+/* Park committed cold pages between model steps. The model retains its store
+ * until restored. A successful submission reports 1; an unavailable reader
+ * or a resident sequence reports 0. Restore also works without prefetch. */
+int lokahi_model_spill_prefix_v1(lokahi_model* model, const char* directory, uint64_t* parked_pages);
+int lokahi_model_try_prefetch_prefix_v1(lokahi_model* model, int32_t* submitted);
+int lokahi_model_restore_prefix_v1(lokahi_model* model);
+
 int32_t lokahi_abi_version(void);
 const char* lokahi_last_error(void);
 
@@ -105,12 +139,21 @@ int lokahi_detokenize(const lokahi_tokenizer* tokenizer, const int32_t* ids, int
  *
  * config_json is a UTF-8 JSON object:
  *   {"models": [{"id", "revision", "artifact_digest", "adapter_id"?, "directory"}],
- *    "backend"?, "max_context"?, "kv_cache"?, "queue_limit"?, "max_sequences"?, "text_flush_ms"?,
- *    "runtime_revision"?, "tuning"?}
+ *    "backend"?, "max_context"?, "kv_cache"?, "kv_page_layout"?, "kv_center_keys"?, "kv_orthogonal_sketch"?, "kv_fp16_tail"?,
+ *    "kv_fp16_layers"?, "prefill_f32_inputs"?, "queue_limit"?, "max_sequences"?, "text_flush_ms"?,
+ *    "ram_budget_bytes"?, "ssd_budget_bytes"?, "kv_page_budget_bytes"?, "kv_private_row_budget_bytes"?,
+ *    "kv_backing_dir"?, "kv_backing_budget_bytes"?, "runtime_revision"?, "tuning"?}
  * max_sequences (default 1) is how many requests each model runs at once:
- * each holds its own KV cache of max_context tokens, and every step decodes
- * the running ones in one batched pass (Metal).
- * The KV memory is reserved at load: max_sequences times one context's.
+ * contiguous Metal reserves a context per slot and batches the forward pass.
+ * Paged Metal allocates sealed pages as sequences grow and forwards each lane serially.
+ * The service's RAM budget applies when loading and running models. The
+ * request's max_runtime_memory_bytes can lower it during inference. The
+ * accounting covers engine-owned inference allocations, including mapped
+ * weights and Metal buffers. Requests with different limits run separately.
+ * Each model's page budget covers its aligned sealed KV pages. The backing budget
+ * covers its live file-backed FP16 page mappings in the configured directory.
+ * ssd_budget_bytes caps these scratch files across the service. Durable packed
+ * prefix stores use their separate persistent directory limits.
  * tuning is an object of Metal dispatch thresholds (`lokahi.lab tune`'s
  * output for this chip); unknown fields and values out of range fail the
  * create. Any tuning in range computes the same results up to rounding. */

@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -45,6 +46,17 @@ struct ServiceOptions {
   std::string backend = "auto";
   int max_context = 4096;
   std::string kv_cache = "auto";  // LoadOptions::kv_cache
+  std::optional<size_t> kv_page_budget_bytes, kv_backing_budget_bytes, kv_private_row_budget_bytes;
+  std::string kv_backing_dir;
+  std::optional<size_t> ram_budget_bytes;  // Inference allocation ceiling across the service.
+  std::optional<size_t> ssd_budget_bytes;  // Live FP16 scratch-file ceiling across the service.
+  std::string kv_page_layout = "standard";
+  bool kv_center_keys = false;
+  bool kv_orthogonal_sketch = false;
+  bool kv_pack_512 = false;
+  std::optional<bool> prefill_f32_inputs;
+  std::optional<int> kv_fp16_tail;  // Recent accepted tokens to keep in FP16 with TurboQuant.
+  int kv_fp16_layers = 0;        // See LoadOptions::kv_fp16_layers.
   int queue_limit = 8;           // requests that may wait behind the running ones
   int max_sequences = 1;         // requests each model runs at once (LoadOptions::max_sequences)
   double text_flush_ms = 50.0;   // coalescing interval for text_delta events
@@ -52,7 +64,8 @@ struct ServiceOptions {
   Tuning tuning;                 // LoadOptions::tuning
 
   // {"models": [{"id", "revision", "artifact_digest", "adapter_id"?, "directory"}],
-  //  "backend"?, "max_context"?, "kv_cache"?, "queue_limit"?, "max_sequences"?, "text_flush_ms"?,
+  //  "backend"?, "max_context"?, "kv_cache"?, "kv_page_layout"?, "kv_center_keys"?, "kv_orthogonal_sketch"?, "kv_fp16_tail"?,
+  //  "kv_fp16_layers"?, "prefill_f32_inputs"?, "queue_limit"?, "max_sequences"?, "text_flush_ms"?,
   //  "runtime_revision"?, "tuning"? (an object of Tuning's fields)}
   static ServiceOptions from_json(const Json& config);
 };
@@ -60,6 +73,12 @@ struct ServiceOptions {
 // Receives each encoded event or receipt. Called from service threads, one
 // call at a time per request; it must not call back into the service.
 using EnvelopeSink = std::function<void(const std::string& envelope)>;
+
+struct ServiceMemoryPeaks {
+  size_t inference_bytes;
+  size_t ssd_scratch_bytes;
+  int64_t process_rss_bytes;
+};
 
 class Service {
  public:
@@ -81,6 +100,9 @@ class Service {
 
   // Blocks until nothing is queued or running.
   void wait_idle();
+
+  // Diagnostic only. The process RSS is measured separately from reservations.
+  ServiceMemoryPeaks memory_peaks() const;
 
  private:
   struct Impl;

@@ -341,9 +341,9 @@ static float row_dot(const Linear& linear, int64_t row, const float* x, const fl
   }
 }
 
-static std::vector<float> group_sums(const Linear& linear, const float* x) {
+static InferenceVector<float> group_sums(const Linear& linear, const float* x) {
   if (!linear.quant.quantized()) return {};
-  std::vector<float> sums(static_cast<size_t>(linear.groups_per_row()), 0.0f);
+  InferenceVector<float> sums(static_cast<size_t>(linear.groups_per_row()), 0.0f);
   const int64_t group_size = linear.quant.group_size;
   for (int64_t g = 0; g < linear.groups_per_row(); ++g) {
     float acc = 0.0f;
@@ -354,11 +354,11 @@ static std::vector<float> group_sums(const Linear& linear, const float* x) {
 }
 
 void matvec(const Linear& linear, const float* x, float* y, ThreadPool& pool) {
-  std::vector<float> sums = group_sums(linear, x);
+  InferenceVector<float> sums = group_sums(linear, x);
   pool.parallel_for(
       static_cast<size_t>(linear.rows),
       [&](size_t begin, size_t end) {
-        std::vector<float> scratch(linear.quant.quantized() ? 0 : static_cast<size_t>(linear.cols));
+        InferenceVector<float> scratch(linear.quant.quantized() ? 0 : static_cast<size_t>(linear.cols));
         for (size_t r = begin; r < end; ++r) {
           y[r] = row_dot(linear, static_cast<int64_t>(r), x, sums.data(), scratch.data());
         }
@@ -375,7 +375,7 @@ void matmul(const Linear& linear, const float* x, int64_t n, float* y, ThreadPoo
   pool.parallel_for(
       static_cast<size_t>(linear.rows),
       [&](size_t begin, size_t end) {
-        std::vector<float> row(static_cast<size_t>(linear.cols));
+        InferenceVector<float> row(static_cast<size_t>(linear.cols));
         for (size_t r = begin; r < end; ++r) {
           dequantize_row(linear, static_cast<int64_t>(r), row.data());
           for (int64_t t = 0; t < n; ++t) {

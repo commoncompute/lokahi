@@ -49,4 +49,7 @@ class Qwen3VLReference(Qwen35VisionReference):
         raw, weights = load_dense_weights(model_dir)
         if processor is None and (model_dir / "preprocessor_config.json").exists():
             processor = json.loads((model_dir / "preprocessor_config.json").read_text(encoding="utf-8"))
-        return cls(Qwen35VisionConfig.from_dict(raw, processor), weights, LlamaFamilyReference(text_config(raw), weights))
+        video = model_dir / "video_preprocessor_config.json"
+        video_processor = json.loads(video.read_text(encoding="utf-8")) if video.exists() else processor
+        return cls(Qwen35VisionConfig.from_dict(raw, processor), weights,
+                   LlamaFamilyReference(text_config(raw), weights), video_processor)

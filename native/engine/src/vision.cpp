@@ -1,8 +1,10 @@
 #include "vision.h"
 
 #include <cctype>
+#include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 
 #include "common.h"
 #include "gemma4_vision.h"
@@ -74,7 +76,15 @@ bool has_vision(const Json& config) {
 }
 
 bool vision_supported(const Json& config) {
-  return is_gemma4_vision(config) || is_qwen3_5_vision(config) || is_siglip(config);
+  return is_gemma4_unified_vision(config) || is_gemma4_vision(config) || is_qwen3_5_vision(config) || is_siglip(config);
+}
+
+ImageFeatures VisionEncoder::encode_frame_pair(const Image&, const Image&) {
+  fail("this vision tower does not take video frame pairs");
+}
+
+std::pair<int, int> VisionEncoder::video_token_grid(int, int, size_t) const {
+  fail("this vision tower does not take video frame pairs");
 }
 
 std::unique_ptr<VisionEncoder> VisionEncoder::load(const std::string& directory, const std::string& requested,
@@ -82,6 +92,10 @@ std::unique_ptr<VisionEncoder> VisionEncoder::load(const std::string& directory,
   const Json config = Json::parse(read_text_file(directory + "/config.json"));
   if (!has_vision(config)) return nullptr;
   std::string backend = requested;
+  if (is_gemma4_unified_vision(config)) {
+    LK_CHECK(backend == "auto" || backend == "cpu", "Gemma 4 Unified vision currently requires the CPU encoder");
+    return make_gemma4_unified_vision_cpu(directory, config, threads);
+  }
   if (is_gemma4_vision(config)) {
     auto weights = Gemma4VisionWeights::load(directory, config);
 #if defined(LOKAHI_WITH_METAL)
@@ -151,6 +165,36 @@ PromptInjection place_images(const std::vector<int32_t>& tokens, int start, int 
     }
   }
   out.grids = grids;
+  return out;
+}
+
+PromptInjection place_video(const std::vector<int32_t>& tokens, int start, int video_token, int width,
+                            const std::vector<ImageFeatures>& pairs, const std::vector<std::pair<int, int>>& grids,
+                            float ticks_per_pair) {
+  LK_CHECK(width > 0 && !pairs.empty() && grids.size() == pairs.size(),
+           "a video needs a positive feature width and one spatial grid per frame pair");
+  LK_CHECK(std::isfinite(ticks_per_pair) && ticks_per_pair >= 0, "invalid video tick interval");
+  auto out = place_images(tokens, start, video_token, width, pairs, grids);
+  for (size_t i = 0; i < pairs.size(); ++i) {
+    const auto [rows, cols] = grids[i];
+    LK_CHECK(rows > 0 && cols > 0 && int64_t{rows} * cols == out.blocks[i].second - out.blocks[i].first,
+             "each video grid must cover its frame pair's feature rows");
+    if (ticks_per_pair > 0) {
+      LK_CHECK(grids[i] == grids.front() && (i == 0 || out.blocks[i - 1].second == out.blocks[i].first),
+               "a timed clip needs one contiguous video placeholder run and one frame size");
+      const float tick = static_cast<float>(i) * ticks_per_pair;
+      LK_CHECK(tick < static_cast<float>(std::numeric_limits<int>::max()), "video time exceeds integer range");
+      out.video_time.push_back(static_cast<int>(tick));
+    } else {
+      LK_CHECK(i == 0 || out.blocks[i - 1].second < out.blocks[i].first,
+               "the video prompt needs a separate placeholder run for each frame pair");
+    }
+  }
+  if (ticks_per_pair > 0) {
+    out.blocks.front().second = out.blocks.back().second;
+    out.blocks.resize(1);
+    out.grids.resize(1);
+  }
   return out;
 }
 

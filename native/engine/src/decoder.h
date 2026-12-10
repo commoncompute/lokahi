@@ -16,7 +16,9 @@
 #include <string>
 #include <vector>
 
+#include "governor.h"
 #include "json.h"
+#include "kv_paged.h"
 #include "model.h"
 #include "quant.h"
 #include "safetensors.h"
@@ -83,6 +85,10 @@ struct DecoderConfig {
   // prefill: all of them (Gemma 3), sliding layers only (Gemma 4 with
   // use_bidirectional_attention "vision"), or none (images stay causal).
   enum class ImageBlocks { None, AllLayers, SlidingLayers } image_blocks = ImageBlocks::None;
+  // The packed Gemma 4 sliding-layer image mask is still experimental.
+  bool accepts_paged_images(int scalar_bits) const {
+    return scalar_bits <= 0 || image_blocks != ImageBlocks::SlidingLayers;
+  }
   bool image_blocks_apply(bool sliding) const {
     return image_blocks == ImageBlocks::AllLayers || (image_blocks == ImageBlocks::SlidingLayers && sliding);
   }
@@ -248,9 +254,9 @@ bool is_supported_decoder(const Json& raw);
 struct DecoderLayer {
   // attn_post_norm and mlp_post_norm exist only with sandwich norms;
   // q_norm and k_norm only with qk_norm.
-  std::vector<float> attn_norm, attn_post_norm, mlp_norm, mlp_post_norm, q_norm, k_norm;
-  std::vector<float> q_bias, k_bias, v_bias;  // only with qkv_bias
-  std::vector<float> o_bias, sinks;            // only with o_bias, attention_sinks
+  InferenceVector<float> attn_norm, attn_post_norm, mlp_norm, mlp_post_norm, q_norm, k_norm;
+  InferenceVector<float> q_bias, k_bias, v_bias;  // only with qkv_bias
+  InferenceVector<float> o_bias, sinks;            // only with o_bias, attention_sinks
   // k_proj and v_proj are empty (rows 0) in KV-shared layers, v_proj with k_eq_v;
   // gate_proj, up_proj and down_proj in mixture-of-experts layers.
   Linear q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj;
@@ -259,11 +265,11 @@ struct DecoderLayer {
   // biases [experts * rows] only with router_bias and expert_bias.
   Linear router;
   std::vector<Linear> expert_gate, expert_up, expert_down;
-  std::vector<float> router_bias, expert_gate_bias, expert_up_bias, expert_down_bias;
-  std::vector<float> router_correction;          // SigmoidGrouped's selection bias
+  InferenceVector<float> router_bias, expert_gate_bias, expert_up_bias, expert_down_bias;
+  InferenceVector<float> router_correction;          // SigmoidGrouped's selection bias
   // With experts_beside_mlp: router.scale times hidden^-0.5, the per-expert
   // weight scales, and the extra norms.
-  std::vector<float> router_input_scale, per_expert_scale, mlp_post_norm_1, expert_norm, expert_post_norm;
+  InferenceVector<float> router_input_scale, per_expert_scale, mlp_post_norm_1, expert_norm, expert_post_norm;
   Linear shared_gate, shared_up, shared_down;    // the shared expert, with shared_intermediate
   // Multi-head latent attention: q_proj is q_b_proj when there is a query
   // rank, after q_a_proj and q_a_norm; kv_a_proj gives the latent and the
@@ -274,7 +280,7 @@ struct DecoderLayer {
   // instead, views of its value rows; its key rows then absorb the query
   // applied transposed, and embed_q is empty.
   Linear q_a_proj, kv_a_proj, kv_b_proj;
-  std::vector<float> q_a_norm, kv_a_norm;
+  InferenceVector<float> q_a_norm, kv_a_norm;
   std::vector<Linear> embed_q, unembed_out;
   // Gated DeltaNet: Qwen3.5's in_proj_qkv [channels, hidden], in_proj_z
   // [Hv * dv, hidden], in_proj_b and in_proj_a [Hv, hidden], or else
@@ -283,11 +289,11 @@ struct DecoderLayer {
   // decay rates exp(A_log) and dt_bias [Hv], the gated norm's weight [dv],
   // and out_proj [hidden, Hv * dv].
   Linear in_proj_qkv, in_proj_z, in_proj_b, in_proj_a, in_proj_qkvz, in_proj_ba, out_proj;
-  std::vector<float> conv, decay_rate, dt_bias, linear_norm;
+  InferenceVector<float> conv, decay_rate, dt_bias, linear_norm;
   Linear shared_expert_gate;  // [1, hidden], with shared_expert_gate
   // Per-layer inputs (Gemma 4): gate [P, hidden], projection [hidden, P].
   Linear per_layer_gate, per_layer_proj;
-  std::vector<float> per_layer_norm;
+  InferenceVector<float> per_layer_norm;
   float layer_scalar = 1.0f;
 };
 
@@ -298,11 +304,11 @@ struct DecoderWeights {
   std::shared_ptr<Checkpoint> checkpoint;
   Linear embed;
   Linear lm_head;
-  std::vector<float> final_norm;
+  InferenceVector<float> final_norm;
   // Per-layer inputs (Gemma 4): a [vocab, layers * P] embedding and a
   // [layers * P, hidden] projection of the scaled token embedding.
   Linear embed_per_layer, per_layer_model_proj;
-  std::vector<float> per_layer_proj_norm;
+  InferenceVector<float> per_layer_proj_norm;
   std::vector<DecoderLayer> layers;
   bool tied_lm_head = false;
   // Qwen3.5's multi-token prediction head, which drafts the token after the
@@ -313,7 +319,7 @@ struct DecoderWeights {
   // It shares the decoder's embedding and lm_head.
   struct Mtp {
     Linear fc;  // [hidden, 2 * hidden]
-    std::vector<float> embedding_norm, hidden_norm, final_norm;
+    InferenceVector<float> embedding_norm, hidden_norm, final_norm;
     DecoderLayer layer;
     std::string source;  // "checkpoint", or the drafter directory
     std::shared_ptr<Checkpoint> checkpoint;  // the tensors' file (a drafter's own)
@@ -338,10 +344,16 @@ Linear latent_absorption(const DecoderConfig& config, const DecoderLayer& layer,
 // Minimum memory traffic, in bytes, of forward-pass sections over n tokens,
 // shared by every backend's profiler so attributions are comparable.
 // Activations are float32; weights count once per call.
-// Whether keys and values are stored as FP16, from LoadOptions::kv_cache:
+// Whether keys and values enter storage as FP16, from LoadOptions::kv_cache:
 // auto picks FP16 on Metal and FP32 on the CPU; latent attention and an
 // unknown value fail closed when FP16 is asked for.
 bool kv_cache_f16(const LoadOptions& options, const DecoderConfig& config, bool metal);
+bool uses_paged_kv(const std::string& mode);
+// Maps decoder layers onto the attention-only KV rows of a page. Recurrent
+// layers keep their convolution histories and DeltaNet states in the decoder.
+std::vector<PagedKvLayer> paged_kv_layers(const DecoderConfig& c, int fp16_layers, std::vector<size_t>& slots);
+int paged_kv_bits(const std::string& mode);
+PagedKvOptions paged_kv_options(const LoadOptions& load, size_t max_context, size_t max_staged);
 
 namespace traffic {
 double linear(const Linear& weights, int n);           // weights, inputs, outputs

@@ -19,10 +19,17 @@ struct half {
   half(float) : bits(0) {}
   operator float() const { return 0.0f; }
 };
+struct bool2 { bool x, y; };
 struct float2 {
   float x, y;
   float2() = default;
-  explicit float2(float v) : x(v), y(v) {}
+  float2(float v) : x(v), y(v) {}
+  float operator[](int i) const { return i == 0 ? x : y; }
+  float2 operator-() const { return {-x, -y}; }
+  bool2 operator>(float2 o) const { return {x > o.x, y > o.y}; }
+  float2 operator+(float v) const { return {x + v, y + v}; }
+  float2 operator-(float v) const { return {x - v, y - v}; }
+  float2 operator/(float v) const { return {x / v, y / v}; }
   float2 operator*(float v) const { return {x * v, y * v}; }
   float2& operator*=(float v) { x *= v; y *= v; return *this; }
   float2& operator+=(float2 o) { x += o.x; y += o.y; return *this; }
@@ -48,6 +55,7 @@ template <typename T, int N> struct vec {
   explicit vec(float4) {}  // MSL converts between vector element types
   template <typename U> explicit vec(const vec<U, N>&) {}
 };
+using half4 = vec<half, 4>;
 #define M_LOG2E_F 1.4426950408889634f
 #define M_LN2_F 0.693147180559945309417f
 struct uint2 {
@@ -90,16 +98,24 @@ template <typename T> T simd_prefix_inclusive_sum(T v) { return v; }
 template <typename T, typename U> T as_type(U v) { T out; std::memcpy(&out, &v, sizeof(T)); return out; }
 template <typename T> T max(T a, T b) { return a > b ? a : b; }
 template <typename T> T min(T a, T b) { return a < b ? a : b; }
+inline float2 min(float2 a, float2 b) { return {min(a.x, b.x), min(a.y, b.y)}; }
+inline float2 max(float2 a, float2 b) { return {max(a.x, b.x), max(a.y, b.y)}; }
+inline float2 select(float2 a, float2 b, bool2 mask) { return {mask.x ? b.x : a.x, mask.y ? b.y : a.y}; }
 template <typename T> T clamp(T v, T lo, T hi) { return v < lo ? lo : v > hi ? hi : v; }
 namespace fast {
+inline float2 exp2(float2 v) { return {std::exp2(v.x), std::exp2(v.y)}; }
 inline float exp2(float v) { return std::exp2(v); }
 }  // namespace fast
 namespace precise {
+inline float fma(float a, float b, float c) { return std::fma(a, b, c); }
 inline float rsqrt(float v) { return 1.0f / std::sqrt(v); }
+inline float sqrt(float v) { return std::sqrt(v); }
+inline float2 tanh(float2 v) { return {std::tanh(v.x), std::tanh(v.y)}; }
 inline float tanh(float v) { return std::tanh(v); }
 inline float cos(float v) { return std::cos(v); }
 inline float sin(float v) { return std::sin(v); }
 inline float exp(float v) { return std::exp(v); }
 inline float log(float v) { return std::log(v); }
 }  // namespace precise
+inline uint popcount(uint value) { return __builtin_popcount(value); }
 }  // namespace metal

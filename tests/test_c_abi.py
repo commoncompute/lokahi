@@ -6,13 +6,15 @@ is exercised directly rather than only through the CLI.
 from __future__ import annotations
 
 import ctypes
+import os
+import tempfile
 import sys
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from lokahi.fixtures import TinyGemma3Spec, write_tiny_gemma3
+from lokahi.fixtures import TinyGemma3Spec, TinyQwen35Spec, write_tiny_gemma3, write_tiny_qwen35
 from lokahi.oracles import Gemma3Reference
 from lokahi.oracles.sampling import SamplingParams, sample
 
@@ -24,6 +26,11 @@ class LoadOptions(ctypes.Structure):
         ("prefill_chunk", ctypes.c_int32),
         ("cpu_threads", ctypes.c_int32),
     ]
+
+
+class Policy(ctypes.Structure):
+    _fields_ = [("mode", ctypes.c_char_p), ("backing_directory", ctypes.c_char_p),
+                ("page_budget_bytes", ctypes.c_uint64), ("backing_budget_bytes", ctypes.c_uint64)]
 
 
 class Timing(ctypes.Structure):
@@ -151,3 +158,94 @@ def test_tokenizer_round_trip_and_capacity_contract(lib, tmp_path):
         assert buffer.value.decode() == reference.decode(expected, skip_special_tokens=False)
     finally:
         lib.lokahi_tokenizer_free(handle)
+
+
+@pytest.mark.parametrize("hybrid", [False, True])
+def test_change_page_limit_between_native_steps(lib, tmp_path, hybrid):
+    directory = (write_tiny_qwen35(tmp_path / "model", TinyQwen35Spec()) if hybrid
+                 else write_tiny_gemma3(tmp_path / "model", TinyGemma3Spec()))
+    policy = Policy(b"paged-f16", None, 0, 0)
+    options = LoadOptions(b"cpu", 128, 32, 1)
+    handle = ctypes.c_void_p()
+    _check(lib, lib.lokahi_model_load_paged_v1(bytes(directory), ctypes.byref(options), ctypes.byref(policy),
+                                              ctypes.byref(handle)))
+    try:
+        tokens = (ctypes.c_int32 * 3)(4, 21, 37)
+        _check(lib, lib.lokahi_model_set_kv_budget_v1(handle, 2, ctypes.c_uint64(0)))
+        assert lib.lokahi_prefill(handle, tokens, 3, None) != 0 and b"private KV row" in lib.lokahi_last_error()
+        assert lib.lokahi_model_position(handle) == 0
+        _check(lib, lib.lokahi_model_set_kv_budget_v1(handle, 2, ctypes.c_uint64(2**32)))
+        _check(lib, lib.lokahi_prefill(handle, tokens, 3, None))
+        assert lib.lokahi_model_set_kv_budget_v1(handle, 2, ctypes.c_uint64(0)) != 0
+        assert lib.lokahi_decode(handle, 39, None) != 0 and b"page byte budget" in lib.lokahi_last_error()
+        assert lib.lokahi_model_position(handle) == 3
+        _check(lib, lib.lokahi_model_set_kv_budget_v1(handle, 0, ctypes.c_uint64(2**32 + 16384)))
+        vocab = lib.lokahi_model_vocab_size(handle)
+        out = (ctypes.c_float * vocab)()
+        _check(lib, lib.lokahi_decode(handle, 16, out))
+        recovered = np.array(out)
+        assert lib.lokahi_model_set_kv_budget_v1(handle, 0, ctypes.c_uint64(0)) != 0
+        assert lib.lokahi_model_set_kv_budget_v1(handle, 1, ctypes.c_uint64(0)) != 0
+        lib.lokahi_model_reset(handle)
+        _check(lib, lib.lokahi_model_set_kv_budget_v1(handle, 0, ctypes.c_uint64(16384)))
+        _check(lib, lib.lokahi_prefill(handle, tokens, 3, None))
+        _check(lib, lib.lokahi_decode(handle, 16, out))
+        np.testing.assert_array_equal(out, recovered)
+    finally:
+        lib.lokahi_model_free(handle)
+
+
+@pytest.mark.skipif(sys.platform != "darwin" or not os.environ.get("LOKAHI_KV_SPILL_TEST_DIR"),
+                    reason="requires a private local SSD directory")
+def test_packed_spill_budget_and_restore_through_abi(lib, tmp_path):
+    directory = write_tiny_gemma3(tmp_path / "gemma", TinyGemma3Spec(seed=12))
+    options = LoadOptions(b"cpu", 256, 64, 2)
+    unlimited = (1 << 64) - 1
+    policy = Policy(b"tq2_5", None, unlimited, unlimited)
+    handle = ctypes.c_void_p()
+    _check(lib, lib.lokahi_model_load_paged_v1(os.fsencode(directory), ctypes.byref(options),
+                                              ctypes.byref(policy), ctypes.byref(handle)))
+    ids = (ctypes.c_int32 * 231)(*range(231))
+    vocab = lib.lokahi_model_vocab_size(handle)
+    logits = (ctypes.c_float * vocab)()
+    pages = ctypes.c_uint64()
+    submitted = ctypes.c_int32()
+    stored, limit = ctypes.c_uint64(), ctypes.c_uint64()
+    try:
+        _check(lib, lib.lokahi_prefill(handle, ids, len(ids), logits))
+        _check(lib, lib.lokahi_decode(handle, 23, logits))
+        resident = bytes(logits)
+        lib.lokahi_model_reset(handle)
+        _check(lib, lib.lokahi_prefill(handle, ids, len(ids), logits))
+        with tempfile.TemporaryDirectory(dir=os.environ["LOKAHI_KV_SPILL_TEST_DIR"]) as scratch:
+            path = os.fsencode(scratch)
+
+            def budget(n):
+                return lib.lokahi_kv_set_spill_budget_v1(path, ctypes.c_uint64(n))
+
+            def usage():
+                _check(lib, lib.lokahi_kv_get_spill_budget_v1(path, ctypes.byref(stored), ctypes.byref(limit)))
+                return stored.value, limit.value
+
+            _check(lib, budget(0))
+            assert lib.lokahi_model_spill_prefix_v1(handle, path, ctypes.byref(pages)) != 0
+            assert b"budget exceeded" in lib.lokahi_last_error()
+            assert usage() == (0, 0) and lib.lokahi_model_position(handle) == len(ids)
+            _check(lib, budget(unlimited))
+            _check(lib, lib.lokahi_model_spill_prefix_v1(handle, path, ctypes.byref(pages)))
+            nbytes, cap = usage()
+            assert pages.value > 0 and nbytes > 1 and cap == unlimited
+            assert budget(nbytes - 1) != 0 and usage() == (nbytes, unlimited)
+            _check(lib, budget(nbytes))
+            _check(lib, lib.lokahi_model_try_prefetch_prefix_v1(handle, ctypes.byref(submitted)))
+            assert submitted.value == 1
+            _check(lib, lib.lokahi_model_try_prefetch_prefix_v1(handle, ctypes.byref(submitted)))
+            assert submitted.value == 0
+            _check(lib, lib.lokahi_model_restore_prefix_v1(handle))
+            _check(lib, lib.lokahi_model_spill_prefix_v1(handle, path, ctypes.byref(pages)))
+            assert usage() == (nbytes, nbytes)
+            _check(lib, lib.lokahi_model_restore_prefix_v1(handle))
+            _check(lib, lib.lokahi_decode(handle, 23, logits))
+            assert bytes(logits) == resident
+    finally:
+        lib.lokahi_model_free(handle)

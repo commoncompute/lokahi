@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "json.h"
+#include "kv_spill.h"
 #include "lokahi/lokahi.h"
 #include "model.h"
 #include "service.h"
@@ -54,16 +55,8 @@ int guarded(Fn&& fn) {
   return 1;
 }
 
-}  // namespace
-
-extern "C" {
-
-int32_t lokahi_abi_version(void) { return LOKAHI_ABI_VERSION; }
-
-const char* lokahi_last_error(void) { return g_last_error.c_str(); }
-
-int lokahi_model_load(const char* directory, const lokahi_load_options* options,
-                      lokahi_model** out_model) {
+int load_model_impl(const char* directory, const lokahi_load_options* options, const lokahi_kv_policy_v1* policy,
+                    lokahi_model** out_model) {
   return guarded([&] {
     if (directory == nullptr || out_model == nullptr) throw std::invalid_argument("null argument");
     lokahi::LoadOptions opts;
@@ -73,13 +66,92 @@ int lokahi_model_load(const char* directory, const lokahi_load_options* options,
       if (options->prefill_chunk > 0) opts.prefill_chunk = options->prefill_chunk;
       if (options->cpu_threads > 0) opts.cpu_threads = static_cast<unsigned>(options->cpu_threads);
     }
+    if (policy) {
+      if (!policy->mode) throw std::invalid_argument("missing KV mode");
+      opts.kv_cache = policy->mode;
+      opts.kv_page_budget_bytes = policy->page_budget_bytes;
+      if (policy->backing_directory && *policy->backing_directory) {
+        opts.kv_backing_dir = policy->backing_directory;
+        opts.kv_backing_budget_bytes = policy->backing_budget_bytes;
+      }
+    }
     auto handle = std::make_unique<lokahi_model>();
     handle->model = lokahi::load_model(directory, opts);
     *out_model = handle.release();
   });
 }
 
+}  // namespace
+
+extern "C" {
+
+int32_t lokahi_abi_version(void) { return LOKAHI_ABI_VERSION; }
+
+const char* lokahi_last_error(void) { return g_last_error.c_str(); }
+
+int lokahi_model_load(const char* directory, const lokahi_load_options* options, lokahi_model** out_model) {
+  return load_model_impl(directory, options, nullptr, out_model);
+}
+
+int lokahi_model_load_paged_v1(const char* directory, const lokahi_load_options* options,
+                               const lokahi_kv_policy_v1* policy, lokahi_model** out_model) {
+  if (!policy) return guarded([] { throw std::invalid_argument("missing paged KV policy"); });
+  return load_model_impl(directory, options, policy, out_model);
+}
+
+int lokahi_model_set_kv_budget_v1(lokahi_model* model, lokahi_kv_resource_v1 resource, uint64_t bytes) {
+  return guarded([&] {
+    if (!model) throw std::invalid_argument("invalid KV budget argument");
+    lokahi::KvBudgetResource kind;
+    switch (resource) {
+      case LOKAHI_KV_SEALED_PAGES: kind = lokahi::KvBudgetResource::pages; break;
+      case LOKAHI_KV_BACKING_FILES: kind = lokahi::KvBudgetResource::backing; break;
+      case LOKAHI_KV_PRIVATE_ROWS: kind = lokahi::KvBudgetResource::private_rows; break;
+      default: throw std::invalid_argument("invalid KV budget argument");
+    }
+    model->model->set_kv_budget(kind, bytes);
+  });
+}
+
 void lokahi_model_free(lokahi_model* model) { delete model; }
+
+int lokahi_kv_set_spill_budget_v1(const char* directory, uint64_t bytes) {
+  return guarded([&] {
+    if (!directory || bytes > SIZE_MAX) throw std::invalid_argument("invalid packed spill budget");
+    if (!lokahi::KvSpillStore(directory).set_packed_budget(static_cast<size_t>(bytes)))
+      throw std::invalid_argument("packed spill budget below stored payload");
+  });
+}
+
+int lokahi_kv_get_spill_budget_v1(const char* directory, uint64_t* stored_bytes, uint64_t* limit_bytes) {
+  return guarded([&] {
+    if (!directory || !stored_bytes || !limit_bytes) throw std::invalid_argument("missing packed spill argument");
+    auto usage = lokahi::KvSpillStore(directory).packed_storage();
+    *stored_bytes = usage.payload_bytes;
+    *limit_bytes = usage.limit_bytes;
+  });
+}
+
+int lokahi_model_spill_prefix_v1(lokahi_model* model, const char* directory, uint64_t* parked_pages) {
+  return guarded([&] {
+    if (!model || !directory || !parked_pages) throw std::invalid_argument("missing prefix spill argument");
+    *parked_pages = model->model->spill_cold_prefix(std::make_shared<lokahi::KvSpillStore>(directory));
+  });
+}
+
+int lokahi_model_try_prefetch_prefix_v1(lokahi_model* model, int32_t* submitted) {
+  return guarded([&] {
+    if (!model || !submitted) throw std::invalid_argument("missing prefix prefetch argument");
+    *submitted = model->model->try_prefetch_spilled_prefix() ? 1 : 0;
+  });
+}
+
+int lokahi_model_restore_prefix_v1(lokahi_model* model) {
+  return guarded([&] {
+    if (!model) throw std::invalid_argument("missing prefix restore model");
+    model->model->restore_spilled_prefix();
+  });
+}
 
 const char* lokahi_model_backend(const lokahi_model* model) {
   return model ? model->model->backend() : "";

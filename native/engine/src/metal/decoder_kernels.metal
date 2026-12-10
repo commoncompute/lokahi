@@ -1640,6 +1640,14 @@ struct GluMulParams {
   int silu;
 };
 
+kernel void gemma4_vision_clip(const device float* input [[buffer(0)]],
+                              device float* output [[buffer(1)]],
+                              constant float2& limits [[buffer(2)]],
+                              constant ElementwiseParams& p [[buffer(3)]],
+                              uint i [[thread_position_in_grid]]) {
+  if (i < uint(p.count)) output[i] = clamp(input[i], limits.x, limits.y);
+}
+
 kernel void glu_mul(device float* gate [[buffer(0)]],
                     const device float* up [[buffer(1)]],
                     constant GluMulParams& p [[buffer(2)]],
@@ -1689,6 +1697,8 @@ struct RopeParams {
   // at KV position rows[t].y (RoPE position rows[t].z), in that sequence's
   // slot of the caches (kv_heads * capacity * head_dim elements each).
   int batched;
+  int paged_stride;
+  int paged_base;
 };
 
 // A token's (temporal, row, column) RoPE positions.
@@ -1715,7 +1725,7 @@ inline float rotate_partial(threadgroup const float* head, int j, int rh, RopePo
 }
 
 // KV is the cache's element type: half (qk_norm_rope_store_h) or float.
-template <typename KV>
+template <typename KV, bool PAGED = false>
 [[kernel]] void qk_norm_rope_store(device float* q [[buffer(0)]],
                                const device float* k_in [[buffer(1)]],
                                const device float* v_in [[buffer(2)]],
@@ -1794,12 +1804,13 @@ template <typename KV>
     dst[i + half_dim] = rb;
     return;
   }
-  const int slot = pos % p.capacity;
-  device KV* kd = k_cache + (kvh * p.capacity + slot) * p.head_dim;
+  const size_t slot = PAGED ? size_t(p.paged_base + t) * p.paged_stride + 2 * kvh * p.head_dim
+                             : size_t(kvh * p.capacity + pos % p.capacity) * p.head_dim;
+  device KV* kd = k_cache + slot;
   kd[i] = KV(ra);
   kd[i + half_dim] = KV(rb);
   const device float* vs = v_in + (t * p.kv_heads + kvh) * p.head_dim;
-  device KV* vd = v_cache + (kvh * p.capacity + slot) * p.head_dim;
+  device KV* vd = v_cache + slot + (PAGED ? p.head_dim : 0);
   const device float* vb = v_bias + kvh * p.head_dim;
   float v_lo = vs[i] + (p.qkv_bias != 0 ? vb[i] : 0.0f);
   float v_hi = vs[i + half_dim] + (p.qkv_bias != 0 ? vb[i + half_dim] : 0.0f);
@@ -1815,6 +1826,7 @@ template <typename KV>
 
 template LOKAHI_INSTANCE_ATTRS("qk_norm_rope_store") decltype(qk_norm_rope_store<float>) qk_norm_rope_store<float>;
 template LOKAHI_INSTANCE_ATTRS("qk_norm_rope_store_h") decltype(qk_norm_rope_store<half>) qk_norm_rope_store<half>;
+template LOKAHI_INSTANCE_ATTRS("qk_norm_rope_store_paged") decltype(qk_norm_rope_store<half, true>) qk_norm_rope_store<half, true>;
 
 // ---------------------------------------------------------------------------
 // Multi-head latent attention's per-token RoPE and cache write. Threadgroup
@@ -2469,7 +2481,7 @@ struct AttnParams {
   float scale;
   float softcap;  // 0 disables
   int has_last_key;  // last_key[t] extends query t's keys (Gemma 3's image blocks)
-  int groups_per_kv;  // threadgroups of G query heads per kv head: 1, or heads / G for latent attention
+  int groups_per_kv;  // number of threadgroups of G query heads sharing one KV head
   int batched;        // row t is sequence rows[t].x's query at position rows[t].y, over that
                       // sequence's slot of the caches (qk_norm_rope_store's batched)
 };
@@ -2588,8 +2600,8 @@ template <int G, int DPL, typename KV>
   decltype(attn_partial<G, DPL, KV>) attn_partial<G, DPL, KV>;
 #define LOKAHI_ATTN(G, DPL) LOKAHI_ATTN_KV(G, DPL, float, "") LOKAHI_ATTN_KV(G, DPL, half, "_h")
 
-// Query heads per kv head (G) seen in supported checkpoints run from 1 to 8
-// (Qwen 2.5 uses 6 and 7, Qwen 3 14B uses 5); head_dim is 32 * DPL, up to
+// Each threadgroup processes G query heads. Larger KV groups split across
+// threadgroups using groups_per_kv. Head width is 32 * DPL, up to
 // Gemma 4's 512-wide full-attention heads.
 #define LOKAHI_ATTN_ALL_DPL(G) LOKAHI_ATTN(G, 2) LOKAHI_ATTN(G, 4) LOKAHI_ATTN(G, 8) LOKAHI_ATTN(G, 16)
 LOKAHI_ATTN_ALL_DPL(1)
@@ -2841,7 +2853,21 @@ inline float att_fl_row_sum(float v) {
 // otherwise cost every instance. The compile must hold 128 * SPLIT threads
 // per threadgroup (the 576-wide instances' 512, which they fell below to 448
 // without the bound: the compiler spills instead).
-template <typename KV, int D, int DV, int BK, int SPLIT, bool VK, bool ROWS = false>
+struct FlashPage {
+  const device half* data;
+  uint first, tokens, compressed, padding;
+};
+
+// The final table entry is the partial page plus the whole current pass.
+// It may span several logical 64-token pages.
+inline const device half* flash_page_row(const device FlashPage* pages, uint position,
+                                         uint kv_head, uint4 layout) {
+  const uint logical = position < 4 ? 0 : 1 + (position - 4) / 64;
+  const FlashPage page = pages[min(logical, layout.x)];
+  return page.data + size_t(position - page.first) * layout.y + layout.z + kv_head * layout.w;
+}
+
+template <typename KV, int D, int DV, int BK, int SPLIT, bool VK, bool ROWS = false, bool PAGED = false>
 [[kernel, max_total_threads_per_threadgroup(512)]] void attn_flash(const device float* q [[buffer(0)]],
                            const device KV* k_cache [[buffer(1)]],
                            const device KV* v_cache [[buffer(2)]],
@@ -2933,18 +2959,26 @@ template <typename KV, int D, int DV, int BK, int SPLIT, bool VK, bool ROWS = fa
 
   for (int kb = tile_lo; kb <= tile_hi; kb += BK) {
     // Stage keys kb ... kb + BK - 1 from their ring slots; zeros past tile_hi.
-    const int slot0 = kb % p.capacity;
+    const int slot0 = PAGED ? 0 : kb % p.capacity;
     ATT_MM_UNROLL for (int i = int(tid); i < BK * D / 4; i += THREADS) {
       const int r = i / (D / 4);
       const int c = (i % (D / 4)) * 4;
       vec<KV, 4> kv4 = vec<KV, 4>(KV(0));
       vec<KV, 4> vv4 = vec<KV, 4>(KV(0));
       if (kb + r <= tile_hi) {
-        int slot = slot0 + r;
-        if (slot >= p.capacity) slot -= p.capacity;
-        const size_t at = (size_t(kvh) * size_t(p.capacity) + size_t(slot)) * D + c;
-        kv4 = *reinterpret_cast<const device vec<KV, 4>*>(k_cache + at);
-        if (!VK) vv4 = *reinterpret_cast<const device vec<KV, 4>*>(v_cache + at);
+        if (PAGED) {
+          const device FlashPage* table = reinterpret_cast<const device FlashPage*>(k_cache);
+          const uint4 layout = as_type<uint4>(rows[0]);
+          const device half* key = flash_page_row(table, uint(kb + r), uint(kvh), layout) + c;
+          kv4 = vec<KV, 4>(*reinterpret_cast<const device half4*>(key));
+          vv4 = vec<KV, 4>(*reinterpret_cast<const device half4*>(key + layout.w - D));
+        } else {
+          int slot = slot0 + r;
+          if (slot >= p.capacity) slot -= p.capacity;
+          const size_t at = (size_t(kvh) * size_t(p.capacity) + size_t(slot)) * D + c;
+          kv4 = *reinterpret_cast<const device vec<KV, 4>*>(k_cache + at);
+          if (!VK) vv4 = *reinterpret_cast<const device vec<KV, 4>*>(v_cache + at);
+        }
       }
       *reinterpret_cast<threadgroup vec<KV, 4>*>(ks + r * LD + c) = kv4;
       if (!VK) *reinterpret_cast<threadgroup vec<KV, 4>*>(vs + r * LD + c) = vv4;
@@ -3055,6 +3089,14 @@ LOKAHI_ATTN_FLASH(256, 8, 8)
 // float keys of 512 would not fit.
 template LOKAHI_INSTANCE_ATTRS("attn_flash_d512_h")
 decltype(attn_flash<half, 512, 512, 8, 2, false>) attn_flash<half, 512, 512, 8, 2, false>;
+#define LOKAHI_PAGED_FLASH(D, BK, SPLIT) \
+  template LOKAHI_INSTANCE_ATTRS("attn_flash_paged_d" #D) \
+  decltype(attn_flash<half, D, D, BK, SPLIT, false, false, true>) attn_flash<half, D, D, BK, SPLIT, false, false, true>;
+LOKAHI_PAGED_FLASH(64, 32, 1)
+LOKAHI_PAGED_FLASH(128, 16, 1)
+LOKAHI_PAGED_FLASH(256, 8, 1)
+LOKAHI_PAGED_FLASH(512, 8, 2)
+#undef LOKAHI_PAGED_FLASH
 // Vision towers' heads (Qwen2/2.5-VL's 80, Qwen3-VL 8B's and Qwen3.5's 72;
 // the test fixtures' 32), float: attention over an image's patches.
 template LOKAHI_INSTANCE_ATTRS("attn_flash_d32")

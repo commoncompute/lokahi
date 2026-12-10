@@ -51,6 +51,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from .gemma3 import load_dense_weights
+from .turboquant import PagedKvReference
 
 FAMILIES = ("qwen3_5", "qwen3_5_text", "qwen3_5_moe", "qwen3_5_moe_text", "qwen3_next")
 L2_EPS = 1e-6
@@ -190,7 +191,7 @@ class Qwen35Reference:
         return _rms(x, self.config.rms_norm_eps) * (self.norm_offset + self.w[name])
 
     def _attention(self, index: int, x: np.ndarray, positions: np.ndarray, prefix: str | None = None,
-                   head: "Qwen35Mtp | None" = None) -> np.ndarray:
+                   head: "Qwen35Mtp | None" = None, *, paged_kv: PagedKvReference | None = None) -> np.ndarray:
         """``positions`` [3, tokens]: each token's temporal, height and width RoPE positions.
 
         ``head``: the weights and norms are an MTP head's, under ``prefix``.
@@ -217,17 +218,21 @@ class Qwen35Reference:
             return np.concatenate([a * cos - b * sin, b * cos + a * sin, t[..., rot:]], axis=-1)
 
         q, k = rope(q), rope(k)
-        order = np.arange(tokens)
-        allowed = order[None, :] <= order[:, None]  # causal by sequence index, not RoPE position
-        group = heads // kv_heads
-        out = np.empty((tokens, heads, dim), dtype=np.float32)
-        for head in range(heads):
-            scores = (q[:, head] @ k[:, head // group].T).astype(np.float64) * dim**-0.5
-            scores = np.where(allowed, scores, -np.inf)
-            scores -= scores.max(axis=-1, keepdims=True)
-            probs = np.exp(scores)
-            probs /= probs.sum(axis=-1, keepdims=True)
-            out[:, head] = (probs @ v[:, head // group]).astype(np.float32)
+        if paged_kv is None:
+            order = np.arange(tokens)
+            allowed = order[None, :] <= order[:, None]  # causal by sequence index, not RoPE position
+            group = heads // kv_heads
+            out = np.empty((tokens, heads, dim), dtype=np.float32)
+            for head in range(heads):
+                scores = (q[:, head] @ k[:, head // group].T).astype(np.float64) * dim**-0.5
+                scores = np.where(allowed, scores, -np.inf)
+                scores -= scores.max(axis=-1, keepdims=True)
+                probs = np.exp(scores)
+                probs /= probs.sum(axis=-1, keepdims=True)
+                out[:, head] = (probs @ v[:, head // group]).astype(np.float32)
+        else:
+            slot = cfg.layer_types[:index].count("full_attention")
+            out = paged_kv.attention(q, k, v, layer=index, slot=slot)
         out = out.reshape(tokens, heads * dim) * (1.0 / (1.0 + np.exp(-gate)))
         return out @ w[f"{prefix}.o_proj"].T
 
@@ -332,7 +337,7 @@ class Qwen35Reference:
         return out
 
     def logits(self, token_ids: Sequence[int], injected: Mapping[int, np.ndarray] | None = None,
-               positions: np.ndarray | None = None) -> np.ndarray:
+               positions: np.ndarray | None = None, *, paged_kv: PagedKvReference | None = None) -> np.ndarray:
         """Return ``[len(token_ids), vocab]`` float32 logits.
 
         ``injected`` replaces the embeddings at some positions (image
@@ -340,10 +345,11 @@ class Qwen35Reference:
         (default: each token's index on all three axes).
         """
 
-        return (self.hidden_states(token_ids, injected, positions) @ self.w["lm_head"].T).astype(np.float32)
+        hidden = self.hidden_states(token_ids, injected, positions, paged_kv=paged_kv)
+        return (hidden @ self.w["lm_head"].T).astype(np.float32)
 
     def hidden_states(self, token_ids: Sequence[int], injected: Mapping[int, np.ndarray] | None = None,
-                      positions: np.ndarray | None = None) -> np.ndarray:
+                      positions: np.ndarray | None = None, *, paged_kv: PagedKvReference | None = None) -> np.ndarray:
         """The final-normed hidden states ``[len(token_ids), hidden]`` that ``logits`` projects."""
 
         cfg = self.config
@@ -358,6 +364,8 @@ class Qwen35Reference:
             h = self._norm(f"{prefix}.input_layernorm", x)
             if cfg.layer_types[index] == "linear_attention":
                 x = x + self._linear_attention(index, h)
+            elif paged_kv is not None:
+                x = x + self._attention(index, h, positions, paged_kv=paged_kv)
             else:
                 x = x + self._attention(index, h, positions)
             h = self._norm(f"{prefix}.post_attention_layernorm", x)

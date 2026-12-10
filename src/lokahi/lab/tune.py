@@ -24,7 +24,8 @@ from .bench.statistics import paired_comparison, summary
 
 DEFAULTS = {'qmv_mma_min_rows': 3, 'moe_grouped_min_tokens': 16, 'gdn_chunk_min_rows': 16,
             'attn_mm_min_rows': 16, 'decode_groups_per_core': 8, 'decode_max_blocks': 64,
-            'prefill_max_blocks': 8, 'latent_min_block_keys': 64, 'inflight_steps': 2}
+            'prefill_max_blocks': 8, 'latent_min_block_keys': 64, 'inflight_steps': 2,
+            'prefill_passes_per_buffer': 0}
 GRID = {
     'qmv_mma_min_rows': (2, 3, 4, 6, 9),
     'moe_grouped_min_tokens': (4, 8, 16, 32, 64),
@@ -35,6 +36,7 @@ GRID = {
     'prefill_max_blocks': (2, 4, 8, 16, 32),
     'latent_min_block_keys': (16, 32, 64, 128, 256),
     'inflight_steps': (1, 2, 3, 4),
+    'prefill_passes_per_buffer': (0, 1, 8, 32),
 }
 METRIC = {'decode': 'decode_tokens_per_second', 'prefill': 'prompt_tokens_per_second'}
 WARMUPS, PAIRS, REPLICATIONS, THRESHOLD = 3, 10, 2, 0.02
@@ -132,13 +134,18 @@ def search(bench, fields, objective, start=None, *, pairs=PAIRS, replications=RE
     return {'tuning': changed, 'effective': current, 'steps': steps}
 
 
-def engine_bench(engine, model, tokens_file, max_new):
+def engine_bench(engine, model, tokens_file, max_new, *, max_context=4096):
     def bench(tuning, warmups, repetitions):
         with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as handle:
-            json.dump(tuning, handle)
+            # The unbounded default also works with engines predating this field.
+            overrides = dict(tuning)
+            if overrides.get('prefill_passes_per_buffer') == 0:
+                del overrides['prefill_passes_per_buffer']
+            json.dump(overrides, handle)
         try:
             result = subprocess.run([str(engine), 'bench', '--model', str(model), '--backend', 'metal',
                                      '--tokens-file', str(tokens_file), '--max-new', str(max_new),
+                                     '--max-context', str(max_context),
                                      '--warmups', str(warmups), '--repetitions', str(repetitions),
                                      '--tuning', handle.name], capture_output=True, text=True, timeout=1800)
         finally:
@@ -146,7 +153,14 @@ def engine_bench(engine, model, tokens_file, max_new):
         if result.returncode != 0:
             raise RuntimeError(f'engine bench failed: {result.stderr.strip()[-400:]}')
         report = json.loads(result.stdout.strip().splitlines()[-1])
-        if report['tuning'] != tuning:
+        effective = dict(report['tuning'])
+        # Older engines omit these paged-only switches. The contiguous
+        # benchmark accepts their disabled defaults in newer engine reports.
+        for field in ('paged_matrix_attention', 'paged_flash_prefill', 'paged_channel_words', 'paged_layer_major',
+                      'paged_paired_heads', 'paged_paired_prefill'):
+            if field not in tuning and effective.get(field) == 0:
+                del effective[field]
+        if effective != tuning and effective != overrides:
             raise RuntimeError('the engine ran a different tuning than requested')
         return report
     return bench
@@ -155,9 +169,12 @@ def engine_bench(engine, model, tokens_file, max_new):
 def prompt_tokens(engine, model, length):
     """`length` tokens of the engine's own encoding of repeated text."""
     text = ' The quick brown fox jumps over the lazy dog.' * (length // 4 + 8)
-    result = subprocess.run([str(engine), 'tokenize', '--model', str(model), '--text', text],
-                            capture_output=True, text=True, check=True, timeout=120)
-    ids = json.loads(result.stdout.strip().splitlines()[-1])['ids']
+    with tempfile.NamedTemporaryFile('w', suffix='.json') as handle:
+        json.dump([text], handle)
+        handle.flush()
+        result = subprocess.run([str(engine), 'tokenize', '--model', str(model), '--texts-file', handle.name],
+                                capture_output=True, text=True, check=True, timeout=120)
+    ids, = json.loads(result.stdout.strip().splitlines()[-1])['ids']
     if len(ids) < length:
         raise RuntimeError('the prompt text encodes to too few tokens')
     return ids[:length]
@@ -173,20 +190,22 @@ def run(engine, model, *, prompt_length, max_new, objective, fields=None, start=
         raise ValueError('unknown tuning fields: ' + ', '.join(unknown))
     guard = admission()
     tokens = prompt_tokens(engine, model, prompt_length)
+    max_context = max(4096, len(tokens) + max_new - 1)
     raw = []
     with tempfile.TemporaryDirectory(prefix='lokahi-lab-tune-') as folder:
         tokens_file = Path(folder) / 'prompt.txt'
         tokens_file.write_text(','.join(map(str, tokens)))
-        result = search(engine_bench(engine, model, tokens_file, max_new), fields, objective, start, log=raw.append)
-    device = raw[0]['report']['device'] if raw else None
+        bench = engine_bench(engine, model, tokens_file, max_new, max_context=max_context)
+        result = search(bench, fields, objective, start, log=raw.append)
+    control = raw[0]['control']
     report = {
         'evidence_kind': 'hardware', 'kind': 'lokahi_tuning', 'objective': objective,
-        'device': device, 'os_build': command(['sw_vers', '-buildVersion']),
+        'device': control['device'], 'os_build': command(['sw_vers', '-buildVersion']),
         'gpu_cores': _gpu_cores(), 'engine_sha256': hashlib.sha256(engine.read_bytes()).hexdigest(),
         'tuner_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        'model': {'directory_name': model.name, 'architecture': raw[0]['report']['architecture'] if raw else None,
+        'model': {'directory_name': model.name, 'architecture': control['architecture'],
                   'config_sha256': hashlib.sha256((model / 'config.json').read_bytes()).hexdigest()},
-        'workload': {'prompt_tokens': prompt_length, 'max_new': max_new, 'prompt_sha256':
+        'workload': {'prompt_tokens': prompt_length, 'max_new': max_new, 'max_context': max_context, 'prompt_sha256':
                      hashlib.sha256(','.join(map(str, tokens)).encode()).hexdigest()},
         'protocol': {'warmups': WARMUPS, 'pairs': PAIRS, 'replications': REPLICATIONS, 'threshold': THRESHOLD},
         'admission': guard, **result,

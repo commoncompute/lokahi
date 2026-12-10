@@ -55,6 +55,7 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 
 from ..formats.safetensors import bf16_to_f32, f32_to_bf16, read_safetensors
+from .turboquant import PagedKvReference
 from .gemma3 import load_dense_weights
 
 
@@ -244,13 +245,20 @@ class Gemma4Reference:
         return k, _rms(v, cfg.rms_norm_eps)
 
     def _attention(self, index: int, x: np.ndarray, positions: np.ndarray, kv: tuple[np.ndarray, np.ndarray],
-                   blocks: Sequence[tuple[int, int]] = ()):
+                   blocks: Sequence[tuple[int, int]] = (), paged_kv: PagedKvReference | None = None):
         cfg = self.config
         prefix = f"model.layers.{index}.self_attn"
         n, heads, dim = x.shape[0], cfg.num_attention_heads, cfg.head_size(index)
         q = (x @ self.w[f"{prefix}.q_proj"].T).reshape(n, heads, dim)
         q = _rope(self._norm(f"{prefix}.q_norm", q), positions, cfg.inv_freq(index))
         k, v = kv
+        if paged_kv is not None:
+            source = cfg.kv_source(index)
+            out = paged_kv.attention(q, k, v, layer=source, slot=source, scale=1.0,
+                                     image_blocks=blocks if cfg.bidirectional_vision else (),
+                                     bidirectional_images=cfg.sliding(index),
+                                     window=cfg.sliding_window if cfg.sliding(index) else None)
+            return out.reshape(n, heads * dim) @ self.w[f"{prefix}.o_proj"].T
         i, j = positions[:, None], positions[None, :]
         allowed = j <= i
         if cfg.sliding(index):
@@ -300,12 +308,14 @@ class Gemma4Reference:
         return out
 
     def logits(self, token_ids: Sequence[int], injected: Mapping[int, np.ndarray] | None = None,
-               blocks: Sequence[tuple[int, int]] = ()) -> np.ndarray:
+               blocks: Sequence[tuple[int, int]] = (), *, kv_f16: bool = False,
+               paged_kv: PagedKvReference | None = None) -> np.ndarray:
         """Return ``[len(token_ids), vocab]`` float32 logits.
 
         ``injected`` maps prompt positions to rows that replace their scaled
         token embeddings (image features); ``blocks`` are each image's
         ``[begin, end)`` positions.
+        With ``kv_f16``, round the stored keys and values to binary16 before attention.
         """
 
         cfg = self.config
@@ -325,8 +335,12 @@ class Gemma4Reference:
             h = self._norm(f"{prefix}.input_layernorm", x)
             source = cfg.kv_source(index)
             if source == index:
-                kvs[index] = self._kv(index, h, positions)
-            attention = self._attention(index, h, positions, kvs[source], blocks)
+                k, v = self._kv(index, h, positions)
+                if kv_f16:
+                    k = k.astype(np.float16).astype(np.float32)
+                    v = v.astype(np.float16).astype(np.float32)
+                kvs[index] = (k, v)
+            attention = self._attention(index, h, positions, kvs[source], blocks, paged_kv)
             x = x + self._norm(f"{prefix}.post_attention_layernorm", attention)
             h = self._norm(f"{prefix}.pre_feedforward_layernorm", x)
             mlp = (_gelu_tanh(h @ self.w[f"{prefix}.mlp.gate_proj"].T) * (h @ self.w[f"{prefix}.mlp.up_proj"].T)) @ (

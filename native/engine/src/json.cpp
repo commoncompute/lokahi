@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <span>
 
 #include "common.h"
 
@@ -9,12 +10,21 @@ namespace lokahi {
 
 class JsonParser {
  public:
-  explicit JsonParser(std::string_view text) : text_(text) {}
+  explicit JsonParser(std::string_view text, std::span<const std::string_view> path = {}) : text_(text), path_(path) {}
 
   Json parse_document() {
     Json value = parse_value(0);
     skip_ws();
     LK_CHECK(pos_ == text_.size(), "json: trailing characters");
+    if (!path_.empty()) {
+      Json* item = &value;
+      for (std::string_view key : path_) {
+        auto it = item->object_.find(std::string(key));
+        if (it == item->object_.end()) return {};
+        item = &it->second;
+      }
+      return std::move(*item);
+    }
     return value;
   }
 
@@ -47,7 +57,7 @@ class JsonParser {
     return false;
   }
 
-  Json parse_value(int depth) {
+  Json parse_value(int depth, bool retain = true) {
     LK_CHECK(depth < kMaxDepth, "json: nesting too deep");
     skip_ws();
     Json out;
@@ -65,7 +75,11 @@ class JsonParser {
         std::string key = parse_string();
         skip_ws();
         expect(':');
-        out.object_[key] = parse_value(depth + 1);
+        if (retain && (static_cast<size_t>(depth) >= path_.size() || key == path_[depth])) {
+          out.object_[key] = parse_value(depth + 1);
+        } else {
+          parse_value(depth + 1, false);
+        }
         skip_ws();
         if (peek() == ',') {
           ++pos_;
@@ -84,7 +98,8 @@ class JsonParser {
         return out;
       }
       while (true) {
-        out.array_.push_back(parse_value(depth + 1));
+        if (retain && static_cast<size_t>(depth) >= path_.size()) out.array_.push_back(parse_value(depth + 1));
+        else parse_value(depth + 1, false);
         skip_ws();
         if (peek() == ',') {
           ++pos_;
@@ -211,10 +226,15 @@ class JsonParser {
   }
 
   std::string_view text_;
+  std::span<const std::string_view> path_;
   size_t pos_ = 0;
 };
 
 Json Json::parse(std::string_view text) { return JsonParser(text).parse_document(); }
+
+Json Json::parse_path(std::string_view text, std::initializer_list<std::string_view> path) {
+  return JsonParser(text, {path.begin(), path.size()}).parse_document();
+}
 
 bool Json::as_bool() const {
   LK_CHECK(type_ == Type::Bool, "json: expected bool");

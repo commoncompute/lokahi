@@ -63,6 +63,8 @@ struct Qwen35VisionConfig {
   int position_side = 0;    // sqrt(num_position_embeddings)
   int text_hidden_size = 0;  // out_hidden_size
   int image_token_id = -1;
+  int video_token_id = -1;
+  int video_tokens_per_second = 0;
   std::vector<int> deepstack;  // deepstack_visual_indexes, increasing
   // Qwen3.5's (and Qwen3-VL's) tower, Qwen2.5-VL's or Qwen2-VL's.
   enum class Tower { Qwen3_5, Qwen2_5, Qwen2 } tower = Tower::Qwen3_5;
@@ -78,15 +80,20 @@ struct Qwen35VisionConfig {
   bool qwen3_5() const { return tower == Tower::Qwen3_5; }
   int64_t min_pixels = 65536;     // the processor's size.shortest_edge
   int64_t max_pixels = 16777216;  // and size.longest_edge
-  float rescale = 1.0f / 255.0f;
-  float mean[3] = {0.5f, 0.5f, 0.5f};
-  float std[3] = {0.5f, 0.5f, 0.5f};
+  struct Normalization {
+    float rescale = 1.0f / 255.0f;
+    float mean[3] = {0.5f, 0.5f, 0.5f};
+    float std[3] = {0.5f, 0.5f, 0.5f};
+  } image_pixels, video_pixels;
+  int64_t max_video_pixels = 0;  // Per frame on Qwen2.5, across the clip on Qwen3. Zero means unspecified.
 
   int head_dim() const { return hidden_size / num_heads; }
   int factor() const { return patch_size * merge; }
+  int patch_width(bool pair) const { return 3 * patch_size * patch_size * (pair ? 2 : 1); }
 
   // config.json plus, when given, preprocessor_config.json.
-  static Qwen35VisionConfig from_json(const Json& config, const Json* preprocessor);
+  static Qwen35VisionConfig from_json(const Json& config, const Json* preprocessor,
+                                      const Json* video_preprocessor = nullptr);
 };
 
 // Whether config.json describes a Qwen3.5, Qwen3-VL (dense or MoE),
@@ -109,6 +116,8 @@ struct Qwen35VisionWeights {
   // bias and the position table [side * side, hidden] (both empty for
   // Qwen2.5-VL).
   std::vector<float> patch_weight, patch_bias, positions;
+  // Unfolded Conv3d weights for video, over (channel, time, row, column).
+  std::vector<float> video_patch_weight;
   std::vector<Layer> layers;
   // fc2(gelu(fc1(norm(.)))): the norm covers one patch (the merger) or a
   // concatenated square (the deepstack mergers); Qwen2.5-VL's is an RMSNorm.
@@ -127,20 +136,27 @@ struct Qwen35VisionWeights {
 class Qwen35VisionEncoder : public VisionEncoder {
  public:
   int image_token_id() const override { return config().image_token_id; }
+  int video_token_id() const override { return config().video_token_id; }
+  int video_tokens_per_second() const override { return config().video_tokens_per_second; }
   int text_hidden_size() const override { return config().text_hidden_size; }
   std::pair<int, int> target_size(int width, int height) const override;
   int tokens_for(int width, int height) const override;
   std::pair<int, int> token_grid(int width, int height) const override;
+  std::pair<int, int> video_token_grid(int width, int height, size_t padded_frames) const override;
   std::vector<float> encode(const Image& image) override { return encode_features(image).rows; }
+  ImageFeatures encode_features(const Image& image) override { return encode_tube(image, nullptr); }
+  ImageFeatures encode_frame_pair(const Image& first, const Image& second) override;
 
   const Qwen35VisionConfig& config() const { return weights_->config; }
 
  protected:
   explicit Qwen35VisionEncoder(std::shared_ptr<const Qwen35VisionWeights> weights) : weights_(std::move(weights)) {}
 
-  // Normalized patches [rows * cols, 3 * P * P] in merge-block order, each
-  // flattened as (channel, row, column).
-  std::vector<float> patches(const Image& image) const;
+  virtual ImageFeatures encode_tube(const Image& first, const Image* second) = 0;
+  std::pair<int, int> spatial_grid(int width, int height) const;
+  // Normalized patches in merge-block order, flattened as
+  // (channel, time, row, column). The image path uses its folded weights.
+  std::vector<float> patches(const Image& image, const Image* second) const;
   // Patch i's (row, column) in merge-block order.
   std::pair<int, int> patch_position(int index, int cols) const;
   // Qwen2.5-VL: the patches of each window of a rows x cols patch grid, in

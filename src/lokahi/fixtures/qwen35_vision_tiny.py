@@ -46,6 +46,7 @@ class TinyQwen35VisionSpec:
     min_pixels: int = 1024
     max_pixels: int = 8192
     seed: int = 300
+    video_token_id: int | None = None
 
     def vision_config(self) -> dict:
         return {
@@ -127,11 +128,16 @@ def write_tiny_qwen35_vision(directory: Path, spec: TinyQwen35VisionSpec = TinyQ
         raise ValueError("Qwen3-Next has no vision tower")
     if max(spec.image_token_id, spec.vision_start_token_id, spec.vision_end_token_id) >= spec.text.vocab_size:
         raise ValueError("the image tokens must be inside the vocabulary")
+    if spec.video_token_id is not None and (not 0 <= spec.video_token_id < spec.text.vocab_size or
+            spec.video_token_id in (spec.image_token_id, spec.vision_start_token_id, spec.vision_end_token_id)):
+        raise ValueError("the video token must be distinct and inside the vocabulary")
     write_tiny_qwen35(directory, spec.text)
     tensors, metadata = read_safetensors(directory / "model.safetensors")
     config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     config.update(image_token_id=spec.image_token_id, vision_start_token_id=spec.vision_start_token_id,
                   vision_end_token_id=spec.vision_end_token_id, vision_config=spec.vision_config())
+    if spec.video_token_id is not None:
+        config["video_token_id"] = spec.video_token_id
     write_tower(tensors, spec, spec.text.mlx, spec.text.hidden_size)
 
     (directory / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")

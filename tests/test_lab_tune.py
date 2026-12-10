@@ -1,10 +1,14 @@
 """Synthetic contract tests for the lab's tuning search; they prove the
 decision rules, not any speed."""
+import json
+from pathlib import Path
 import random
+import subprocess
 
 import pytest
 
 from lokahi.lab.tune import DEFAULTS, GRID, judge_value, relevant_fields, search
+from lokahi.lab import system, tune
 
 
 def fake_engine(speed, tokens=lambda tuning: [1, 2, 3], seed=7):
@@ -69,3 +73,56 @@ def test_fields_follow_the_architecture():
     assert 'gdn_chunk_min_rows' in relevant_fields({'text_config': {'layer_types': ['linear_attention']}})
     assert 'latent_min_block_keys' in relevant_fields({'kv_lora_rank': 512})
     assert set(DEFAULTS) == set(GRID)
+
+
+@pytest.mark.parametrize('paged_defaults', [
+    {}, {'paged_matrix_attention': 0, 'paged_flash_prefill': 0, 'paged_channel_words': 0},
+    {'paged_layer_major': 0}, {'paged_flash_prefill': 1}, {'paged_channel_words': 1}, {'paged_layer_major': 1},
+    {'paged_paired_heads': 0}, {'paged_paired_heads': 1},
+    {'paged_paired_prefill': 0}, {'paged_paired_prefill': 1},
+])
+def test_long_prefill_tuning_report_uses_the_measured_control(tmp_path, monkeypatch, paged_defaults):
+    model = tmp_path / 'generated'
+    model.mkdir()
+    (model / 'config.json').write_text('{"model_type": "llama"}')
+    engine = tmp_path / 'engine'
+    engine.touch()
+    monkeypatch.setattr(system, 'admission', lambda: {})
+    monkeypatch.setattr(system, 'command', lambda args: '')
+    requested_length = 32768
+    observed = []
+
+    def invoke(args, **kwargs):
+        if args[1] == 'tokenize':
+            texts = json.loads(Path(args[args.index('--texts-file') + 1]).read_text())
+            assert len(texts) == 1 and texts[0].startswith(' The quick brown fox')
+            output = {'ids': [[7] * requested_length]}
+        else:
+            assert args[1] == 'bench'
+            assert int(args[args.index('--max-context') + 1]) == requested_length + 15
+            settings = json.loads(Path(args[args.index('--tuning') + 1]).read_text())
+            cap = settings.get('prefill_passes_per_buffer', 0)
+            observed.append(cap)
+            # A pre-option control omits the default field in its report.
+            output = {'device': 'fixture device', 'architecture': 'llama', 'tuning': {**settings, **paged_defaults},
+                      'repetitions': [{'token_ids': [1, 2], 'prompt_tokens_per_second': 10,
+                                       'decode_tokens_per_second': 2}] * 2}
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(output), stderr='')
+
+    monkeypatch.setattr(tune.subprocess, 'run', invoke)
+    out = tmp_path / 'screen.json'
+    run_options = dict(prompt_length=requested_length, max_new=16, objective='prefill',
+                       fields=['prefill_passes_per_buffer'], out=out)
+    if any(paged_defaults.values()):
+        with pytest.raises(RuntimeError, match='different tuning'):
+            tune.run(engine, model, **run_options)
+        return
+    report = tune.run(engine, model, **run_options)
+    assert set(observed) == {0, 1, 8, 32}
+    assert json.loads(out.read_text()) == report
+    raw = [json.loads(line) for line in out.with_suffix('.raw.jsonl').read_text().splitlines()]
+    assert len(raw) == 3
+    assert report['device'] == raw[0]['control']['device'] == 'fixture device'
+    assert report['model']['architecture'] == raw[0]['control']['architecture'] == 'llama'
+    assert report['workload']['max_context'] == requested_length + 15
+    assert report['tuning'] == {}

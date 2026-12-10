@@ -22,8 +22,12 @@ set(LOKAHI_CORE_SOURCES
   src/c_api.cpp
   src/chat_template.cpp
   src/decoder.cpp
+  src/gemma4_unified_vision.cpp
   src/gemma4_vision.cpp
   src/json.cpp
+  src/governor.cpp
+  src/kv_paged.cpp
+  src/kv_spill.cpp
   src/model.cpp
   src/quant.cpp
   src/qwen3_5_vision.cpp
@@ -36,6 +40,7 @@ set(LOKAHI_CORE_SOURCES
   src/text_stream.cpp
   src/thread_pool.cpp
   src/tokenizer.cpp
+  src/turboquant.cpp
   src/unicode.cpp
   src/vision.cpp
   src/wire.cpp
@@ -50,19 +55,34 @@ if(LOKAHI_METAL)
   # Metal toolchain; pipelines are compiled once at model load.
   set(LOKAHI_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/src/metal/decoder_kernels.metal)
   set(LOKAHI_SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/decoder_kernels_source.h)
+  set(LOKAHI_PAGED_SHADER ${CMAKE_CURRENT_SOURCE_DIR}/src/metal/turboquant_attention.metal)
+  set(LOKAHI_PAGED_SHADER_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/turboquant_attention_source.h)
   add_custom_command(
     OUTPUT ${LOKAHI_SHADER_HEADER}
     COMMAND ${CMAKE_COMMAND} -DINPUT=${LOKAHI_SHADER} -DOUTPUT=${LOKAHI_SHADER_HEADER}
             -DSYMBOL=kDecoderKernelSource -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake
     DEPENDS ${LOKAHI_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake
     COMMENT "Embedding Metal kernels")
-  list(APPEND LOKAHI_CORE_SOURCES src/metal/metal_decoder.mm src/metal/metal_vision.mm src/metal/gpu_cores.cpp
-       ${LOKAHI_SHADER_HEADER})
+  add_custom_command(
+    OUTPUT ${LOKAHI_PAGED_SHADER_HEADER}
+    COMMAND ${CMAKE_COMMAND} -DINPUT=${LOKAHI_PAGED_SHADER} -DOUTPUT=${LOKAHI_PAGED_SHADER_HEADER}
+            -DSYMBOL=kTurboQuantAttentionSource -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake
+    DEPENDS ${LOKAHI_PAGED_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake
+    COMMENT "Embedding Metal paged attention")
+  list(APPEND LOKAHI_CORE_SOURCES src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm
+       src/metal/gpu_cores.cpp ${LOKAHI_SHADER_HEADER} ${LOKAHI_PAGED_SHADER_HEADER})
   if(LOKAHI_CHECK_METAL_SHADERS)
     add_custom_target(lokahi_shader_check ALL
       COMMAND xcrun -sdk macosx metal -std=metal3.0 -Werror -c ${LOKAHI_SHADER}
               -o ${CMAKE_CURRENT_BINARY_DIR}/decoder_kernels.air
-      DEPENDS ${LOKAHI_SHADER}
+      COMMAND xcrun -sdk macosx metal -std=metal3.0 -Werror -c ${LOKAHI_PAGED_SHADER}
+              -o ${CMAKE_CURRENT_BINARY_DIR}/turboquant_attention.air
+      COMMAND xcrun -sdk macosx metal -std=metal3.0 -Werror -DLOKAHI_PAGED_MATRIX=1 -DLOKAHI_PAIRED_HEADS=1 -c ${LOKAHI_PAGED_SHADER}
+              -o ${CMAKE_CURRENT_BINARY_DIR}/turboquant_matrix_attention.air
+      COMMAND xcrun -sdk macosx metal -std=metal3.0 -Werror -DLOKAHI_CHANNEL_KEYS=1 -DLOKAHI_PAIRED_HEADS=1
+              -DLOKAHI_VALUE_CORRECTION=1 -DLOKAHI_PACKED_HEAD_WIDTH=512 -fno-fast-math -c ${LOKAHI_PAGED_SHADER}
+              -o ${CMAKE_CURRENT_BINARY_DIR}/turboquant_paired_channel_attention.air
+      DEPENDS ${LOKAHI_SHADER} ${LOKAHI_PAGED_SHADER}
       COMMENT "Checking Metal kernels with xcrun metal")
   endif()
 endif()
@@ -75,9 +95,11 @@ find_package(Threads REQUIRED)
 target_link_libraries(lokahi_core PUBLIC Threads::Threads)
 if(LOKAHI_METAL)
   target_compile_definitions(lokahi_core PUBLIC LOKAHI_WITH_METAL=1)
-  set_source_files_properties(src/metal/metal_decoder.mm src/metal/metal_vision.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+  set_source_files_properties(src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm
+                              PROPERTIES COMPILE_FLAGS "-fobjc-arc")
   target_link_libraries(lokahi_core PUBLIC "-framework Foundation" "-framework Metal" "-framework IOKit"
-                        "-framework CoreFoundation")
+                        "-framework CoreFoundation" "-framework AVFoundation" "-framework VideoToolbox" "-framework CoreVideo"
+                        "-framework CoreMedia" "-framework CoreGraphics")
 endif()
 
 # Shared library exposing the C ABI (include/lokahi/lokahi.h).
@@ -93,7 +115,34 @@ add_executable(lokahi_cli tools/lokahi_cli.cpp)
 set_target_properties(lokahi_cli PROPERTIES OUTPUT_NAME lokahi)
 target_link_libraries(lokahi_cli PRIVATE lokahi_core)
 
+add_executable(lokahi_kv_retrieval_probe EXCLUDE_FROM_ALL tools/kv_retrieval_probe.cpp)
+target_link_libraries(lokahi_kv_retrieval_probe PRIVATE lokahi_core)
+
 enable_testing()
 add_executable(lokahi_engine_tests tests/engine_tests.cpp)
 target_link_libraries(lokahi_engine_tests PRIVATE lokahi_core)
 add_test(NAME lokahi_engine_tests COMMAND lokahi_engine_tests)
+add_executable(lokahi_kv_paged_tests tests/kv_paged_tests.cpp)
+target_link_libraries(lokahi_kv_paged_tests PRIVATE lokahi_core)
+add_test(NAME lokahi_kv_paged_tests COMMAND lokahi_kv_paged_tests)
+if(APPLE)
+  add_executable(lokahi_kv_spill_tests tests/kv_spill_tests.cpp)
+  target_link_libraries(lokahi_kv_spill_tests PRIVATE lokahi_core)
+  add_test(NAME lokahi_kv_spill_tests COMMAND lokahi_kv_spill_tests)
+  set_tests_properties(lokahi_kv_spill_tests PROPERTIES SKIP_RETURN_CODE 77)
+  add_executable(lokahi_kv_checkpoint_bench tools/kv_checkpoint_bench.cpp)
+  target_link_libraries(lokahi_kv_checkpoint_bench PRIVATE lokahi_core)
+  add_executable(lokahi_kv_checkpoint_attention EXCLUDE_FROM_ALL tools/kv_checkpoint_attention.cpp)
+  target_link_libraries(lokahi_kv_checkpoint_attention PRIVATE lokahi_core)
+endif()
+if(LOKAHI_METAL)
+  add_executable(lokahi_kv_restore_bench tools/kv_restore_bench.cpp)
+  target_link_libraries(lokahi_kv_restore_bench PRIVATE lokahi_core)
+  add_executable(lokahi_kv_decode_bench EXCLUDE_FROM_ALL tools/kv_decode_bench.mm)
+  target_link_libraries(lokahi_kv_decode_bench PRIVATE lokahi_core)
+  add_executable(lokahi_kv_paged_metal_tests tests/kv_paged_metal_tests.mm)
+  set_source_files_properties(tests/kv_paged_metal_tests.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
+  target_link_libraries(lokahi_kv_paged_metal_tests PRIVATE lokahi_core)
+  add_test(NAME lokahi_kv_paged_metal_tests COMMAND lokahi_kv_paged_metal_tests)
+  set_tests_properties(lokahi_kv_paged_metal_tests PROPERTIES SKIP_RETURN_CODE 77)
+endif()

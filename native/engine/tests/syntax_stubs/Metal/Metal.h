@@ -11,8 +11,16 @@ typedef NSUInteger MTLLanguageVersion;
 enum { MTLLanguageVersion3_0 = 196608 };
 typedef NSUInteger MTLCommandBufferStatus;
 enum { MTLCommandBufferStatusCompleted = 4 };
-@protocol MTLBuffer
+typedef NSUInteger MTLResourceUsage;
+enum { MTLResourceUsageRead = 1 };
+typedef NSUInteger MTLArgumentBuffersTier;
+enum { MTLArgumentBuffersTier2 = 1 };
+@protocol MTLResource
+@end
+@protocol MTLBuffer <MTLResource>
 - (void*)contents;
+- (NSUInteger)length;
+- (unsigned long long)gpuAddress;
 @end
 @protocol MTLFunction
 @end
@@ -25,6 +33,7 @@ enum { MTLCommandBufferStatusCompleted = 4 };
 - (void)setBytes:(const void*)bytes length:(NSUInteger)length atIndex:(NSUInteger)index;
 - (void)dispatchThreadgroups:(MTLSize)groups threadsPerThreadgroup:(MTLSize)threads;
 - (void)dispatchThreads:(MTLSize)threads threadsPerThreadgroup:(MTLSize)group;
+- (void)useResources:(const id<MTLResource>*)resources count:(NSUInteger)count usage:(MTLResourceUsage)usage;
 - (void)endEncoding;
 @end
 @protocol MTLCommandBuffer
@@ -42,8 +51,11 @@ enum { MTLCommandBufferStatusCompleted = 4 };
 @interface MTLFunctionConstantValues : NSObject
 - (void)setConstantValue:(const void*)value type:(MTLDataType)type atIndex:(NSUInteger)index;
 @end
+enum MTLMathMode { MTLMathModeSafe };
 @interface MTLCompileOptions : NSObject
 @property MTLLanguageVersion languageVersion;
+@property MTLMathMode mathMode;
+@property BOOL fastMathEnabled;
 @end
 @protocol MTLLibrary
 - (id<MTLFunction>)newFunctionWithName:(NSString*)name;
@@ -55,7 +67,11 @@ enum { MTLCommandBufferStatusCompleted = 4 };
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError**)error;
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options;
 - (id<MTLBuffer>)newBufferWithBytes:(const void*)pointer length:(NSUInteger)length options:(MTLResourceOptions)options;
+- (id<MTLBuffer>)newBufferWithBytesNoCopy:(void*)pointer length:(NSUInteger)length
+                                options:(MTLResourceOptions)options deallocator:(void (^)(void*, NSUInteger))deallocator;
 - (NSUInteger)maxBufferLength;
+- (MTLArgumentBuffersTier)argumentBuffersSupport;
+- (BOOL)hasUnifiedMemory;
 - (NSString*)name;
 @end
 id<MTLDevice> MTLCreateSystemDefaultDevice(void);

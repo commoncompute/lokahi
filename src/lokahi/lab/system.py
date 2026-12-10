@@ -76,10 +76,16 @@ def admission():
     free = shutil.disk_usage(home).free
     if free < RESERVE:
         raise ValueError(f'internal SSD reserve below 40 GiB: {free} < {RESERVE} bytes')
-    pressure = command(['memory_pressure', '-Q'])
+    try:
+        pressure = command(['memory_pressure', '-Q'])
+    except (OSError, subprocess.SubprocessError) as error:
+        raise ValueError(f'current memory pressure unavailable: {error}') from error
     match = re.search(r'System-wide memory free percentage:\s*(\d+)%', pressure)
-    if not match or int(match[1]) < 20:
-        raise ValueError('current memory pressure is unsafe or unavailable')
-    return {'free_internal_ssd_bytes': free, 'memory_free_percent': int(match[1]),
+    if not match or int(match[1]) > 100:
+        raise ValueError('current memory pressure unavailable: memory_pressure -Q returned no valid percentage')
+    percent = int(match[1])
+    if percent < 20:
+        raise ValueError(f'current memory pressure is unsafe: {percent}% free, below the 20% threshold')
+    return {'free_internal_ssd_bytes': free, 'memory_free_percent': percent,
             'swap': command(['sysctl', '-n', 'vm.swapusage']),
             'thermal': command(['pmset', '-g', 'therm'])}

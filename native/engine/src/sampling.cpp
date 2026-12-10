@@ -1,5 +1,7 @@
 #include "sampling.h"
 
+#include "governor.h"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -59,13 +61,13 @@ int32_t argmax_lowest(const float* values, int count) {
 // of the mass (mlx_lm's rule, with boundary ties kept). Tokens below `floor`
 // are already filtered out, so the walk stops there. The nucleus is usually
 // small, so tokens are ordered in growing windows instead of sorting them all.
-uint32_t top_p_threshold(const float* logits, const std::vector<uint32_t>& keys, float max_logit, float top_p,
+uint32_t top_p_threshold(const float* logits, const InferenceVector<uint32_t>& keys, float max_logit, float top_p,
                          uint32_t floor) {
   const int vocab = static_cast<int>(keys.size());
   double z = 0.0;
   for (int i = 0; i < vocab; ++i) z += std::exp(static_cast<double>(logits[i]) - max_logit);
   const double target = static_cast<double>(top_p) * z;
-  std::vector<int32_t> order;
+  InferenceVector<int32_t> order;
   for (int i = 0; i < vocab; ++i) {
     if (keys[i] >= floor) order.push_back(i);
   }
@@ -102,7 +104,7 @@ int32_t sample_token(const float* logits, int vocab, const SamplingParams& p, in
   LK_CHECK(vocab > 0, "sampling: empty vocabulary");
   if (p.greedy()) return argmax_lowest(logits, vocab);
   validate_sampling(p);
-  std::vector<uint32_t> keys(static_cast<size_t>(vocab));
+  InferenceVector<uint32_t> keys(static_cast<size_t>(vocab));
   float max_logit = logits[0];
   for (int i = 0; i < vocab; ++i) {
     keys[static_cast<size_t>(i)] = order_key(logits[i]);
@@ -112,7 +114,7 @@ int32_t sample_token(const float* logits, int vocab, const SamplingParams& p, in
   uint32_t threshold = 0;
   if (p.min_p > 0.0f) threshold = std::max(threshold, order_key(max_logit + std::log(p.min_p)));
   if (p.top_k > 0 && p.top_k < vocab) {
-    std::vector<uint32_t> sorted = keys;
+    InferenceVector<uint32_t> sorted = keys;
     std::nth_element(sorted.begin(), sorted.begin() + (p.top_k - 1), sorted.end(), std::greater<>());
     threshold = std::max(threshold, sorted[static_cast<size_t>(p.top_k - 1)]);
   }

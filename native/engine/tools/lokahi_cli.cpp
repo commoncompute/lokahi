@@ -3,6 +3,7 @@
 //   lokahi info       --model DIR [--backend B]
 //   lokahi logits     --model DIR --tokens 2,5,9 [--prefill N] [--images A.rgb,B.rgb] --out FILE
 //   lokahi generate   --model DIR (--tokens 2,5,9 | --prompt TEXT) --max-new N [--no-eos-stop]
+//                     [--prefill-trace NEW.jsonl]   # completed prompt positions and process memory
 //                     [--images A.rgb,B.rgb]
 //                     [--temperature T] [--top-p P] [--top-k K] [--min-p M] [--seed S]
 //                     [--speculate N [--draft-reference FILE] [--drafter lookup|mtp|both]]
@@ -14,14 +15,16 @@
 //   (every command)   [--sequences S]   # sequences (KV caches) the model holds at once
 //   (every command)   [--tuning F.json]  # Metal dispatch thresholds (Tuning); bench reports them
 //   lokahi image-features --model DIR --images A.ppm[,B.ppm] --out FILE [--backend B]
+//   lokahi video-features --model DIR --video-frames A.ppm,B.ppm,... --out FILE [--backend B]
+//   logits and generate accept --video-frames with a model-formatted video prompt.
 //   lokahi image-geometry --model DIR --width W --height H   # the processor's resize target
 //   lokahi sample     --logits-file F.f32 --vocab V [sampling flags] [--steps N] [--first-step S]
 //                     [--backend cpu|metal]
 //   lokahi bench      --model DIR (--tokens ... | --tokens-file F) --max-new N
-//                     [--warmups W] [--repetitions R] [--images A.ppm,B.ppm]
+//                     [--warmups W] [--repetitions R] [--reuse-paged-prefix 0|1] [--images A.ppm,B.ppm]
 //                     [--speculate N [--draft-reference FILE] [--drafter lookup|mtp|both]]
 //   lokahi profile    --model DIR (--tokens ... | --tokens-file F | --prompt TEXT)
-//                     [--max-new N] [--warmups W]
+//                     [--max-new N] [--warmups W] [--packed-stages]
 //   lokahi tokenize   --model DIR (--text TEXT | --texts-file F.json) [--no-special]
 //   lokahi detokenize --model DIR (--tokens 1,2 | --ids-file F.json) [--keep-special]
 //                     [--stream [--stops-file S.json]]
@@ -40,8 +43,13 @@
 // of image tokens. --vision-attention-rows N bounds the Qwen towers' Metal
 // attention scores to N query rows at a time (by default, 128 MiB of them).
 #include <sys/resource.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -59,6 +67,8 @@
 #include "common.h"
 #include "model.h"
 #include "json.h"
+#include "paged_memory_report.h"
+#include "profile_report.h"
 #include "safetensors.h"
 #include "sampling.h"
 #include "service.h"
@@ -69,6 +79,7 @@
 
 #if defined(LOKAHI_WITH_METAL)
 #include "metal/metal_decoder.h"
+#include "video_ingest.h"
 #endif
 
 using namespace lokahi;
@@ -82,6 +93,23 @@ struct Args {
   std::string get(const std::string& key, const std::string& fallback = "") const {
     auto it = values.find(key);
     return it == values.end() ? fallback : it->second;
+  }
+  int integer(const std::string& key) const {
+    const std::string& value = values.at(key);
+    int result;
+    const auto end = value.data() + value.size();
+    const auto [parsed, error] = std::from_chars(value.data(), end, result);
+    LK_CHECK(error == std::errc{} && parsed == end, key + " must be an integer");
+    return result;
+  }
+  std::optional<size_t> unsigned_value(const std::string& key) const {
+    if (!has(key)) return std::nullopt;
+    const auto& value = values.at(key);
+    const auto end = value.data() + value.size();
+    size_t result;
+    const auto [parsed, error] = std::from_chars(value.data(), end, result);
+    LK_CHECK(error == std::errc{} && parsed == end, key + " must be a nonnegative integer");
+    return result;
   }
   int get_int(const std::string& key, int fallback) const {
     return has(key) ? std::atoi(get(key).c_str()) : fallback;
@@ -135,7 +163,39 @@ LoadOptions load_options(const Args& args) {
   options.max_context = args.get_int("max-context", 4096);
   options.prefill_chunk = args.get_int("prefill-chunk", 512);
   options.cpu_threads = static_cast<unsigned>(args.get_int("threads", 0));
+  options.kv_page_budget_bytes = args.unsigned_value("kv-page-budget-bytes");
+  options.kv_private_row_budget_bytes = args.unsigned_value("kv-private-row-budget-bytes");
+  options.kv_backing_budget_bytes = args.unsigned_value("kv-backing-budget-bytes");
+  options.kv_backing_dir = args.get("kv-backing-dir", "");
   options.kv_cache = args.get("kv-cache", "auto");
+  options.kv_page_layout = args.get("kv-page-layout", "standard");
+  if (args.has("kv-orthogonal-sketch")) {
+    const auto flag = args.get("kv-orthogonal-sketch");
+    LK_CHECK(flag == "0" || flag == "1", "kv-orthogonal-sketch expects 0 or 1");
+    options.kv_orthogonal_sketch = flag == "1";
+  }
+  if (args.has("kv-center-keys")) {
+    const auto flag = args.get("kv-center-keys");
+    LK_CHECK(flag == "0" || flag == "1", "kv-center-keys expects 0 or 1");
+    options.kv_center_keys = flag == "1";
+  }
+  if (args.has("kv-pack-512")) {
+    const auto flag = args.get("kv-pack-512");
+    LK_CHECK(flag == "0" || flag == "1", "kv-pack-512 expects 0 or 1");
+    options.kv_pack_512 = flag == "1";
+  }
+  if (args.has("prefill-f32-inputs")) {
+    const auto flag = args.get("prefill-f32-inputs");
+    LK_CHECK(flag == "0" || flag == "1", "prefill-f32-inputs expects 0 or 1");
+    options.prefill_f32_inputs = flag == "1";
+  }
+  if (args.has("kv-fp16-tail")) options.kv_fp16_tail = args.integer("kv-fp16-tail");
+  if (args.has("kv-fp16-layers")) options.kv_fp16_layers = args.integer("kv-fp16-layers");
+  // Only repeated requests can use a checkpoint of the prompt before reset.
+  const bool repeats = args.command == "bench" || args.command == "profile" || args.command == "generate-batch";
+  const std::string reuse = args.get("reuse-paged-prefix", repeats ? "1" : "0");
+  LK_CHECK(reuse == "0" || reuse == "1", "reuse-paged-prefix expects 0 or 1");
+  options.reuse_paged_prefix = reuse == "1";
   options.draft_model = args.get("draft-model", "");
   options.max_sequences = args.get_int("sequences", 1);
   if (args.has("tuning")) options.tuning = tuning_from_json(Json::parse(read_text_file(args.get("tuning"))));
@@ -166,28 +226,6 @@ SamplingParams sampling_options(const Args& args) {
   params.seed = std::stoull(args.get("seed", "0"));
   validate_sampling(params);
   return params;
-}
-
-std::string json_string(const std::string& text) {
-  std::string out = "\"";
-  for (unsigned char c : text) {
-    switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default:
-        if (c < 0x20) {
-          char buffer[8];
-          std::snprintf(buffer, sizeof(buffer), "\\u%04x", c);
-          out += buffer;
-        } else {
-          out.push_back(static_cast<char>(c));
-        }
-    }
-  }
-  return out + "\"";
 }
 
 Tokenizer load_tokenizer(const Args& args) {
@@ -228,11 +266,12 @@ std::vector<std::string> split_list(const std::string& text) {
   return items;
 }
 
-// Each --images file through the vision tower, in order, with the token
-// grids the decoder's positions follow (models with M-RoPE only).
-struct EncodedImages {
+// An image or temporal tube per feature block, with the token grids the
+// decoder's positions follow on models with M-RoPE.
+struct EncodedVision {
   std::vector<ImageFeatures> features;
   std::vector<std::pair<int, int>> grids;
+  std::vector<double> frame_seconds;
 };
 
 std::vector<Image> read_images(const Args& args, const VisionEncoder& encoder) {
@@ -242,8 +281,8 @@ std::vector<Image> read_images(const Args& args, const VisionEncoder& encoder) {
   return images;
 }
 
-EncodedImages encode_images(const std::vector<Image>& images, VisionEncoder& encoder) {
-  EncodedImages out;
+EncodedVision encode_images(const std::vector<Image>& images, VisionEncoder& encoder) {
+  EncodedVision out;
   for (const Image& image : images) {
     out.features.push_back(encoder.encode_features(image));
     const auto grid = encoder.token_grid(image.width, image.height);
@@ -252,14 +291,63 @@ EncodedImages encode_images(const std::vector<Image>& images, VisionEncoder& enc
   return out;
 }
 
-EncodedImages encode_images(const Args& args, VisionEncoder& encoder) {
+EncodedVision encode_images(const Args& args, VisionEncoder& encoder) {
   return encode_images(read_images(args, encoder), encoder);
+}
+
+bool takes_video(const Args& args) { return args.has("video-frames") || args.has("video-file"); }
+
+EncodedVision encode_video(const Args& args, VisionEncoder& encoder) {
+  LK_CHECK(encoder.video_token_id() >= 0, "this vision tower does not take video frames");
+  const auto paths = split_list(args.get("video-frames"));
+  EncodedVision out;
+  std::vector<Image> decoded;
+  if (args.has("video-file")) {
+#if defined(LOKAHI_WITH_METAL)
+    const size_t frames = args.unsigned_value("video-max-frames").value_or(32);
+    const size_t pixels = args.unsigned_value("video-max-pixels").value_or(1920 * 1080);
+    const int fps = args.has("video-fps") ? args.integer("video-fps") : 0;
+    for (auto& frame : read_movie(args.get("video-file"), frames, pixels, fps)) {
+      out.frame_seconds.push_back(frame.seconds);
+      decoded.push_back(std::move(frame.image));
+    }
+#else
+    LK_CHECK(false, "hardware movie ingest requires macOS and Metal");
+#endif
+  }
+  const size_t count = args.has("video-file") ? decoded.size() : paths.size();
+  LK_CHECK(count > 0, "video has no frames");
+  auto read = [&](size_t i) { return decoded.empty() ? read_image(paths[i], 0) : std::move(decoded[i]); };
+  const int frame_limit = encoder.single_frame_video_token_limit();
+  if (frame_limit > 0) {
+    for (size_t i = 0; i < count; ++i) {
+      const Image frame = read(i);
+      LK_CHECK(encoder.tokens_for(frame.width, frame.height) <= frame_limit, "video frame exceeds its token budget");
+      out.features.push_back(encoder.encode_features(frame));
+    }
+    return out;
+  }
+  std::pair<int, int> dimensions, grid;
+  for (size_t i = 0; i < count; i += 2) {
+    const Image first = read(i);
+    const auto size = std::pair(first.width, first.height);
+    if (i == 0) {
+      dimensions = size;
+      grid = encoder.video_token_grid(first.width, first.height, count + count % 2);
+    }
+    LK_CHECK(size == dimensions, "video frame sizes must match");
+    const bool has_next = i + 1 < count;
+    const Image second = has_next ? read(i + 1) : Image{};
+    out.features.push_back(encoder.encode_frame_pair(first, has_next ? second : first));
+    out.grids.push_back(grid);
+  }
+  return out;
 }
 
 // The vision encoder on the same backend as the decoder (--backend), with at
 // most --vision-attention-rows query rows per attention pass (0: a budget).
 std::unique_ptr<VisionEncoder> load_vision(const Args& args) {
-  auto encoder = VisionEncoder::load(args.get("model"), args.get("backend", "auto"),
+  auto encoder = VisionEncoder::load(args.get("model"), args.get("vision-backend", args.get("backend", "auto")),
                                      static_cast<unsigned>(args.get_int("threads", 0)));
   LK_CHECK(encoder != nullptr, "this model has no vision tower");
   const int rows = args.get_int("vision-attention-rows", 0);
@@ -268,21 +356,66 @@ std::unique_ptr<VisionEncoder> load_vision(const Args& args) {
   return encoder;
 }
 
-// With --images, hands the next prefill of `tokens` their features.
-void inject_images(const Args& args, Model& model, const std::vector<int32_t>& tokens) {
-  if (!args.has("images")) return;
+// Finish the vision pass before loading the decoder so their weight buffers
+// do not have to be resident together. The CLI starts each prompt at zero.
+PromptInjection encode_prompt_vision(const Args& args, const std::vector<int32_t>& tokens) {
+  const bool video = takes_video(args);
   auto encoder = load_vision(args);
-  const EncodedImages images = encode_images(args, *encoder);
-  model.inject(place_images(tokens, model.position(), encoder->image_token_id(), encoder->text_hidden_size(),
-                            images.features, images.grids));
+  if (video) {
+    LK_CHECK(std::find(tokens.begin(), tokens.end(), encoder->image_token_id()) == tokens.end(),
+             "--video-frames requires a prompt without image placeholders");
+  }
+  const EncodedVision input = video ? encode_video(args, *encoder) : encode_images(args, *encoder);
+  const int token = video ? encoder->video_token_id() : encoder->image_token_id();
+  if (!video) return place_images(tokens, 0, token, encoder->text_hidden_size(), input.features, input.grids);
+  if (encoder->single_frame_video_token_limit() > 0) {
+    LK_CHECK(!args.has("video-seconds-per-pair"), "this model uses timestamp text between frames");
+    auto prompt = place_images(tokens, 0, token, encoder->text_hidden_size(), input.features);
+    for (size_t i = 1; i < prompt.blocks.size(); ++i) {
+      LK_CHECK(prompt.blocks[i - 1].second < prompt.blocks[i].first,
+               "the video prompt needs a separate placeholder run for each frame");
+    }
+    return prompt;
+  }
+  float interval = 0;
+  if (encoder->video_tokens_per_second() > 0) {
+    float pair_seconds = 1;
+    if (input.frame_seconds.size() >= 2 && !args.has("video-seconds-per-pair")) {
+      const auto& pts = input.frame_seconds;
+      pair_seconds = 2 * (pts[1] - pts[0]);
+      for (size_t i = 2; i < pts.size(); ++i) {
+        LK_CHECK(std::abs(2 * (pts[i] - pts[i - 1]) - pair_seconds) < 0.002,
+                 "irregular frame times require explicit --video-seconds-per-pair for this model");
+      }
+    }
+    const std::string duration = args.get("video-seconds-per-pair", std::to_string(pair_seconds));
+    char* end = nullptr;
+    interval = std::strtof(duration.c_str(), &end) * encoder->video_tokens_per_second();
+    LK_CHECK(end != duration.c_str() && *end == '\0' && std::isfinite(interval) && interval > 0,
+             "--video-seconds-per-pair must be a positive finite duration");
+  } else {
+    LK_CHECK(!args.has("video-seconds-per-pair"), "this model uses timestamp text between frame pairs");
+  }
+  return place_video(tokens, 0, token, encoder->text_hidden_size(), input.features, input.grids, interval);
+}
+
+std::unique_ptr<Model> load_prompt_model(const Args& args, const std::vector<int32_t>& tokens) {
+  std::optional<PromptInjection> vision;
+  if (args.has("images") || takes_video(args)) vision = encode_prompt_vision(args, tokens);
+  auto model = load_model(args.get("model"), load_options(args));
+  if (vision) model->inject(std::move(*vision));
+  return model;
 }
 
 // Writes every image's rows, then (Qwen3-VL) each deepstack layer's rows for
 // every image, as float32.
-int cmd_image_features(const Args& args) {
-  LK_CHECK(args.has("images") && args.has("out"), "image-features needs --images and --out");
+int cmd_vision_features(const Args& args) {
+  const bool video = args.command == "video-features";
+  const std::string flag = video ? "video-frames" : "images";
+  LK_CHECK((video ? takes_video(args) : args.has(flag)) && args.has("out"), args.command + " needs --" + flag + " and --out");
   auto encoder = load_vision(args);
-  const auto features = encode_images(args, *encoder).features;
+  const auto input = video ? encode_video(args, *encoder) : encode_images(args, *encoder);
+  const auto& features = input.features;
   std::ofstream out(args.get("out"), std::ios::binary);
   LK_CHECK(out.good(), "cannot write " + args.get("out"));
   auto write = [&](const std::vector<float>& rows) {
@@ -299,8 +432,17 @@ int cmd_image_features(const Args& args) {
     for (const ImageFeatures& image : features) write(image.deepstack[l]);
   }
   const std::string deepstack = layers > 0 ? ",\"deepstack\":" + std::to_string(layers) : "";
+  std::string media;
+  if (!input.frame_seconds.empty()) {
+    media = R"(,"hardware_video_decode":true,"frame_seconds":[)";
+    for (size_t i = 0; i < input.frame_seconds.size(); ++i) {
+      if (i) media += ",";
+      media += std::to_string(input.frame_seconds[i]);
+    }
+    media += "]";
+  }
   std::printf("{\"backend\":\"%s\",\"tokens\":[%s],\"width\":%d%s}\n", encoder->backend(), tokens.c_str(),
-              encoder->text_hidden_size(), deepstack.c_str());
+              encoder->text_hidden_size(), (deepstack + media).c_str());
   return 0;
 }
 
@@ -339,16 +481,15 @@ int cmd_info(const Args& args) {
 }
 
 int cmd_logits(const Args& args) {
-  auto model = load_model(args.get("model"), load_options(args));
   std::vector<int32_t> tokens = prompt_tokens(args);
   int prefill = args.get_int("prefill", static_cast<int>(tokens.size()));
   LK_CHECK(prefill >= 1 && prefill <= static_cast<int>(tokens.size()), "--prefill out of range");
   LK_CHECK(args.has("out"), "--out is required");
+  auto model = load_prompt_model(args, std::vector<int32_t>(tokens.begin(), tokens.begin() + prefill));
   std::ofstream out(args.get("out"), std::ios::binary);
   LK_CHECK(out.good(), "cannot write " + args.get("out"));
   const int vocab = model->vocab_size();
   int rows = 0;
-  inject_images(args, *model, std::vector<int32_t>(tokens.begin(), tokens.begin() + prefill));
   const float* logits = model->prefill(tokens.data(), prefill);
   out.write(reinterpret_cast<const char*>(logits), sizeof(float) * vocab);
   ++rows;
@@ -357,8 +498,8 @@ int cmd_logits(const Args& args) {
     out.write(reinterpret_cast<const char*>(logits), sizeof(float) * vocab);
     ++rows;
   }
-  std::printf("{\"backend\":\"%s\",\"rows\":%d,\"vocab_size\":%d,\"prefill\":%d}\n", model->backend(),
-              rows, vocab, prefill);
+  std::printf("{\"backend\":\"%s\",\"kv_cache\":\"%s\",\"rows\":%d,\"vocab_size\":%d,\"prefill\":%d%s}\n",
+              model->backend(), model->kv_cache(), rows, vocab, prefill, paged_memory_field(*model).c_str());
   return 0;
 }
 
@@ -370,7 +511,6 @@ int cmd_logits(const Args& args) {
 // the whole of it W times first (pipelines are created on first use);
 // --profile reports the measured batched steps' sections (each its own
 // command buffer, so not fast-path wall time).
-std::string json_sections(const Profiler& profiler);
 
 int cmd_generate_batch(const Args& args) {
   LK_CHECK(args.has("prompts-file"), "generate-batch needs --prompts-file");
@@ -388,6 +528,7 @@ int cmd_generate_batch(const Args& args) {
   const int max_new = args.get_int("max-new", 16);
   LK_CHECK(max_new >= 1, "--max-new must be at least 1");
   std::vector<std::vector<int32_t>> out;
+  std::vector<int32_t> reused(n);
   Profiler profiler;
   double prefill_start = 0.0, decode_start = 0.0;
   std::ofstream logits;
@@ -401,6 +542,7 @@ int cmd_generate_batch(const Args& args) {
     const auto& prompt = prompts[static_cast<size_t>(i)];
     out[static_cast<size_t>(i)].push_back(
         argmax(model->prefill(prompt.data(), static_cast<int>(prompt.size())), model->vocab_size()));
+    reused[i] = model->reused_prefix_tokens();
   }
   if (measured && args.has("profile")) model->set_profiler(&profiler);
   decode_start = now_seconds();
@@ -423,24 +565,104 @@ int cmd_generate_batch(const Args& args) {
   const double decode_seconds = now_seconds() - decode_start;
   model->set_profiler(nullptr);
   const std::string sections = args.has("profile") ? ",\"decode_sections\":" + json_sections(profiler) : "";
+  std::string paging;
+  if (model->paged_kv_memory()) {
+    size_t sequence_bytes = 0, live_bytes = 0;
+    for (int i = 0; i < n; ++i) {
+      model->select_sequence(i);
+      const auto memory = model->paged_kv_memory().value();
+      sequence_bytes += memory.resident_page_allocation_bytes;
+      live_bytes = memory.cache_live_page_bytes;
+    }
+    paging = R"(,"paged_batch_forward":"serial","reused_prefix_tokens":)" + json_tokens(reused) +
+             R"(,"sequence_page_bytes_sum":)" + std::to_string(sequence_bytes) +
+             R"(,"cache_live_page_bytes":)" + std::to_string(live_bytes);
+  }
   std::string tokens = "[";
   for (int i = 0; i < n; ++i) tokens += (i ? "," : "") + json_tokens(out[static_cast<size_t>(i)]);
   tokens += "]";
   std::printf("{\"backend\":\"%s\",\"sequences\":%d,\"prefill_seconds\":%.6f,\"batched_steps\":%d,"
               "\"decode_seconds\":%.6f,\"decode_tokens_per_second\":%.3f%s,\"tokens\":%s}\n",
               model->backend(), n, decode_start - prefill_start, max_new - 1, decode_seconds,
-              max_new > 1 ? n * (max_new - 1) / decode_seconds : 0.0, sections.c_str(), tokens.c_str());
+              max_new > 1 ? n * (max_new - 1) / decode_seconds : 0.0, (sections + paging).c_str(), tokens.c_str());
   return 0;
 }
 
+// Report the unfiltered prompt distribution even when generation samples a
+// different token. Subtract the maximum before exponentiating.
+std::string first_score_field(const std::vector<float>& logits, const std::vector<int32_t>& probes) {
+  if (probes.empty()) return {};
+  LK_CHECK(!logits.empty() && std::all_of(logits.begin(), logits.end(), [](float x) { return std::isfinite(x); }),
+           "first-token scoring needs finite prompt logits");
+  const auto best = std::max_element(logits.begin(), logits.end());
+  const double peak = *best;
+  double total = 0;
+  for (float x : logits) total += std::exp(double(x) - peak);
+  const double log_sum = std::log(total);
+  std::vector<int32_t> ids{static_cast<int32_t>(best - logits.begin())};
+  for (int32_t id : probes) {
+    if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
+  }
+  std::ostringstream out;
+  out.precision(17);
+  out << ",\"first_token_scores\":[";
+  for (size_t i = 0; i < ids.size(); ++i) {
+    const double gap = peak - logits[ids[i]];
+    out << (i ? "," : "") << "{\"id\":" << ids[i] << ",\"logit_gap_to_best\":" << gap
+        << ",\"log_probability\":" << -gap - log_sum << "}";
+  }
+  out << "]";
+  return out.str();
+}
+
 int cmd_generate(const Args& args) {
-  auto model = load_model(args.get("model"), load_options(args));
+  std::unique_ptr<FILE, decltype(&std::fclose)> trace(nullptr, &std::fclose);
+  if (args.has("prefill-trace")) {
+    trace.reset(std::fopen(args.get("prefill-trace").c_str(), "wx"));
+    LK_CHECK(trace, "cannot create --prefill-trace file");
+  }
   std::vector<int32_t> tokens = prompt_tokens(args);
+  auto model = load_prompt_model(args, tokens);
   GenerationTiming timing;
-  inject_images(args, *model, tokens);
   model->set_speculation(speculation_options(args));
-  auto generated = model->generate(tokens, args.get_int("max-new", 16), sampling_options(args),
-                                   !args.has("no-eos-stop"), &timing);
+  const int max_new = args.get_int("max-new", 16);
+  std::vector<int32_t> probes;
+  std::vector<float> prompt_logits;
+  if (args.has("first-token-probes")) {
+    const std::string input = args.get("first-token-probes");
+    size_t begin = 0;
+    do {
+      const size_t end = input.find(',', begin);
+      const char* first = input.data() + begin;
+      const char* last = input.data() + (end == std::string::npos ? input.size() : end);
+      int32_t id;
+      const auto [next, error] = std::from_chars(first, last, id);
+      LK_CHECK(error == std::errc{} && next == last && id >= 0 && id < model->vocab_size(),
+               "--first-token-probes requires comma-separated token IDs in the model vocabulary");
+      probes.push_back(id);
+      if (end == std::string::npos) break;
+      begin = end + 1;
+    } while (true);
+    LK_CHECK(max_new > 0, "--first-token-probes requires at least one output token");
+  }
+  if (trace) {
+    model->set_prefill_observer([file = trace.get(), start = now_seconds()](int completed) {
+      std::ostringstream row;
+      row << "{\"completed_prompt_tokens\":" << completed << ",\"elapsed_seconds\":" << now_seconds() - start;
+#ifdef __APPLE__
+      struct rusage_info_v2 usage{};
+      if (proc_pid_rusage(getpid(), RUSAGE_INFO_V2, reinterpret_cast<rusage_info_t*>(&usage)) == 0) {
+        row << ",\"process_footprint_bytes\":" << usage.ri_phys_footprint
+            << ",\"process_resident_bytes\":" << usage.ri_resident_size;
+      }
+#endif
+      row << "}\n";
+      LK_CHECK(std::fputs(row.str().c_str(), file) >= 0 && std::fflush(file) == 0, "cannot write --prefill-trace");
+    });
+  }
+  auto generated = model->generate(tokens, max_new, sampling_options(args), !args.has("no-eos-stop"), &timing,
+                                   {}, probes.empty() ? nullptr : &prompt_logits);
+  const std::string first_scores = first_score_field(prompt_logits, probes);
   std::string text;
   if (args.has("prompt")) text = ",\"text\":" + json_string(load_tokenizer(args).decode(generated, true));
   // --continue N decodes N more tokens greedily after the generation, from its
@@ -476,9 +698,9 @@ int cmd_generate(const Args& args) {
   const std::string speculated = ",\"speculation\":{\"passes\":" + std::to_string(stats.passes) +
                                  ",\"drafted\":" + std::to_string(stats.drafted) +
                                  ",\"accepted\":" + std::to_string(stats.accepted) + "}";
-  std::printf("{\"backend\":\"%s\",\"tokens\":%s%s%s%s%s,\"prefill_seconds\":%.9f,\"decode_seconds\":%.9f}\n",
-              model->backend(), json_tokens(generated).c_str(), text.c_str(), continued.c_str(), probe.c_str(),
-              speculated.c_str(), timing.prefill_seconds, timing.decode_seconds);
+  std::printf("{\"backend\":\"%s\",\"kv_cache\":\"%s\",\"tokens\":%s%s%s%s%s%s%s,\"prefill_seconds\":%.9f,\"decode_seconds\":%.9f}\n",
+              model->backend(), model->kv_cache(), json_tokens(generated).c_str(), text.c_str(), continued.c_str(), probe.c_str(),
+              speculated.c_str(), paged_memory_field(*model).c_str(), first_scores.c_str(), timing.prefill_seconds, timing.decode_seconds);
   return 0;
 }
 
@@ -675,6 +897,16 @@ int cmd_serve(const Args& args) {
     }
   }
   service.wait_idle();
+  if (args.has("memory-report")) {
+    const auto path = args.get("memory-report");
+    const ServiceMemoryPeaks peaks = service.memory_peaks();
+    std::ofstream report(path);
+    report << "{\"peak_inference_allocation_bytes\":" << peaks.inference_bytes
+           << ",\"peak_ssd_scratch_bytes\":" << peaks.ssd_scratch_bytes
+           << ",\"peak_process_rss_bytes\":" << peaks.process_rss_bytes << "}\n";
+    report.close();
+    LK_CHECK(report.good(), "cannot write memory report " + path);
+  }
   return 0;
 }
 
@@ -721,7 +953,7 @@ int cmd_bench(const Args& args) {
     double vision_seconds = 0.0;
     if (encoder) {
       const double start = now_seconds();
-      const EncodedImages encoded = encode_images(images, *encoder);
+      const EncodedVision encoded = encode_images(images, *encoder);
       model->inject(place_images(prompt, model->position(), encoder->image_token_id(), encoder->text_hidden_size(),
                                  encoded.features, encoded.grids));
       vision_seconds = now_seconds() - start;
@@ -746,6 +978,8 @@ int cmd_bench(const Args& args) {
     reps << (run > warmups ? "," : "") << "{\"ttft_ms\":" << ttft_ms
          << ",\"inter_token_latency_ms\":" << inter_token_ms
          << ",\"prompt_tokens_per_second\":" << prompt.size() / timing.prefill_seconds
+         << ",\"reused_prefix_tokens\":" << model->reused_prefix_tokens()
+         << ",\"evaluated_prompt_tokens_per_second\":" << (prompt.size() - model->reused_prefix_tokens()) / timing.prefill_seconds
          << ",\"decode_tokens_per_second\":" << (max_new - 1) / timing.decode_seconds
          << ",\"aggregate_tokens_per_second_including_prefill\":" << max_new / total
          << ",\"peak_memory_gb\":" << peak_rss_bytes() / 1e9;
@@ -754,7 +988,7 @@ int cmd_bench(const Args& args) {
       reps << ",\"speculation\":{\"passes\":" << stats.passes << ",\"drafted\":" << stats.drafted
            << ",\"accepted\":" << stats.accepted << "}";
     }
-    reps << ",\"token_ids\":" << json_tokens(tokens) << "}";
+    reps << paged_memory_field(*model) << ",\"token_ids\":" << json_tokens(tokens) << "}";
   }
   reps << "]";
   const std::string speculated =
@@ -774,25 +1008,17 @@ int cmd_bench(const Args& args) {
   return invariant && matches_plain ? 0 : 1;
 }
 
-std::string json_sections(const Profiler& profiler) {
-  std::ostringstream out;
-  out << "[";
-  bool first = true;
-  for (const ProfileSection& section : profiler.sections()) {
-    out << (first ? "" : ",") << "{\"name\":" << json_string(section.name) << ",\"seconds\":" << section.seconds
-        << ",\"calls\":" << section.calls << ",\"bytes\":" << section.bytes << "}";
-    first = false;
-  }
-  out << "]";
-  return out.str();
-}
-
 // Attribution for the improvement loop: the time and memory traffic of every
 // section of one prefill and of the decode steps after it. Sections run one
 // command buffer at a time on Metal, so wall times here are not fast-path
 // latencies; benchmark those with `bench`.
 int cmd_profile(const Args& args) {
   auto model = load_model(args.get("model"), load_options(args));
+  const bool packed_stages = args.has("packed-stages");
+  if (packed_stages) {
+    LK_CHECK(std::string_view(model->backend()) == "metal" && std::string_view(model->kv_cache()).starts_with("tq"),
+             "--packed-stages requires Metal and a TurboQuant KV cache");
+  }
   const std::vector<int32_t> prompt = prompt_tokens(args);
   const int steps = args.get_int("max-new", 32);
   const int warmups = args.get_int("warmups", 1);
@@ -804,6 +1030,8 @@ int cmd_profile(const Args& args) {
   model->reset();
 
   Profiler prefill, decode;
+  decode.separate_paged_attention = packed_stages;
+  decode.separate_recurrence = packed_stages;
   model->set_profiler(&prefill);
   double start = now_seconds();
   int32_t token = argmax(model->prefill(prompt.data(), static_cast<int>(prompt.size())), model->vocab_size());
@@ -822,10 +1050,11 @@ int cmd_profile(const Args& args) {
   out.precision(9);
   out << "{\"backend\":\"" << model->backend() << "\",\"architecture\":\"" << model->architecture()
       << "\",\"weight_bytes\":" << model->weight_bytes() << ",\"prompt_tokens\":" << prompt.size()
-      << ",\"decode_steps\":" << steps
+      << ",\"decode_steps\":" << steps << ",\"kv_cache\":" << json_string(model->kv_cache())
       << ",\"timing_boundary\":\"section seconds are GPU time per command buffer on Metal and host time on the "
          "CPU; wall seconds include per-section synchronization\""
-      << ",\"prefill\":{\"wall_seconds\":" << prefill_seconds << ",\"sections\":" << json_sections(prefill) << "}"
+      << ",\"prefill\":{\"wall_seconds\":" << prefill_seconds << ",\"reused_prefix_tokens\":" << model->reused_prefix_tokens()
+      << ",\"sections\":" << json_sections(prefill) << "}"
       << ",\"decode\":{\"wall_seconds\":" << decode_seconds << ",\"sections\":" << json_sections(decode) << "}"
       << ",\"tokens\":" << json_tokens(tokens) << "}";
   std::printf("%s\n", out.str().c_str());
@@ -1044,6 +1273,17 @@ int main(int argc, char** argv) {
   try {
     if (argc >= 2 && std::strcmp(argv[1], "wire-check") == 0) return cmd_wire_check(argc - 2, argv + 2);
     Args args = parse_args(argc, argv);
+    LK_CHECK(!(args.has("video-file") && args.has("video-frames")), "choose one video input");
+    LK_CHECK(args.has("video-file") || !(args.has("video-fps") || args.has("video-max-frames") ||
+             args.has("video-max-pixels")), "movie sampling limits require --video-file");
+    LK_CHECK(!args.has("video-seconds-per-pair") ||
+                 (takes_video(args) && (args.command == "logits" || args.command == "generate")),
+             "--video-seconds-per-pair requires video frames for logits or generate");
+    if (takes_video(args)) {
+      LK_CHECK(args.command == "video-features" || args.command == "logits" || args.command == "generate",
+               "--video-frames requires video-features, logits or generate");
+      LK_CHECK(!args.has("images"), "--video-frames and --images cannot be used together");
+    }
     if (args.command == "chat-template") return cmd_chat_template(args);
     LK_CHECK(args.has("model") || args.command == "sample" || args.command == "serve", "--model is required");
     if (args.command == "tokenize") return cmd_tokenize(args);
@@ -1051,7 +1291,7 @@ int main(int argc, char** argv) {
     if (args.command == "pretokenize") return cmd_pretokenize(args);
     if (args.command == "run") return cmd_run(args);
     if (args.command == "info") return cmd_info(args);
-    if (args.command == "image-features") return cmd_image_features(args);
+    if (args.command == "image-features" || args.command == "video-features") return cmd_vision_features(args);
     if (args.command == "image-geometry") return cmd_image_geometry(args);
     if (args.command == "logits") return cmd_logits(args);
     if (args.command == "generate") return cmd_generate(args);

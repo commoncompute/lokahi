@@ -54,6 +54,7 @@ class TinyGemma4VisionSpec:
     boi_token_id: int = 498
     eoi_token_id: int = 499
     seed: int = 200
+    use_clipped_linears: bool = False
 
     def vision_config(self) -> dict:
         return {
@@ -73,7 +74,7 @@ class TinyGemma4VisionSpec:
             "rope_parameters": {"rope_theta": self.rope_theta, "rope_type": "default"},
             "rms_norm_eps": 1e-6,
             "standardize": self.standardize,
-            "use_clipped_linears": False,
+            "use_clipped_linears": self.use_clipped_linears,
         }
 
 
@@ -113,6 +114,14 @@ def write_tiny_gemma4_vision(directory: Path, spec: TinyGemma4VisionSpec = TinyG
         bf16(f"{layer}.mlp.gate_proj.linear.weight", rng.normal(0.0, hidden**-0.5, (inter, hidden)))
         bf16(f"{layer}.mlp.up_proj.linear.weight", rng.normal(0.0, hidden**-0.5, (inter, hidden)))
         bf16(f"{layer}.mlp.down_proj.linear.weight", rng.normal(0.0, inter**-0.5, (hidden, inter)))
+        if spec.use_clipped_linears:
+            projections = ("self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj", "self_attn.o_proj",
+                           "mlp.gate_proj", "mlp.up_proj", "mlp.down_proj")
+            for i, projection in enumerate(projections):
+                bounds = {"input_min": -0.75 - i / 16, "input_max": 0.5 + i / 8,
+                          "output_min": -0.5 - i / 8, "output_max": 0.75 + i / 16}
+                for name, value in bounds.items():
+                    tensors[f"{layer}.{projection}.{name}"] = ("BF16", f32_to_bf16(value).reshape(()))
     if spec.standardize:
         bf16(f"{t}.std_bias", rng.normal(0.0, 3.0, hidden))
         bf16(f"{t}.std_scale", rng.uniform(0.5, 1.5, hidden))

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,7 +33,10 @@ struct Gemma4VisionConfig {
   double rope_theta = 100.0;
   float rms_norm_eps = 1e-6f;
   bool standardize = false;
+  bool use_clipped_linears = false;
   int image_token_id = -1;
+  int video_token_id = -1;
+  int max_video_tokens_per_frame = 70;
   int text_hidden_size = 0;
 
   int side_multiple() const { return patch_size * pooling; }
@@ -44,12 +48,23 @@ struct Gemma4VisionConfig {
 
 // Whether config.json's vision tower is Gemma 4's.
 bool is_gemma4_vision(const Json& config);
+bool is_gemma4_unified_vision(const Json& config);
+std::unique_ptr<VisionEncoder> make_gemma4_unified_vision_cpu(const std::string& directory, const Json& config,
+                                                              unsigned threads);
+std::pair<int, int> gemma4_image_size(int width, int height, int multiple, int max_tokens);
 
 struct Gemma4VisionWeights {
+  struct ClipBounds {
+    float input_min, input_max, output_min, output_max;
+  };
+  struct Projection {
+    Linear matrix;
+    std::optional<ClipBounds> clip;
+  };
   struct Layer {
     std::vector<float> input_norm, post_attention_norm, pre_feedforward_norm, post_feedforward_norm;
     std::vector<float> q_norm, k_norm;  // [head_dim]
-    Linear q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj;  // views into the checkpoint
+    Projection q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj;
   };
 
   Gemma4VisionConfig config;
@@ -69,6 +84,8 @@ struct Gemma4VisionWeights {
 class Gemma4VisionEncoder : public VisionEncoder {
  public:
   int image_token_id() const override { return config().image_token_id; }
+  int video_token_id() const override { return config().video_token_id; }
+  int single_frame_video_token_limit() const override { return config().max_video_tokens_per_frame; }
   int text_hidden_size() const override { return config().text_hidden_size; }
   std::pair<int, int> target_size(int width, int height) const override;
   int tokens_for(int width, int height) const override;

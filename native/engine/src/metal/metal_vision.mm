@@ -381,9 +381,14 @@ class Gemma4VisionMetal final : public Gemma4VisionEncoder, private MetalKit {
   }
 
  private:
+  struct Projection {
+    GpuMatrix matrix;
+    int rows, cols;
+    std::optional<Gemma4VisionWeights::ClipBounds> clip;
+  };
   struct Layer {
     id<MTLBuffer> input_norm, post_attention_norm, pre_feedforward_norm, post_feedforward_norm, q_norm, k_norm;
-    GpuMatrix q, k, v, o, gate, up, down;
+    Projection q, k, v, o, gate, up, down;
   };
   struct ResidualNormParams { int cols; float eps; float post_eps; float offset; int post_norm; int has_next; float scale; };
   struct GluMulParams { int count; int silu; };
@@ -396,12 +401,15 @@ class Gemma4VisionMetal final : public Gemma4VisionEncoder, private MetalKit {
     const Gemma4VisionWeights& w = *weights_;
     const Gemma4VisionConfig& c = config();
     input_proj_ = matrix_of(w.input_proj);
+    auto upload_projection = [&](const Gemma4VisionWeights::Projection& p) {
+      return Projection{matrix_of(p.matrix), static_cast<int>(p.matrix.rows), static_cast<int>(p.matrix.cols), p.clip};
+    };
     for (const Gemma4VisionWeights::Layer& L : w.layers) {
       layers_.push_back(Layer{buffer_of(L.input_norm), buffer_of(L.post_attention_norm),
                               buffer_of(L.pre_feedforward_norm), buffer_of(L.post_feedforward_norm),
-                              buffer_of(L.q_norm), buffer_of(L.k_norm), matrix_of(L.q_proj), matrix_of(L.k_proj),
-                              matrix_of(L.v_proj), matrix_of(L.o_proj), matrix_of(L.gate_proj),
-                              matrix_of(L.up_proj), matrix_of(L.down_proj)});
+                              buffer_of(L.q_norm), buffer_of(L.k_norm), upload_projection(L.q_proj), upload_projection(L.k_proj),
+                              upload_projection(L.v_proj), upload_projection(L.o_proj), upload_projection(L.gate_proj),
+                              upload_projection(L.up_proj), upload_projection(L.down_proj)});
     }
     std_bias_ = c.standardize ? buffer_of(w.std_bias) : dummy_;
     std_scale_ = c.standardize ? buffer_of(w.std_scale) : dummy_;
@@ -435,6 +443,8 @@ class Gemma4VisionMetal final : public Gemma4VisionEncoder, private MetalKit {
     gate_ = private_buffer(N * static_cast<size_t>(c.intermediate_size) * f);
     up_ = private_buffer(N * static_cast<size_t>(c.intermediate_size) * f);
     scores_ = private_buffer(N * N * f);
+    if (c.use_clipped_linears)
+      clipped_ = private_buffer(N * std::max({hidden, width, static_cast<size_t>(c.intermediate_size)}) * f);
     pooled_ = private_buffer(T * hidden * f);
     features_ = shared_buffer(T * static_cast<size_t>(c.text_hidden_size) * f);
   }
@@ -477,6 +487,27 @@ class Gemma4VisionMetal final : public Gemma4VisionEncoder, private MetalKit {
         threadsPerThreadgroup:MTLSizeMake(static_cast<NSUInteger>(std::min(c.head_dim / 2, 64)), 1, 1)];
   }
 
+  void clip(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> input, id<MTLBuffer> output, int count,
+            float low, float high) {
+    const float limits[] = {low, high};
+    [enc setBuffer:input offset:0 atIndex:0];
+    [enc setBuffer:output offset:0 atIndex:1];
+    bytes(enc, limits, 2);
+    elementwise(enc, "gemma4_vision_clip", count, 3);
+  }
+
+  void project(id<MTLComputeCommandEncoder> enc, const Projection& p, id<MTLBuffer> input,
+               id<MTLBuffer> output, int rows) {
+    if (const auto& bounds = p.clip) {
+      clip(enc, input, clipped_, rows * p.cols, bounds->input_min, bounds->input_max);
+      input = clipped_;
+    }
+    mm(enc, input, 0, p.matrix, 0, true, output, 0,
+       MmParams{rows, p.rows, p.cols, p.cols, p.cols, p.rows, 1.0f, 0, 0});
+    if (const auto& bounds = p.clip)
+      clip(enc, output, output, rows * p.rows, bounds->output_min, bounds->output_max);
+  }
+
   void encode_tower(id<MTLComputeCommandEncoder> enc, int rows, int cols, int tokens) {
     const Gemma4VisionConfig& c = config();
     const int N = rows * cols, hidden = c.hidden_size, inter = c.intermediate_size;
@@ -491,7 +522,7 @@ class Gemma4VisionMetal final : public Gemma4VisionEncoder, private MetalKit {
     for (size_t l = 0; l < layers_.size(); ++l) {
       const Layer& L = layers_[l];
       for (auto [w, out] : {std::pair{&L.q, q_}, std::pair{&L.k, k_}, std::pair{&L.v, v_}}) {
-        mm(enc, h_, 0, *w, 0, true, out, 0, MmParams{N, width, hidden, hidden, hidden, width, 1.0f, 0, 0});
+        project(enc, *w, h_, out, N);
       }
       rms_rows(enc, q_, L.q_norm, 0.0f, q_, N * heads, D);
       rms_rows(enc, k_, L.k_norm, 0.0f, k_, N * heads, D);
@@ -508,16 +539,16 @@ class Gemma4VisionMetal final : public Gemma4VisionEncoder, private MetalKit {
         [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(N), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         mm(enc, scores_, 0, values, column, false, attn_, column, MmParams{N, D, N, N, width, width, 1.0f, 0, 0});
       }
-      mm(enc, attn_, 0, L.o, 0, true, r_, 0, MmParams{N, hidden, width, width, width, hidden, 1.0f, 0, 0});
+      project(enc, L.o, attn_, r_, N);
       residual(enc, L.post_attention_norm, L.pre_feedforward_norm, N);
-      mm(enc, h_, 0, L.gate, 0, true, gate_, 0, MmParams{N, inter, hidden, hidden, hidden, inter, 1.0f, 0, 0});
-      mm(enc, h_, 0, L.up, 0, true, up_, 0, MmParams{N, inter, hidden, hidden, hidden, inter, 1.0f, 0, 0});
+      project(enc, L.gate, h_, gate_, N);
+      project(enc, L.up, h_, up_, N);
       [enc setComputePipelineState:pipeline("glu_mul")];
       [enc setBuffer:gate_ offset:0 atIndex:0];
       [enc setBuffer:up_ offset:0 atIndex:1];
       bytes(enc, GluMulParams{N * inter, 0}, 2);  // 0: tanh GELU
       [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(N * inter), 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
-      mm(enc, gate_, 0, L.down, 0, true, r_, 0, MmParams{N, hidden, inter, inter, inter, hidden, 1.0f, 0, 0});
+      project(enc, L.down, gate_, r_, N);
       residual(enc, L.post_feedforward_norm, l + 1 < layers_.size() ? layers_[l + 1].input_norm : nil, N);
     }
 
@@ -537,6 +568,7 @@ class Gemma4VisionMetal final : public Gemma4VisionEncoder, private MetalKit {
        MmParams{tokens, c.text_hidden_size, hidden, hidden, hidden, c.text_hidden_size, 1.0f, 0, 0});
   }
 
+  id<MTLBuffer> clipped_ = nil;
   GpuMatrix input_proj_, projection_;
   std::vector<Layer> layers_;
   id<MTLBuffer> std_bias_ = nil, std_scale_ = nil, zeros_ = nil;
@@ -571,13 +603,19 @@ class Qwen35VisionMetal final : public Qwen35VisionEncoder, private MetalKit {
     attention_rows_ = rows;
   }
 
-  ImageFeatures encode_features(const Image& image) override {
+ private:
+  ImageFeatures encode_tube(const Image& image, const Image* second) override {
     @autoreleasepool {
       const Qwen35VisionConfig& c = config();
-      const auto [token_rows, token_cols] = token_grid(image.width, image.height);
+      const auto [token_rows, token_cols] = second != nullptr ? spatial_grid(image.width, image.height)
+                                                              : token_grid(image.width, image.height);
       const int rows = token_rows * c.merge, cols = token_cols * c.merge, N = rows * cols;
       const int tokens = token_rows * token_cols, hidden = c.hidden_size;
-      reserve(N);
+      const int width = c.patch_width(second != nullptr);
+      reserve(N, width);
+      if (second != nullptr && video_patch_.buffer == nil) {
+        video_patch_ = GpuMatrix{buffer_of(weights_->video_patch_weight), "f32"};
+      }
       // Row `slot` runs patch order[slot] of the merge-block order (for
       // Qwen2.5-VL, window by window, with its window's rows bounded by
       // window_[2 * slot] and window_[2 * slot + 1]).
@@ -587,9 +625,8 @@ class Qwen35VisionMetal final : public Qwen35VisionEncoder, private MetalKit {
       // Host side: the normalized patches, the interpolated position rows
       // (into x_, which the patch embedding then accumulates onto), and the
       // 2-D RoPE tables in double, each in run order.
-      const size_t width = static_cast<size_t>(3 * c.patch_size * c.patch_size);
       const size_t half = static_cast<size_t>(c.head_dim() / 2);
-      const std::vector<float> rows_data = patches(image);
+      const std::vector<float> rows_data = patches(image, second);
       std::vector<float> cos_rows(static_cast<size_t>(N) * half), sin_rows(static_cast<size_t>(N) * half);
       rope_tables(rows, cols, cos_rows.data(), sin_rows.data());
       float* patch_out = static_cast<float*>([patches_ contents]);
@@ -604,7 +641,8 @@ class Qwen35VisionMetal final : public Qwen35VisionEncoder, private MetalKit {
         std::copy_n(sin_rows.data() + t * half, half, sin_out + slot * half);
         if (c.position_side > 0) add_position(x + slot * hidden, static_cast<int>(t), rows, cols);
       }
-      run([&](id<MTLComputeCommandEncoder> enc) { encode_tower(enc, N); });
+      const GpuMatrix& patch = second != nullptr ? video_patch_ : patch_;
+      run([&](id<MTLComputeCommandEncoder> enc) { encode_tower(enc, N, patch, width); });
       // Feature row r is the merged token of the patches in rows r * merge^2
       // onward.
       const size_t square = static_cast<size_t>(c.merge * c.merge), text = static_cast<size_t>(c.text_hidden_size);
@@ -624,7 +662,6 @@ class Qwen35VisionMetal final : public Qwen35VisionEncoder, private MetalKit {
     }
   }
 
- private:
   // Qwen3.5's MLP is fc1 / fc2, Qwen2.5-VL's gate / up / down; its norms
   // have no biases and its patch embedding none (nil buffers).
   struct Layer {
@@ -663,12 +700,13 @@ class Qwen35VisionMetal final : public Qwen35VisionEncoder, private MetalKit {
   }
 
   // Activation buffers for images of up to N patches.
-  void reserve(int N) {
+  void reserve(int N, int width) {
+    const size_t bytes = static_cast<size_t>(N) * width * sizeof(float);
+    if ([patches_ length] < bytes) patches_ = shared_buffer(bytes);
     if (N <= capacity_) return;
     const Qwen35VisionConfig& c = config();
     const size_t f = sizeof(float), n = static_cast<size_t>(N), hidden = static_cast<size_t>(c.hidden_size);
     const size_t tokens = n / static_cast<size_t>(c.merge * c.merge);
-    patches_ = shared_buffer(n * static_cast<size_t>(3 * c.patch_size * c.patch_size) * f);
     x_ = shared_buffer(n * hidden * f);  // the host writes the position rows
     cos_ = shared_buffer(n * static_cast<size_t>(c.head_dim() / 2) * f);
     sin_ = shared_buffer(n * static_cast<size_t>(c.head_dim() / 2) * f);
@@ -741,13 +779,13 @@ class Qwen35VisionMetal final : public Qwen35VisionEncoder, private MetalKit {
         threadsPerThreadgroup:MTLSizeMake(static_cast<NSUInteger>(std::min(D / 2, 64)), 1, 1)];
   }
 
-  void encode_tower(id<MTLComputeCommandEncoder> enc, int N) {
+  void encode_tower(id<MTLComputeCommandEncoder> enc, int N, const GpuMatrix& patch, int patch_width) {
     const Qwen35VisionConfig& c = config();
     const int hidden = c.hidden_size, inter = c.intermediate_size, heads = c.num_heads, D = c.head_dim();
-    const int patch_width = 3 * c.patch_size * c.patch_size, stride = 3 * hidden;
+    const int stride = 3 * hidden;
 
     // x (the position rows) += patches W^T + bias.
-    linear(enc, patches_, patch_, patch_bias_, x_, N, hidden, patch_width, true);
+    linear(enc, patches_, patch, patch_bias_, x_, N, hidden, patch_width, true);
     const float scale = 1.0f / std::sqrt(static_cast<float>(D));
     const GpuMatrix fused{qkv_, "f32"};
     const int pass_rows = score_rows(N);
@@ -869,7 +907,7 @@ class Qwen35VisionMetal final : public Qwen35VisionEncoder, private MetalKit {
     linear(enc, merged_, m.fc2, m.fc2_bias, out, tokens, c.text_hidden_size, merged, false);
   }
 
-  GpuMatrix patch_;
+  GpuMatrix patch_, video_patch_;
   id<MTLBuffer> patch_bias_ = nil;
   Merger merger_;
   std::vector<Merger> deepstack_;
@@ -904,8 +942,8 @@ std::unique_ptr<VisionEncoder> make_siglip_metal(std::shared_ptr<const SiglipWei
 bool metal_gemma4_vision_supports(const Gemma4VisionWeights& weights) {
   if (weights.input_proj.quant.quantized() || mm_variant(weights.input_proj.dense_dtype) == nullptr) return false;
   for (const Gemma4VisionWeights::Layer& L : weights.layers) {
-    for (const Linear* l : {&L.q_proj, &L.k_proj, &L.v_proj, &L.o_proj, &L.gate_proj, &L.up_proj, &L.down_proj}) {
-      if (l->quant.quantized() || mm_variant(l->dense_dtype) == nullptr) return false;
+    for (const auto* p : {&L.q_proj, &L.k_proj, &L.v_proj, &L.o_proj, &L.gate_proj, &L.up_proj, &L.down_proj}) {
+      if (p->matrix.quant.quantized() || mm_variant(p->matrix.dense_dtype) == nullptr) return false;
     }
   }
   return true;

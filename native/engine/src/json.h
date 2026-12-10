@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstdint>
+#include <initializer_list>
 #include <map>
 #include <memory>
 #include <string>
@@ -16,6 +17,9 @@ class Json {
 
   Json() = default;
   static Json parse(std::string_view text);
+  // Retain just the value at a path of object keys. A missing key yields
+  // null. Unselected arrays and objects are validated without storing them.
+  static Json parse_path(std::string_view text, std::initializer_list<std::string_view> path);
 
   Type type() const { return type_; }
   bool is_null() const { return type_ == Type::Null; }

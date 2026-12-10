@@ -6,10 +6,13 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <utility>
 
 #include "common.h"
 #include "half.h"
+#include "kv_paged.h"
+#include "kv_spill.h"
 #include "thread_pool.h"
 
 namespace lokahi {
@@ -150,6 +153,40 @@ std::vector<int32_t> eos_ids(const Json& raw, const Json& cfg) {
     ids.push_back(static_cast<int32_t>(eos->as_int()));
   }
   return ids;
+}
+
+// Token-ID inference also works with checkpoints whose text tokenizer the
+// native engine cannot run. Resolve only the EOS vocabulary entry here.
+std::optional<int64_t> tokenizer_eos_id(const std::string& directory) {
+  const std::string config_path = directory + "/tokenizer_config.json";
+  const std::string tokenizer_path = directory + "/tokenizer.json";
+  if (!std::ifstream(config_path).good() || !std::ifstream(tokenizer_path).good()) return {};
+  const Json config = Json::parse(read_text_file(config_path));
+  const Json* token = config.find("eos_token");
+  if (token && token->is_object()) token = token->find("content");
+  if (!token || !token->is_string() || token->as_string().empty()) return {};
+  const std::string& name = token->as_string();
+  const MappedFile file(tokenizer_path);
+  const std::string_view source(reinterpret_cast<const char*>(file.data()), file.size());
+  const Json added = Json::parse_path(source, {"added_tokens"});
+  if (added.is_array()) {
+    for (const Json& item : added.as_array()) {
+      if (item.string_or("content", "") == name) return item.at("id").as_int();
+    }
+  }
+  const Json id = Json::parse_path(source, {"model", "vocab", name});
+  if (id.is_number()) return id.as_int();
+  const Json type = Json::parse_path(source, {"model", "type"});
+  if (type.is_string() && type.as_string() == "Unigram") {
+    // Unigram vocab stores [piece, score] in ID order.
+    const Json vocab = Json::parse_path(source, {"model", "vocab"});
+    int64_t index = 0;
+    for (const Json& piece : vocab.as_array()) {
+      if (piece.as_array().at(0).as_string() == name) return index;
+      ++index;
+    }
+  }
+  return {};
 }
 
 // Gemma 3. Multimodal checkpoints (Gemma3ForConditionalGeneration) list only
@@ -1070,7 +1107,7 @@ void bind_experts(const DecoderWeights& w, DecoderLayer& layer, const std::strin
              base + ": expected " + std::to_string(c.num_experts) + " experts");
   }
   std::vector<Linear>* stacks[] = {&layer.expert_gate, &layer.expert_up, &layer.expert_down};
-  std::vector<float>* biases[] = {&layer.expert_gate_bias, &layer.expert_up_bias, &layer.expert_down_bias};
+  InferenceVector<float>* biases[] = {&layer.expert_gate_bias, &layer.expert_up_bias, &layer.expert_down_bias};
   const char* names[] = {"gate_proj", "up_proj", "down_proj"};
   for (int k = 0; k < 3 && !ck.contains(fused); ++k) {
     // Stacked [experts, rows, cols]: MLX-LM's switch_mlp (Qwen), experts
@@ -1127,7 +1164,7 @@ void bind_latent_attention(const DecoderWeights& w, DecoderLayer& layer, const s
   const std::string attn = c.weight_prefix + base + ".self_attn.";
   auto linear = [&](const char* name) { return bind_linear(ck, w.raw_config, attn + name, attn + name); };
   auto vector = [&](const char* name, int64_t size) {
-    std::vector<float> out(static_cast<size_t>(size));
+    InferenceVector<float> out(static_cast<size_t>(size));
     load_vector(ck, attn + name + ".weight", size, out.data());
     return out;
   };
@@ -1180,7 +1217,7 @@ void bind_linear_attention(const DecoderWeights& w, DecoderLayer& layer, const s
   const std::string attn = c.weight_prefix + base + ".linear_attn.";
   auto linear = [&](const char* name) { return bind_linear(ck, w.raw_config, attn + name, attn + name); };
   auto vector = [&](const std::string& name, int64_t size) {
-    std::vector<float> out(static_cast<size_t>(size));
+    InferenceVector<float> out(static_cast<size_t>(size));
     load_vector(ck, attn + name, size, out.data());
     return out;
   };
@@ -1228,12 +1265,12 @@ DecoderLayer bind_layer(const DecoderWeights& w, const std::string& base, int i,
   const std::string& arch = c.architecture;
   auto linear = [&](const std::string& module) { return bind_linear(ck, w.raw_config, p + module, p + module); };
   auto vec = [&](const std::string& name, int64_t size) {
-    std::vector<float> out(static_cast<size_t>(size));
+    InferenceVector<float> out(static_cast<size_t>(size));
     load_vector(ck, p + name + ".weight", size, out.data());
     return out;
   };
   auto bias = [&](const std::string& module, int64_t size) {
-    std::vector<float> out(static_cast<size_t>(size));
+    InferenceVector<float> out(static_cast<size_t>(size));
     load_vector(ck, p + module + ".bias", size, out.data());
     return out;
   };
@@ -1405,7 +1442,7 @@ void bind_mtp(DecoderWeights& w, const std::string& draft_model, bool mlx_layout
   if (shifted != (c.norm_offset == 0.0f)) {
     const float by = shifted ? -1.0f : 1.0f;
     DecoderLayer& layer = mtp.layer;
-    for (std::vector<float>* norm : {&layer.attn_norm, &layer.mlp_norm, &layer.q_norm, &layer.k_norm,
+    for (InferenceVector<float>* norm : {&layer.attn_norm, &layer.mlp_norm, &layer.q_norm, &layer.k_norm,
                                      &mtp.embedding_norm, &mtp.hidden_norm, &mtp.final_norm}) {
       for (float& value : *norm) value += by;
     }
@@ -1429,6 +1466,12 @@ std::shared_ptr<DecoderWeights> DecoderWeights::load(const std::string& director
     const Json generation = Json::parse(read_text_file(generation_path));
     LK_CHECK(generation.is_object(), "generation_config.json must be an object");
     if (std::vector<int32_t> ids = eos_ids(generation, generation); !ids.empty()) c.eos_token_ids = std::move(ids);
+  }
+  // MLX-LM's tokenizer wrapper also stops at the tokenizer's own EOS.
+  // Some Qwen3.5 snapshots declare their chat terminator only by name.
+  if (auto id = tokenizer_eos_id(directory); id && *id >= 0 && *id < c.vocab_size &&
+      std::find(c.eos_token_ids.begin(), c.eos_token_ids.end(), *id) == c.eos_token_ids.end()) {
+    c.eos_token_ids.push_back(static_cast<int32_t>(*id));
   }
   // FP8 block-quantized originals (DeepSeek V3, Kimi K2) store tensors the
   // engine does not read; MLX-LM converts them.
@@ -1461,7 +1504,7 @@ std::shared_ptr<DecoderWeights> DecoderWeights::load(const std::string& director
     return bind_linear(ck, w->raw_config, p + module, p + module);
   };
   auto vec = [&](const std::string& name, int64_t size) {
-    std::vector<float> out(static_cast<size_t>(size));
+    InferenceVector<float> out(static_cast<size_t>(size));
     load_vector(ck, p + name + ".weight", size, out.data());
     return out;
   };
@@ -1549,9 +1592,88 @@ bool DecoderWeights::dense_mxfp4() const {
   return false;
 }
 
+int paged_kv_bits(const std::string& mode) {
+  if (mode == "paged-f16") return 0;
+  if (mode == "tq2_5") return 2;
+  if (mode == "tq3_5") return 3;
+  return -1;
+}
+
+PagedKvOptions paged_kv_options(const LoadOptions& load, size_t max_context, size_t max_staged) {
+  const bool channel_keys = load.kv_page_layout != "standard";
+  PagedKvOptions options{.max_context = max_context, .max_staged = max_staged,
+                         .scalar_bits = paged_kv_bits(load.kv_cache), .center_keys = channel_keys || load.kv_center_keys,
+                         .orthogonal_sketch = load.kv_orthogonal_sketch, .channel_keys = channel_keys,
+                         .correct_page_values = load.kv_page_layout == "channel-keys-corrected-values"};
+  options.layer_major = options.scalar_bits > 0 && load.tuning.paged_layer_major;
+  if (load.kv_page_budget_bytes) options.page_budget_bytes = *load.kv_page_budget_bytes;
+  if (load.kv_private_row_budget_bytes) options.private_row_budget_bytes = *load.kv_private_row_budget_bytes;
+  if (!load.kv_backing_dir.empty()) options.fp16_backing = std::make_shared<KvSpillStore>(
+      load.kv_backing_dir, load.kv_backing_budget_bytes.value_or(std::numeric_limits<size_t>::max()),
+      load.kv_backing_account);
+  if (load.kv_fp16_tail) options.fp16_tail = static_cast<size_t>(*load.kv_fp16_tail);
+  return options;
+}
+
+bool uses_paged_kv(const std::string& mode) { return paged_kv_bits(mode) >= 0; }
+
+std::vector<PagedKvLayer> paged_kv_layers(const DecoderConfig& c, int fp16_layers, std::vector<size_t>& slots) {
+  std::vector<PagedKvLayer> layers;
+  slots.assign(c.num_layers, std::numeric_limits<size_t>::max());
+  for (int l = 0; l < c.num_layers; ++l) {
+    if (c.is_linear(l)) continue;
+    int source = -1;
+    if (c.shares_kv(l)) {
+      const int owner = c.kv_source(l);
+      LK_CHECK(owner >= 0 && owner < l && !c.is_linear(owner), "paged KV alias requires an earlier attention layer");
+      source = static_cast<int>(slots[owner]);
+    }
+    slots[l] = layers.size();
+    // Even when K and V use the same weight, key RoPE and value normalization
+    // can leave different stored vectors.
+    layers.push_back({static_cast<size_t>(c.kv_heads_of(l)), static_cast<size_t>(c.head_dim_of(l)),
+                      source, false, l < fp16_layers});
+  }
+  LK_CHECK(!layers.empty(), "paged KV requires at least one conventional attention layer");
+  return layers;
+}
+
 bool kv_cache_f16(const LoadOptions& options, const DecoderConfig& c, bool metal) {
   const std::string& kind = options.kv_cache;
-  LK_CHECK(kind == "auto" || kind == "f16" || kind == "f32", "kv_cache must be auto, f16 or f32, not '" + kind + "'");
+  if (options.kv_page_layout != "standard") {
+    LK_CHECK(options.kv_page_layout == "channel-keys" || options.kv_page_layout == "channel-keys-corrected-values",
+             "kv-page-layout expects standard, channel-keys, or channel-keys-corrected-values");
+    LK_CHECK(paged_kv_bits(kind) > 0, "channel key layouts require TurboQuant");
+    LK_CHECK(!options.kv_orthogonal_sketch && !options.kv_center_keys,
+             "channel key layouts use per-channel bounds and cannot select a centered or orthogonal sketch");
+  }
+  LK_CHECK(!options.kv_page_budget_bytes || paged_kv_bits(kind) >= 0, "kv-page-budget-bytes requires paged KV");
+  LK_CHECK(!options.kv_private_row_budget_bytes || paged_kv_bits(kind) >= 0, "kv-private-row-budget-bytes requires paged KV");
+  LK_CHECK(!options.kv_backing_budget_bytes || !options.kv_backing_dir.empty(), "kv-backing-budget-bytes requires kv-backing-dir");
+  LK_CHECK(options.kv_backing_dir.empty() || kind == "paged-f16", "kv-backing-dir requires paged-f16");
+  if (options.kv_fp16_tail) {
+    LK_CHECK(paged_kv_bits(kind) > 0, "kv-fp16-tail requires TurboQuant");
+    LK_CHECK(*options.kv_fp16_tail >= 32 && *options.kv_fp16_tail <= 256, "kv-fp16-tail must be between 32 and 256");
+  }
+  LK_CHECK(!options.kv_orthogonal_sketch || paged_kv_bits(kind) > 0, "kv-orthogonal-sketch requires TurboQuant");
+  LK_CHECK(!options.kv_pack_512 || paged_kv_bits(kind) > 0, "kv-pack-512 requires TurboQuant");
+  if (paged_kv_bits(kind) > 0 && !options.kv_pack_512) {
+    for (int l = std::max(0, options.kv_fp16_layers); l < c.num_layers; ++l) {
+      LK_CHECK(c.is_linear(l) || c.shares_kv(l) || c.head_dim_of(l) != 512,
+               "packing 512-wide attention heads requires the experimental kv-pack-512 option");
+    }
+  }
+  LK_CHECK(!options.kv_center_keys || paged_kv_bits(kind) > 0, "kv-center-keys requires TurboQuant");
+  LK_CHECK(options.kv_fp16_layers >= 0 && (options.kv_fp16_layers == 0 ||
+               (options.kv_fp16_layers < c.num_layers && paged_kv_bits(kind) > 0)),
+           "kv-fp16-layers requires TurboQuant and a count smaller than the number of decoder layers");
+  if (uses_paged_kv(kind)) {
+    LK_CHECK(!c.mla(), "paged KV requires conventional keys and values");
+    LK_CHECK(options.draft_model.empty(), "paged KV does not support an MTP draft model");
+    return true;
+  }
+  LK_CHECK(kind == "auto" || kind == "f16" || kind == "f32",
+           "kv_cache must be auto, f16, f32, paged-f16, tq2_5 or tq3_5, not '" + kind + "'");
   LK_CHECK(kind != "f16" || !c.mla(), c.architecture + ": latent attention keeps its cache in f32");
   return kind == "f16" || (kind == "auto" && metal && !c.mla());
 }
@@ -1659,7 +1781,7 @@ float sigmoid(float x) { return 1.0f / (1.0f + std::exp(-x)); }
 // Times the enclosing block into `profiler` as `name` (no-op without one).
 class Section {
  public:
-  Section(Profiler* profiler, const char* name, double bytes)
+  Section(Profiler* profiler, const char* name, std::optional<double> bytes)
       : profiler_(profiler), name_(name), bytes_(bytes), start_(profiler ? now_seconds() : 0.0) {}
   ~Section() {
     if (profiler_) profiler_->add(name_, now_seconds() - start_, bytes_);
@@ -1670,7 +1792,7 @@ class Section {
  private:
   Profiler* profiler_;
   const char* name_;
-  double bytes_;
+  std::optional<double> bytes_;
   double start_;
 };
 
@@ -1679,7 +1801,8 @@ class DecoderCpu final : public Model {
   DecoderCpu(std::shared_ptr<DecoderWeights> weights, const LoadOptions& options)
       : w_(std::move(weights)), c_(w_->config), pool_(options.cpu_threads),
         max_context_(options.max_context), chunk_(std::max(1, options.prefill_chunk)),
-        kv_f16_(kv_cache_f16(options, c_, false)) {
+        kv_f16_(kv_cache_f16(options, c_, false)), paged_bits_(paged_kv_bits(options.kv_cache)),
+        kv_mode_(options.kv_cache), reuse_paged_prefix_(options.reuse_paged_prefix) {
     LK_CHECK(max_context_ > 0, "max_context must be positive");
     // The MTP head's layer, when there is one, follows the decoder's.
     const size_t layers = static_cast<size_t>(c_.num_layers + c_.mtp_layers);
@@ -1700,6 +1823,7 @@ class DecoderCpu final : public Model {
             static_cast<size_t>(c_.linear_v_heads) * c_.linear_k_dim * c_.linear_v_dim, 0.0f);
         continue;
       }
+      if (paged_bits_ >= 0) continue;
       if (c_.mla()) {
         // One latent per position; the values are its prefix.
         max_q_ = std::max<size_t>(max_q_, static_cast<size_t>(c_.num_heads) * c_.v_head_dim);
@@ -1720,6 +1844,11 @@ class DecoderCpu final : public Model {
       kv_k_[static_cast<size_t>(l)].assign(size, 0.0f);
       kv_v_[static_cast<size_t>(l)].assign(size, 0.0f);
     }
+    if (paged_bits_ >= 0) {
+      const auto layers = paged_kv_layers(c_, options.kv_fp16_layers, paged_slots_);
+      paged_cache_.emplace(layers, paged_kv_options(options, max_context_, chunk_));
+      paged_seq_.emplace(paged_cache_->lookup({}));
+    }
     logits_.resize(static_cast<size_t>(c_.vocab_size));
     inv_freq_local_ = c_.rope_inv_freq(true);
     inv_freq_global_ = c_.rope_inv_freq(false);
@@ -1729,49 +1858,169 @@ class DecoderCpu final : public Model {
   const char* architecture() const override { return c_.architecture.c_str(); }
   int vocab_size() const override { return c_.vocab_size; }
   int max_context() const override { return max_context_; }
-  const char* kv_cache() const override { return kv_f16_ ? "f16" : "f32"; }
+  size_t spill_cold_prefix(std::shared_ptr<const KvSpillStore> store) override {
+    LK_CHECK(paged_seq_ && verify_n_ == 0, "CPU prefix spill requires an idle paged sequence");
+    return paged_seq_->spill_cold_prefix(std::move(store));
+  }
+  bool try_prefetch_spilled_prefix() override {
+    return paged_seq_ && paged_seq_->try_prefetch_spilled_prefix();
+  }
+  void restore_spilled_prefix() override {
+    LK_CHECK(paged_seq_, "CPU prefix restore requires paged KV");
+    paged_seq_->restore_spilled_prefix();
+  }
+  SealedTextPrefix sealed_text_prefix() const override {
+    LK_CHECK(paged_seq_ && !mtp_on_ && !verify_n_ && injection_.empty() && active_.empty() && !rope_offset_,
+             "checkpoint requires an idle text model");
+    SealedTextPrefix snapshot{paged_seq_->sealed_text_pages(), {}};
+    for (size_t layer = 0; layer < conv_state_.size(); ++layer) {
+      if (delta_state_[layer].empty()) continue;
+      if (!conv_state_[layer].empty()) snapshot.recurrent.push_back(std::as_bytes(std::span(conv_state_[layer])));
+      snapshot.recurrent.push_back(std::as_bytes(std::span(delta_state_[layer])));
+    }
+    return snapshot;
+  }
+  void load_text_prefix(size_t tokens, std::span<const std::string> pages, std::span<const std::string> recurrent,
+                        const KvSpillStore& store) override {
+    LK_CHECK(paged_cache_ && !mtp_on_ && !position_ && !verify_n_ && injection_.empty(),
+             "restore requires an empty text model");
+    // Read into separate buffers so a corrupt last bank or a failed KV page
+    // leaves every live recurrent layer at its original position.
+    decltype(conv_state_) conv(conv_state_.size()), delta(delta_state_.size());
+    size_t index = 0;
+    auto read = [&](const auto& live, auto& restored) {
+      if (live.empty()) return;
+      LK_CHECK(index < recurrent.size(), "incomplete recurrent checkpoint");
+      restored.resize(live.size());
+      store.read(recurrent[index++], std::as_writable_bytes(std::span(restored)));
+    };
+    for (size_t layer = 0; layer < conv.size(); ++layer) {
+      read(conv_state_[layer], conv[layer]);
+      read(delta_state_[layer], delta[layer]);
+    }
+    LK_CHECK(index == recurrent.size(), "unexpected recurrent checkpoint banks");
+    paged_seq_ = paged_cache_->load_sealed_pages(tokens, pages, store);
+    conv_state_.swap(conv);
+    delta_state_.swap(delta);
+    position_ = static_cast<int>(tokens);
+    reused_prefix_tokens_ = position_;
+  }
+  void set_kv_budget(KvBudgetResource resource, size_t bytes) override {
+    LK_CHECK(paged_cache_, "KV budgets require a paged cache");
+    paged_cache_->set_budget(resource, bytes);
+  }
+  std::optional<KvPageMemory> paged_kv_memory() const override {
+    if (!paged_seq_) return std::nullopt;
+    auto memory = paged_seq_->memory();
+    if (hybrid_prefix_) {
+      memory.checkpoint_token_bytes = hybrid_prefix_->tokens.capacity() * sizeof(int32_t);
+      memory.checkpoint_private_row_bytes = hybrid_prefix_->kv.private_row_allocation_bytes();
+      for (const auto* states : {&hybrid_prefix_->conv, &hybrid_prefix_->delta}) {
+        for (const auto& state : *states) memory.checkpoint_recurrent_bytes += state.capacity() * sizeof(float);
+      }
+    }
+    return memory;
+  }
+  const char* kv_cache() const override { return paged_seq_ ? kv_mode_.c_str() : kv_f16_ ? "f16" : "f32"; }
   int position() const override { return position_; }
   size_t weight_bytes() const override { return w_->matrix_bytes(); }
   const std::vector<int32_t>& eos_token_ids() const override { return c_.eos_token_ids; }
   void reset() override {
+    if (paged_seq_) {
+      auto next = paged_cache_->lookup({});
+      paged_seq_->accept(0);
+      if (reuse_paged_prefix_ && !c_.has_linear() && paged_seq_->shareable() && paged_seq_->committed() > 0)
+        retained_prefix_.emplace(std::move(*paged_seq_));
+      paged_seq_.emplace(std::move(next));
+    }
     position_ = 0;
+    reused_prefix_tokens_ = 0;
+    last_prefill_packed_pages_ = 0;
     rope_offset_ = 0;
     injection_ = {};
     verify_n_ = 0;
     // Keys and values are rewritten before they are read; recurrent states
     // are not.
     for (auto* states : {&conv_state_, &delta_state_}) {
-      for (std::vector<float>& state : *states) std::fill(state.begin(), state.end(), 0.0f);
+      for (InferenceVector<float>& state : *states) std::fill(state.begin(), state.end(), 0.0f);
     }
   }
 
   const float* prefill(const int32_t* tokens, int n) override {
     LK_CHECK(n > 0, "prefill requires at least one token");
-    verify_n_ = 0;
-    begin_injection(n);
-    for (int start = 0; start < n;) {
-      const int count = plan_.pass_length(start, std::min(chunk_, n - start));
+    validate_tokens(tokens, n);
+    LK_CHECK(!mtp_on_ || injection_.empty(), "the MTP head does not take image features yet");
+    auto plan = plan_injection(injection_, position_, n, c_.hidden_size, chunk_, c_.injection_rules(rope_offset_));
+    LK_CHECK(plan.rope_offset <= std::numeric_limits<int>::max() - max_context_,
+             "M-RoPE continuation exceeds integer range");
+    finish_verification();
+    int reused = 0;
+    const bool hybrid_prompt = paged_seq_ && reuse_paged_prefix_ && c_.has_linear() &&
+                               position_ == 0 && injection_.empty();
+    if (hybrid_prompt && hybrid_prefix_) {
+      const auto& ids = hybrid_prefix_->tokens;
+      if (ids.size() < static_cast<size_t>(n) && std::equal(ids.begin(), ids.end(), tokens)) {
+        reused = static_cast<int>(ids.size());
+        position_ = reused;
+        reused_prefix_tokens_ = reused;
+        paged_seq_.emplace(std::move(hybrid_prefix_->kv));
+        conv_state_.swap(hybrid_prefix_->conv);
+        delta_state_.swap(hybrid_prefix_->delta);
+      }
+      hybrid_prefix_.reset();
+    } else if (paged_seq_ && position_ == 0 && retained_prefix_ && injection_.empty()) {
+      // Leave a token to compute the request's final logits.
+      auto restored = paged_cache_->lookup({tokens, static_cast<size_t>(n - 1)}, &*retained_prefix_);
+      reused = static_cast<int>(restored.committed());
+      reused_prefix_tokens_ = reused;
+      paged_seq_.emplace(std::move(restored));
+      position_ = reused;
+      retained_prefix_.reset();
+    }
+    active_ = std::exchange(injection_, {});
+    plan_ = std::move(plan);
+    PrefillInjectionScope scope{active_, plan_, position_, rope_offset_};
+    if (paged_seq_ && !active_.empty()) {
+      retained_prefix_.reset();
+      hybrid_prefix_.reset();
+      paged_seq_->isolate();
+    }
+    size_t packed_pages = 0;
+    for (int start = reused; start < n;) {
+      const int count = plan_.pass_length(start - reused, prefill_limit(n - start));
+      // Checkpoint one natural boundary so retries can reuse the long prompt
+      // without changing its pass sizes or retaining one DeltaNet state per page.
+      if (hybrid_prompt && start > 0 && start + count == n) {
+        hybrid_prefix_.emplace(HybridPrefix{{tokens, tokens + start}, paged_seq_->fork_committed(),
+                                            conv_state_, delta_state_});
+      }
+      if (paged_seq_) packed_pages = paged_seq_->quantized_pages();
       forward(tokens + start, count, start + count == n);
       start += count;
+      if (prefill_observer_) prefill_observer_(position_);
     }
-    end_injection();
+    last_prefill_packed_pages_ = packed_pages;
     return logits_.data();
   }
 
   const float* decode(int32_t token) override {
-    verify_n_ = 0;
+    validate_tokens(&token, 1);
+    finish_verification();
     forward(&token, 1, true);
     return logits_.data();
   }
 
   bool can_verify() const override { return true; }
+  int verify_limit(int requested) const override { return prefill_limit(requested); }
 
   // One pass over the tokens with every row's logits. Recurrent states are
   // snapshotted first, and each Gated DeltaNet layer records its inputs, so
   // accept can rebuild the states after any prefix of the pass.
   const float* verify(const int32_t* tokens, int n) override {
-    LK_CHECK(n > 0 && n <= chunk_, "verify takes 1 to prefill_chunk tokens");
+    LK_CHECK(n > 0 && n <= verify_limit(n), "verify exceeds the current pass limit");
     LK_CHECK(injection_.empty(), "verify cannot take an injection");
+    validate_tokens(tokens, n);
+    if (paged_seq_) finish_verification();
     verify_start_ = position_;
     verify_n_ = n;
     if (c_.has_linear()) {
@@ -1784,6 +2033,7 @@ class DecoderCpu final : public Model {
       forward(tokens, n, true);
     } catch (...) {
       verifying_ = false;
+      if (paged_seq_) verify_n_ = 0;
       throw;
     }
     verifying_ = false;
@@ -1792,6 +2042,7 @@ class DecoderCpu final : public Model {
 
   void accept(int kept) override {
     LK_CHECK(verify_n_ > 0 && kept >= 1 && kept <= verify_n_, "accept needs 1 to n tokens of the last verify");
+    if (paged_seq_) paged_seq_->accept(static_cast<size_t>(kept));
     position_ = verify_start_ + kept;
     if (kept < verify_n_ && c_.has_linear()) {
       for (int l = 0; l < c_.num_layers; ++l) {
@@ -1807,7 +2058,7 @@ class DecoderCpu final : public Model {
     verify_n_ = 0;
   }
 
-  bool has_mtp() const override { return w_->mtp.has_value(); }
+  bool has_mtp() const override { return !paged_seq_ && w_->mtp.has_value(); }
 
   void follow_mtp(bool on) override {
     if (on == mtp_on_) return;
@@ -1826,7 +2077,7 @@ class DecoderCpu final : public Model {
     const DecoderWeights::Mtp& M = *w_->mtp;
     const int64_t hidden = c_.hidden_size;
     const float cap = c_.final_logit_softcapping;
-    std::vector<float> before = mtp_pending_;
+    InferenceVector<float> before = mtp_pending_;
     std::vector<int32_t> drafts;
     if (logits != nullptr) logits->clear();
     mtp_in_.resize(static_cast<size_t>(2 * hidden));
@@ -1834,7 +2085,7 @@ class DecoderCpu final : public Model {
     for (int step = 0; step < count; ++step) {
       mtp_input(token, before.data(), mtp_in_.data());
       matmul(M.fc, mtp_in_.data(), 1, x_.data(), pool_);
-      run_layer(M.layer, c_.num_layers, position_ - 1 + step, 1);
+      run_layer(M.layer, c_.num_layers, position_ - 1 + step, 1, 1);
       norm(x_.data(), M.final_norm, hidden, before.data());
       Section section(profiler_, "lm_head", profiler_ != nullptr ? traffic::linear(w_->lm_head, 1) : 0.0);
       matvec(w_->lm_head, before.data(), mtp_logits_.data(), pool_);
@@ -1849,21 +2100,17 @@ class DecoderCpu final : public Model {
   }
 
  protected:
-  bool accepts_injection() const override { return true; }
+  bool accepts_injection() const override { return c_.accepts_paged_images(paged_bits_); }
 
  private:
-  // Takes the pending injection for a prefill of n tokens at position_.
-  void begin_injection(int n) {
-    active_ = std::move(injection_);
-    injection_ = {};
-    LK_CHECK(!mtp_on_ || active_.empty(), "the MTP head does not take image features yet");
-    plan_ = plan_injection(active_, position_, n, c_.hidden_size, chunk_, c_.injection_rules(rope_offset_));
-    rope_offset_ = plan_.rope_offset;  // for the tokens after this prefill
+  void finish_verification() {
+    if (paged_seq_ && verify_n_ > 0) accept(verify_n_);
+    verify_n_ = 0;
   }
 
-  void end_injection() {
-    active_ = {};
-    plan_ = {};
+  int prefill_limit(int remaining) const {
+    const int limit = std::min(chunk_, remaining);
+    return paged_cache_ ? static_cast<int>(paged_cache_->prefill_limit(position_, limit)) : limit;
   }
 
   // The injected row for position `pos`, or -1.
@@ -1892,13 +2139,18 @@ class DecoderCpu final : public Model {
   }
 
   // Key or value `kv` of position `pos` in `layer`'s ring.
-  const float* cached(const std::vector<std::vector<float>>& cache, int layer, int kv, int pos) const {
+  const float* cached(const InferenceVector<InferenceVector<float>>& cache, int layer, int kv, int pos) const {
     const int capacity = capacity_[static_cast<size_t>(layer)];
     const size_t slot = static_cast<size_t>(kv) * capacity + pos % capacity;
     return cache[static_cast<size_t>(layer)].data() + slot * c_.head_dim_of(layer);
   }
 
   void store_kv(int layer, int pos, const float* k, const float* v) {
+    if (paged_seq_) {
+      const size_t width = static_cast<size_t>(c_.kv_heads_of(layer)) * c_.head_dim_of(layer);
+      paged_seq_->write_layer(paged_slots_.at(layer), pos, {k, width}, {v, width});
+      return;
+    }
     const int capacity = capacity_[static_cast<size_t>(layer)];
     const int D = c_.head_dim_of(layer);
     for (int kv = 0; kv < c_.kv_heads_of(layer); ++kv) {
@@ -1947,16 +2199,16 @@ class DecoderCpu final : public Model {
     }
   }
 
-  void norm(const float* x, const std::vector<float>& weight, int64_t size, float* out) const {
+  void norm(const float* x, const InferenceVector<float>& weight, int64_t size, float* out) const {
     rms_norm(x, weight.data(), size, c_.rms_norm_eps, c_.norm_offset, out);
   }
 
-  static void add_bias(float* row, const std::vector<float>& bias) {
+  static void add_bias(float* row, const InferenceVector<float>& bias) {
     for (size_t i = 0; i < bias.size(); ++i) row[i] += bias[i];
   }
 
   // x += sublayer output r, normalized first when the family uses sandwich norms.
-  void add_residual(int n, const std::vector<float>& post_norm) {
+  void add_residual(int n, const InferenceVector<float>& post_norm) {
     const int64_t hidden = c_.hidden_size;
     const float eps = c_.post_norm_eps > 0.0f ? c_.post_norm_eps : c_.rms_norm_eps;
     for (int t = 0; t < n; ++t) {
@@ -2001,7 +2253,45 @@ class DecoderCpu final : public Model {
   }
 
   void forward(const int32_t* tokens, int n, bool want_logits) {
-    LK_CHECK(position_ + n <= max_context_, "context length exceeded");
+    if (!paged_seq_) {
+      forward_impl(tokens, n, want_logits);
+      return;
+    }
+    const int start = position_;
+    // The recurrent layers update in place. Preserve their inputs to this
+    // pass if publishing it can fail on disk or at the page limit. Verify already took a snapshot.
+    const bool save_state = !verifying_ && c_.has_linear() && (inference_budget() || paged_seq_->may_refuse_publication(n));
+    InferenceVector<InferenceVector<float>> conv_before, delta_before;
+    if (save_state) {
+      conv_before = conv_state_;
+      delta_before = delta_state_;
+    }
+    paged_seq_->stage_tokens({tokens, static_cast<size_t>(n)});
+    try {
+      forward_impl(tokens, n, want_logits);
+      // Prefill consumes the retained prefix before forwarding. A first
+      // decode or verify recomputes its rows and must release the previous
+      // request's leases before publishing a potentially different FP16 row.
+      if (start == 0) {
+        retained_prefix_.reset();
+        hybrid_prefix_.reset();
+      }
+      if (!verifying_) paged_seq_->accept(static_cast<size_t>(n));
+    } catch (...) {
+      paged_seq_->accept(0);
+      if (save_state) {
+        conv_state_.swap(conv_before);
+        delta_state_.swap(delta_before);
+      } else if (verifying_ && c_.has_linear()) {
+        conv_state_.swap(conv_snapshot_);
+        delta_state_.swap(delta_snapshot_);
+      }
+      position_ = start;
+      throw;
+    }
+  }
+
+  void forward_impl(const int32_t* tokens, int n, bool want_logits) {
     LK_CHECK(n <= chunk_, "a forward pass is longer than the prefill chunk");
     const int64_t hidden = c_.hidden_size;
     const size_t sn = static_cast<size_t>(n);
@@ -2015,9 +2305,6 @@ class DecoderCpu final : public Model {
     gate_.resize(sn * max_inter_);
     up_.resize(sn * max_inter_);
 
-    for (int t = 0; t < n; ++t) {
-      LK_CHECK(tokens[t] >= 0 && tokens[t] < c_.vocab_size, "token id out of range");
-    }
     {
       Section section(profiler_, "embed", profiler_ ? traffic::embed(w_->embed, n) : 0.0);
       for (int t = 0; t < n; ++t) {
@@ -2040,8 +2327,15 @@ class DecoderCpu final : public Model {
     // KV-shared trailing layers write no cache: a plain pass skips them
     // without logits and runs them on its last row with (shared_suffix()).
     const int full = verifying_ || mtp_on_ ? c_.num_layers : c_.shared_suffix();
-    for (int l = 0; l < full; ++l) run_layer(w_->layers[static_cast<size_t>(l)], l, start, n);
     const int pass = n;
+    for (int l = 0; l < full; ++l) {
+      // The last conventional attention layer must cache all prompt rows.
+      // Its residual stream is consumed only by the requested output rows.
+      const bool terminal = l + 1 == c_.num_layers && !verifying_ && !mtp_on_ && n > 1 &&
+                            !c_.mla() && !c_.is_linear(l) && !c_.shares_kv(l) && !c_.is_moe(l);
+      const int outputs = terminal ? static_cast<int>(want_logits) : n;
+      run_layer(w_->layers[static_cast<size_t>(l)], l, start, n, outputs);
+    }
     if (full < c_.num_layers && want_logits) {
       if (n > 1) {
         std::copy_n(x_.data() + static_cast<size_t>(n - 1) * hidden, hidden, x_.data());
@@ -2050,7 +2344,7 @@ class DecoderCpu final : public Model {
           std::copy_n(pl_.data() + static_cast<size_t>(n - 1) * width, width, pl_.data());
         }
       }
-      for (int l = full; l < c_.num_layers; ++l) run_layer(w_->layers[static_cast<size_t>(l)], l, start + n - 1, 1);
+      for (int l = full; l < c_.num_layers; ++l) run_layer(w_->layers[static_cast<size_t>(l)], l, start + n - 1, 1, 1);
       n = 1;
     }
     position_ += pass;
@@ -2085,9 +2379,11 @@ class DecoderCpu final : public Model {
     // for every other prompt token.
     Section section(profiler_, "lm_head",
                     profiling ? traffic::linear(w_->lm_head, 1) + (all_rows ? 0.0 : 4.0 * hidden) : 0.0);
-    std::vector<float> row;
-    const float* last = normed_.data() + static_cast<size_t>(n - 1) * hidden;
-    if (!all_rows) {
+    InferenceVector<float> row;
+    const float* last;
+    if (all_rows) {
+      last = normed_.data() + static_cast<size_t>(n - 1) * hidden;
+    } else {
       row.resize(static_cast<size_t>(hidden));
       norm(x_.data() + static_cast<size_t>(n - 1) * hidden, w_->final_norm, hidden, row.data());
       last = row.data();
@@ -2160,7 +2456,7 @@ class DecoderCpu final : public Model {
 
   // Layer l (weights L) over the pass's n rows of x_ at positions [start,
   // start + n).
-  void run_layer(const DecoderLayer& L, int l, int start, int n) {
+  void run_layer(const DecoderLayer& L, int l, int start, int n, int query_rows) {
     const int H = c_.num_heads;
     const int64_t hidden = c_.hidden_size;
     const size_t sn = static_cast<size_t>(n);
@@ -2183,28 +2479,30 @@ class DecoderCpu final : public Model {
     } else {
       {
         Section section(profiler_, "qkv",
-                        profiling ? traffic::linear(L.q_proj, n) +
+                        profiling ? (query_rows ? traffic::linear(L.q_proj, n) : 0.0) +
                                         (own_kv ? traffic::linear(L.k_proj, n) : 0.0) +
                                         (own_kv && !c_.k_eq_v(l) ? traffic::linear(L.v_proj, n) : 0.0) +
-                                        (c_.attn_gate_proj ? traffic::linear(L.attn_gate, n) : 0.0)
+                                        (query_rows && c_.attn_gate_proj ? traffic::linear(L.attn_gate, n) : 0.0)
                                   : 0.0);
-        if (c_.attn_gate_proj) {
-          matmul(L.q_proj, h_.data(), n, q_.data(), pool_);
-          out_gate_.resize(sn * static_cast<size_t>(H) * D);
-          matmul(L.attn_gate, h_.data(), n, out_gate_.data(), pool_);
-        } else if (c_.attn_output_gate) {
-          // Each head's query, then its output gate.
-          const size_t width = static_cast<size_t>(H) * D;
-          q_gate_.resize(sn * 2 * width);
-          out_gate_.resize(sn * width);
-          matmul(L.q_proj, h_.data(), n, q_gate_.data(), pool_);
-          for (size_t row = 0; row < sn * H; ++row) {
-            const float* both = q_gate_.data() + row * 2 * D;
-            std::copy_n(both, D, q_.data() + row * D);
-            std::copy_n(both + D, D, out_gate_.data() + row * D);
+        if (query_rows) {
+          if (c_.attn_gate_proj) {
+            matmul(L.q_proj, h_.data(), n, q_.data(), pool_);
+            out_gate_.resize(sn * static_cast<size_t>(H) * D);
+            matmul(L.attn_gate, h_.data(), n, out_gate_.data(), pool_);
+          } else if (c_.attn_output_gate) {
+            // Each head's query, then its output gate.
+            const size_t width = static_cast<size_t>(H) * D;
+            q_gate_.resize(sn * 2 * width);
+            out_gate_.resize(sn * width);
+            matmul(L.q_proj, h_.data(), n, q_gate_.data(), pool_);
+            for (size_t row = 0; row < sn * H; ++row) {
+              const float* both = q_gate_.data() + row * 2 * D;
+              std::copy_n(both, D, q_.data() + row * D);
+              std::copy_n(both + D, D, out_gate_.data() + row * D);
+            }
+          } else {
+            matmul(L.q_proj, h_.data(), n, q_.data(), pool_);
           }
-        } else {
-          matmul(L.q_proj, h_.data(), n, q_.data(), pool_);
         }
         if (own_kv) {
           matmul(L.k_proj, h_.data(), n, k_.data(), pool_);
@@ -2216,10 +2514,12 @@ class DecoderCpu final : public Model {
         }
       }
       {
-        Section section(profiler_, "rope_kv", profiling ? traffic::rows(D, n, 2 * H + (own_kv ? (c_.v_norm ? 6 : 4) * KV : 0)) : 0.0);
+        Section section(profiler_, "rope_kv",
+                        profiling ? traffic::rows(D, n, own_kv ? (c_.v_norm ? 6 : 4) * KV : 0) +
+                                        traffic::rows(D, query_rows, 2 * H) : 0.0);
         if (c_.qkv_bias) {
           for (int t = 0; t < n; ++t) {
-            add_bias(q_.data() + static_cast<size_t>(t) * H * D, L.q_bias);
+            if (t >= n - query_rows) add_bias(q_.data() + static_cast<size_t>(t) * H * D, L.q_bias);
             add_bias(k_.data() + static_cast<size_t>(t) * KV * D, L.k_bias);
             add_bias(v_.data() + static_cast<size_t>(t) * KV * D, L.v_bias);
           }
@@ -2228,10 +2528,12 @@ class DecoderCpu final : public Model {
         const int rotated = c_.rotary_dim > 0 ? c_.rotary_dim : D;
         for (int t = 0; t < n; ++t) {
           const std::array<int, 3> pos = rope_position(start + t);
-          for (int hh = 0; hh < H; ++hh) {
-            float* qv = q_.data() + (static_cast<size_t>(t) * H + hh) * D;
-            if (c_.qk_norm) norm(qv, L.q_norm, D, qv);
-            apply_rope(qv, rotated, pos, inv_freq);
+          if (t >= n - query_rows) {
+            for (int hh = 0; hh < H; ++hh) {
+              float* qv = q_.data() + (static_cast<size_t>(t) * H + hh) * D;
+              if (c_.qk_norm) norm(qv, L.q_norm, D, qv);
+              apply_rope(qv, rotated, pos, inv_freq);
+            }
           }
           if (!own_kv) continue;
           for (int kv = 0; kv < KV; ++kv) {
@@ -2247,9 +2549,17 @@ class DecoderCpu final : public Model {
                    v_.data() + static_cast<size_t>(t) * KV * D);
         }
       }
+      if (!query_rows) return;
+      // Keep the original batch shape for quantized projections: a one-row
+      // matvec accumulates differently from one output row of a matmul.
+      const int first_query = n - query_rows;
+      if (first_query) std::fill_n(attn_.data(), static_cast<size_t>(first_query) * H * D, 0.0f);
       {
-        Section section(profiler_, "attention", profiling ? traffic::attention(c_, l, start, n) : 0.0);
-        attend(l, start, n, sliding, c_.attention_sinks ? L.sinks.data() : nullptr);
+        Section section(profiler_, "attention",
+                        profiling && paged_bits_ <= 0
+                            ? std::optional{traffic::attention(c_, l, start + first_query, query_rows, paged_seq_ ? 2.0 : 4.0)}
+                            : std::nullopt);
+        attend(l, start, n, first_query, sliding, c_.attention_sinks ? L.sinks.data() : nullptr);
       }
       {
         Section section(profiler_, "o_proj",
@@ -2301,7 +2611,7 @@ class DecoderCpu final : public Model {
     if (static_cast<size_t>(l) < active_.layer_rows.size()) {
       // Deepstack: this layer's rows add onto the injected positions.
       Section section(profiler_, "residual", profiling ? traffic::rows(hidden, n, 3) : 0.0);
-      const std::vector<float>& rows = active_.layer_rows[static_cast<size_t>(l)];
+      const auto& rows = active_.layer_rows[static_cast<size_t>(l)];
       for (int t = 0; t < n; ++t) {
         const int injected = injected_row(start + t);
         if (injected < 0) continue;
@@ -2415,7 +2725,7 @@ class DecoderCpu final : public Model {
     const int H = c_.num_heads, nope = c_.qk_nope_dim, rank = c_.kv_lora_rank;
     const size_t Dq = static_cast<size_t>(c_.head_dim), W = static_cast<size_t>(c_.latent_width());
     pool_.parallel_for(static_cast<size_t>(H), [&](size_t begin, size_t end) {
-      std::vector<float> row(static_cast<size_t>(rank));
+      InferenceVector<float> row(static_cast<size_t>(rank));
       for (size_t hh = begin; hh < end; ++hh) {
         const Linear keys = latent_absorption(c_, L, static_cast<int>(hh));
         for (int t = 0; t < n; ++t) std::fill_n(latent_q_.data() + (t * H + hh) * W, rank, 0.0f);
@@ -2437,7 +2747,7 @@ class DecoderCpu final : public Model {
     const int H = c_.num_heads, W = c_.latent_width(), rank = c_.kv_lora_rank;
     const float* cache = kv_k_[static_cast<size_t>(l)].data();
     pool_.parallel_for(static_cast<size_t>(n) * H, [&](size_t begin, size_t end) {
-      std::vector<float> scores;
+      InferenceVector<float> scores;
       for (size_t item = begin; item < end; ++item) {
         const int pos = start + static_cast<int>(item / H);
         const float* qv = latent_q_.data() + item * W;
@@ -2514,7 +2824,7 @@ class DecoderCpu final : public Model {
       Section section(profiler_, "rope_kv", profiling ? traffic::linear_conv(c_, n) : 0.0);
       // The causal depthwise conv over the pass's inputs, preceded by the
       // layer's last taps - 1, then SiLU.
-      std::vector<float>& state = conv_state_[static_cast<size_t>(l)];
+      InferenceVector<float>& state = conv_state_[static_cast<size_t>(l)];
       const size_t history = static_cast<size_t>(taps - 1) * C;
       conv_in_.resize(history + sn * C);
       std::copy(state.begin(), state.end(), conv_in_.begin());
@@ -2563,7 +2873,8 @@ class DecoderCpu final : public Model {
       in.decay.assign(decay_.begin(), decay_.begin() + sn * Hv);
     }
     {
-      Section section(profiler_, "attention", profiling ? traffic::linear_recurrence(c_, n) : 0.0);
+      Section section(profiler_, profiling && profiler_->separate_recurrence ? "gdn_recurrence" : "attention",
+                      profiling ? traffic::linear_recurrence(c_, n) : 0.0);
       recur(delta_state_[static_cast<size_t>(l)].data(), mixed_.data(), beta_.data(), decay_.data(), sn,
             linear_out_.data());
     }
@@ -2587,7 +2898,7 @@ class DecoderCpu final : public Model {
     const size_t C = static_cast<size_t>(c_.linear_channels());
     const int ratio = Hv / Hk;
     pool_.parallel_for(static_cast<size_t>(Hv), [&](size_t begin, size_t end) {
-      std::vector<float> delta(static_cast<size_t>(dv));
+      InferenceVector<float> delta(static_cast<size_t>(dv));
       for (size_t h = begin; h < end; ++h) {
         float* S = states + h * dk * dv;  // [dk, dv]
         const int kh = static_cast<int>(h) / ratio;
@@ -2630,10 +2941,10 @@ class DecoderCpu final : public Model {
     const size_t C = static_cast<size_t>(c_.linear_channels());
     const size_t history = static_cast<size_t>(c_.linear_conv - 1) * C;
     const LinearInputs& in = verify_inputs_[static_cast<size_t>(l)];
-    std::vector<float> stream(conv_snapshot_[static_cast<size_t>(l)]);
+    InferenceVector<float> stream(conv_snapshot_[static_cast<size_t>(l)]);
     stream.insert(stream.end(), in.raw.begin(), in.raw.begin() + static_cast<std::ptrdiff_t>(kept * C));
     std::copy(stream.end() - static_cast<std::ptrdiff_t>(history), stream.end(), conv_state_[static_cast<size_t>(l)].begin());
-    std::vector<float>& state = delta_state_[static_cast<size_t>(l)];
+    InferenceVector<float>& state = delta_state_[static_cast<size_t>(l)];
     state = delta_snapshot_[static_cast<size_t>(l)];
     recur(state.data(), in.rows.data(), in.beta.data(), in.decay.data(), static_cast<size_t>(kept), nullptr);
   }
@@ -2717,7 +3028,7 @@ class DecoderCpu final : public Model {
   }
 
   // rows[t] += bias[e * width ...] for each of n rows of `width` values.
-  static void add_expert_bias(float* rows, int n, int64_t width, const std::vector<float>& bias, int e) {
+  static void add_expert_bias(float* rows, int n, int64_t width, const InferenceVector<float>& bias, int e) {
     if (bias.empty()) return;
     const float* b = bias.data() + static_cast<size_t>(e) * width;
     for (int t = 0; t < n; ++t) {
@@ -2904,15 +3215,16 @@ class DecoderCpu final : public Model {
 
   // Attention for the n tokens of this pass (queries in q_) over the keys and
   // values in the ring of layer l's KV source, into attn_.
-  void attend(int l, int start, int n, bool sliding, const float* sinks) {
+  void attend(int l, int start, int n, int first_row, bool sliding, const float* sinks) {
     const int H = c_.num_heads, D = c_.head_dim_of(l);
     const int group = H / c_.kv_heads_of(l);
     const int source = c_.kv_source(l);
     const bool blocks = c_.image_blocks_apply(sliding);
-    pool_.parallel_for(static_cast<size_t>(n) * H, [&](size_t begin, size_t end) {
-      std::vector<float> scores;
+    constexpr int max_shared_heads = 8;
+    const auto compute = [&](size_t begin, size_t end) {
+      InferenceVector<float> weight_rows;
       for (size_t item = begin; item < end; ++item) {
-        const int t = static_cast<int>(item / H);
+        const int t = first_row + static_cast<int>(item / H);
         const int hh = static_cast<int>(item % H);
         const int kv = hh / group;
         const int pos = start + t;
@@ -2921,17 +3233,30 @@ class DecoderCpu final : public Model {
         const int lo = sliding ? std::max(0, pos - c_.sliding_window + 1) : 0;
         const int hi = blocks ? last_key(pos) : pos;
         const float* qv = q_.data() + (static_cast<size_t>(t) * H + hh) * D;
-        scores.resize(static_cast<size_t>(hi - lo + 1));
+        // Paged queries on a single KV head share its value rows. Bound
+        // temporary scores even on models with many query heads per KV head.
+        const int within_kv = hh % group;
+        const int first = paged_seq_ ? within_kv / max_shared_heads * max_shared_heads : within_kv;
+        const int rows = paged_seq_ ? std::min(max_shared_heads, group - first) : 1;
+        const int row = within_kv - first;
+        const size_t count = static_cast<size_t>(hi - lo + 1);
+        weight_rows.resize(count * rows);
+        auto scores = std::span(weight_rows).subspan(row * count, count);
+        if (paged_seq_) paged_seq_->dot_products(paged_slots_.at(l), kv, {qv, static_cast<size_t>(D)}, lo, scores);
         float max_score = -std::numeric_limits<float>::infinity();
         for (int j = lo; j <= hi; ++j) {
-          const float* kvec = cached(kv_k_, source, kv, j);
-          float dot = 0.0f;
-          for (int d = 0; d < D; ++d) dot += qv[d] * kvec[d];
+          float& score = scores[static_cast<size_t>(j - lo)];
+          float dot = score;
+          if (!paged_seq_) {
+            const float* kvec = cached(kv_k_, source, kv, j);
+            dot = 0.0f;
+            for (int d = 0; d < D; ++d) dot += qv[d] * kvec[d];
+          }
           dot *= c_.attn_scale;
           if (c_.attn_logit_softcapping > 0.0f) {
             dot = std::tanh(dot / c_.attn_logit_softcapping) * c_.attn_logit_softcapping;
           }
-          scores[static_cast<size_t>(j - lo)] = dot;
+          score = dot;
           max_score = std::max(max_score, dot);
         }
         // A sink is one more logit in the softmax that attends to nothing.
@@ -2942,6 +3267,14 @@ class DecoderCpu final : public Model {
           denom += s;
         }
         float* out = attn_.data() + (static_cast<size_t>(t) * H + hh) * D;
+        if (paged_seq_) {
+          for (float& score : scores) score /= denom;
+          if (row + 1 == rows) {
+            paged_seq_->weighted_values(paged_slots_.at(l), kv, lo, weight_rows,
+                                        {out - row * D, static_cast<size_t>(rows) * D}, rows);
+          }
+          continue;
+        }
         std::fill(out, out + D, 0.0f);
         for (int j = lo; j <= hi; ++j) {
           const float p = scores[static_cast<size_t>(j - lo)] / denom;
@@ -2949,7 +3282,21 @@ class DecoderCpu final : public Model {
           for (int d = 0; d < D; ++d) out[d] += p * vvec[d];
         }
       }
-    });
+    };
+    const size_t queries = static_cast<size_t>(n - first_row) * H;
+    if (paged_seq_) {
+      // Each tile shares decoded values within one KV head. Keep all of
+      // its softmax rows on one worker, including a short final tile.
+      const size_t tiles_per_kv = 1 + (group - 1) / max_shared_heads;
+      const auto first_query = [&](size_t tile) {
+        return (tile / tiles_per_kv) * group + (tile % tiles_per_kv) * max_shared_heads;
+      };
+      pool_.parallel_for(queries / group * tiles_per_kv, [&](size_t begin, size_t end) {
+        compute(first_query(begin), first_query(end));
+      });
+    } else {
+      pool_.parallel_for(queries, compute);
+    }
   }
 
   std::shared_ptr<DecoderWeights> w_;
@@ -2958,6 +3305,18 @@ class DecoderCpu final : public Model {
   int max_context_;
   int chunk_;
   bool kv_f16_;  // keys and values rounded to FP16 as Metal stores them
+  int paged_bits_;
+  std::string kv_mode_;
+  bool reuse_paged_prefix_;
+  std::vector<size_t> paged_slots_;
+  std::optional<PagedKvCache> paged_cache_;
+  std::optional<PagedKvCache::Sequence> paged_seq_, retained_prefix_;
+  struct HybridPrefix {
+    std::vector<int32_t> tokens;
+    PagedKvCache::Sequence kv;
+    InferenceVector<InferenceVector<float>> conv, delta;
+  };
+  std::optional<HybridPrefix> hybrid_prefix_;
   int position_ = 0;
   size_t max_q_ = 0, max_kv_ = 0, max_inter_ = 0;  // per-token widths, the largest over layers
   std::vector<int> capacity_;                       // ring positions per layer; 0 for KV-shared layers
@@ -2967,45 +3326,45 @@ class DecoderCpu final : public Model {
   // The injection of the prefill in progress and its plan.
   PromptInjection active_;
   InjectionPlan plan_;
-  std::vector<std::vector<float>> kv_k_, kv_v_;
+  InferenceVector<InferenceVector<float>> kv_k_, kv_v_;
   std::vector<double> inv_freq_local_, inv_freq_global_;
-  std::vector<float> x_, h_, r_, q_, k_, v_, attn_, gate_, up_, logits_;
-  std::vector<float> pl_, row_;  // per-layer inputs [n, layers * P] and an embedding row
+  InferenceVector<float> x_, h_, r_, q_, k_, v_, attn_, gate_, up_, logits_;
+  InferenceVector<float> pl_, row_;  // per-layer inputs [n, layers * P] and an embedding row
   // Mixture of experts: router logits [n, E], each token's experts and
   // weights [n, K], and one expert's gathered inputs and activations.
-  std::vector<float> route_, weight_, expert_in_, expert_gate_, expert_up_, expert_out_;
-  std::vector<float> dense_out_, router_in_;  // Gemma 4: the dense branch's output, the router's input
+  InferenceVector<float> route_, weight_, expert_in_, expert_gate_, expert_up_, expert_out_;
+  InferenceVector<float> dense_out_, router_in_;  // Gemma 4: the dense branch's output, the router's input
   // MLA: the query latent [n, q_lora_rank], absorbed queries [n, H, latent
   // width], latent outputs [n, H, rank], and one head's gathered rows.
-  std::vector<float> q_latent_, latent_q_, latent_out_, head_in_, head_out_;
-  std::vector<int> chosen_;
+  InferenceVector<float> q_latent_, latent_q_, latent_out_, head_in_, head_out_;
+  InferenceVector<int> chosen_;
   // Gated attention: q_proj's [n, H, query | gate] rows and the gates [n, H * D].
-  std::vector<float> q_gate_, out_gate_;
-  std::vector<float> shared_scale_;  // the shared expert's gate logits [n]
+  InferenceVector<float> q_gate_, out_gate_;
+  InferenceVector<float> shared_scale_;  // the shared expert's gate logits [n]
   // Gated DeltaNet: each layer's conv history [taps - 1, channels] and states
   // [Hv, dk, dv] (empty for other layers); the pass's [q | k | v] channels,
   // z, beta and decay; the conv's padded input; Qwen3-Next's grouped
   // projections; the recurrence's outputs [n, Hv * dv].
-  std::vector<std::vector<float>> conv_state_, delta_state_;
+  InferenceVector<InferenceVector<float>> conv_state_, delta_state_;
   // Speculative decoding: the last verify pass, the recurrent states before
   // it, and each Gated DeltaNet layer's inputs during it.
   struct LinearInputs {
-    std::vector<float> raw, rows, beta, decay;  // the conv's inputs; normed q, k, v; betas; decays
+    InferenceVector<float> raw, rows, beta, decay;  // the conv's inputs; normed q, k, v; betas; decays
   };
   bool verifying_ = false;
   int verify_start_ = 0, verify_n_ = 0;
-  std::vector<std::vector<float>> conv_snapshot_, delta_snapshot_;
-  std::vector<LinearInputs> verify_inputs_;
-  std::vector<float> all_logits_;
+  InferenceVector<InferenceVector<float>> conv_snapshot_, delta_snapshot_;
+  InferenceVector<LinearInputs> verify_inputs_;
+  InferenceVector<float> all_logits_;
   // The pass's final-normed hidden states [n, hidden], when it verifies or
   // the MTP head follows the model.
-  std::vector<float> normed_;
+  InferenceVector<float> normed_;
   // Multi-token prediction: whether the head follows the model, the hidden
   // state its next row starts from, its inputs [rows, 2 * hidden], and a
   // draft's logits.
   bool mtp_on_ = false;
-  std::vector<float> mtp_pending_, mtp_in_, mtp_logits_;
-  std::vector<float> mixed_, z_, beta_, decay_, conv_in_, grouped_, grouped_ba_, linear_out_;
+  InferenceVector<float> mtp_pending_, mtp_in_, mtp_logits_;
+  InferenceVector<float> mixed_, z_, beta_, decay_, conv_in_, grouped_, grouped_ba_, linear_out_;
 };
 
 }  // namespace
