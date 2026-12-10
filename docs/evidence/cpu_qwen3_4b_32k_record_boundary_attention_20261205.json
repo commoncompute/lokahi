@@ -1,0 +1,296 @@
+{
+  "evidence_kind": "NumPy first-layer attention from saved native projections on full real-checkpoint inputs",
+  "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "checkpoint_sha256": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+  "input_sha256": {
+    "legacy": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+    "aligned": "d86df9ff5b1928c31df55ede64cdcb69ed303c98c7e6366a31559d46826dd10e"
+  },
+  "projection_sha256": "aca7aad40207ece4dc640750c458fb10e29f6e2c1ad77dfa49869a79fa59bb9d",
+  "projection_check": {
+    "unique_prompt_tokens": 47,
+    "reextracted_from_pinned_checkpoint_byte_identical": true,
+    "native_extractor_sha256": "b93daafef0adbe96304d9b270d372a7613926ebe2ab7b6e66e14f53215c4fee4",
+    "token_table_sha256": "19976b9cce38cbe07e38cd569d25e31ea586d4f819a689c902f70bbdbb5d3c5d"
+  },
+  "original_oracle_sha256": "1bedb368975a8a4f4d3e78cb62259dd36fa814386109d4c41f0a2380207e5419",
+  "driver_sha256": "85ad19c902390e8d33c30e1c172af772010d5a2b336de5c3d71e08a9f453cc22",
+  "inputs": {
+    "prompt_tokens": 32768,
+    "query_positions": [
+      32752,
+      32753,
+      32754,
+      32755,
+      32756,
+      32757,
+      32758,
+      32759,
+      32760,
+      32761,
+      32762,
+      32763,
+      32764,
+      32765,
+      32766,
+      32767
+    ],
+    "head_width": 128,
+    "query_heads": 32,
+    "kv_heads": 8,
+    "original_record_start": 16361,
+    "aligned_record_start": 16363,
+    "record_length": 18,
+    "packed_end_exclusive": 32580,
+    "changed_token_positions": [
+      16361,
+      16362,
+      16363,
+      16364,
+      16365,
+      16366,
+      16367,
+      16368,
+      16369,
+      16370,
+      16371,
+      16372,
+      16373,
+      16374,
+      16375,
+      16376,
+      16377,
+      16378,
+      16379
+    ]
+  },
+  "fixture": "Two 383-token generated prompt pairs, four query heads, two KV heads and sixteen final queries. Dense causal softmax checked the streamed outputs and planted-record probability for every row at FP16 and both centered precisions. Equal inputs gave identical outputs and moving the record changed the outputs.",
+  "metrics": {
+    "fp16": {
+      "within_placement": {
+        "legacy": {
+          "relative_l2_per_query": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "median_relative_l2": 0.0,
+          "last_relative_l2": 0.0,
+          "last_needle_mass_averaged_across_heads": 0.00023410468777276157
+        },
+        "aligned": {
+          "relative_l2_per_query": [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0
+          ],
+          "median_relative_l2": 0.0,
+          "last_relative_l2": 0.0,
+          "last_needle_mass_averaged_across_heads": 0.0002470460356537926
+        }
+      },
+      "aligned_relative_to_original_same_cache": {
+        "relative_l2_per_query": [
+          2.5202360388278932e-05,
+          4.69012312890031e-05,
+          5.3373807276546174e-05,
+          4.14863514715278e-05,
+          4.128832514216876e-05,
+          5.99671006699908e-05,
+          3.121696103265772e-05,
+          7.659176125884607e-05,
+          1.3057467722825238e-05,
+          2.2663011607289504e-05,
+          4.276285606483602e-05,
+          1.5833458629327704e-05,
+          9.978200621609067e-05,
+          9.53455015853773e-06,
+          1.0940296990386318e-05,
+          6.400318977817878e-05
+        ],
+        "median_relative_l2": 4.1387338306848276e-05,
+        "last_relative_l2": 6.400318977817878e-05
+      }
+    },
+    "centered_2": {
+      "within_placement": {
+        "legacy": {
+          "relative_l2_per_query": [
+            0.9012425065975984,
+            0.893455374012333,
+            0.8636494600498537,
+            0.9598294804070718,
+            0.9679609891398531,
+            0.9410494749548673,
+            1.0034328918677844,
+            0.8151371475248511,
+            1.0390682831242697,
+            0.961105142313601,
+            0.8894362559345206,
+            0.8886251303113777,
+            0.7175072136919204,
+            0.9064025547409784,
+            0.9151042701349208,
+            0.6912773272001755
+          ],
+          "median_relative_l2": 0.9038225306692884,
+          "last_relative_l2": 0.6912773272001755,
+          "last_needle_mass_averaged_across_heads": 0.00016707409626722446
+        },
+        "aligned": {
+          "relative_l2_per_query": [
+            0.9009551451308117,
+            0.8935096054200419,
+            0.8628607231429942,
+            0.9598372476760926,
+            0.9679818394866704,
+            0.9410891532376877,
+            1.003441102762049,
+            0.8151327348459537,
+            1.039091895826693,
+            0.9611062472473819,
+            0.8894960490672299,
+            0.8886183702563143,
+            0.7175126946630539,
+            0.9063875494031357,
+            0.9150748848607214,
+            0.69131149949903
+          ],
+          "median_relative_l2": 0.9036713472669737,
+          "last_relative_l2": 0.69131149949903,
+          "last_needle_mass_averaged_across_heads": 0.0001590141318393076
+        }
+      },
+      "aligned_relative_to_original_same_cache": {
+        "relative_l2_per_query": [
+          0.0016821829332022823,
+          0.0011291057007462996,
+          0.003093636484908021,
+          0.00043268830988271067,
+          0.00021604227547342554,
+          0.0010059462472662881,
+          0.00015623318278392632,
+          0.00035854508566776665,
+          0.0006383242047354931,
+          0.00015904668624481752,
+          0.0005019245085472183,
+          0.00018100172851887085,
+          0.0007014252350900513,
+          0.00020803333176755794,
+          0.0005605405993732588,
+          0.0005037122009982927
+        ],
+        "median_relative_l2": 0.0005028183547727555,
+        "last_relative_l2": 0.0005037122009982927
+      }
+    },
+    "centered_3": {
+      "within_placement": {
+        "legacy": {
+          "relative_l2_per_query": [
+            0.38887469951152154,
+            0.4966517874603908,
+            0.5272807236751715,
+            0.32387917627944707,
+            0.3063650002556328,
+            0.2904842398164957,
+            0.53253384368231,
+            0.2528183060768866,
+            0.3176283507877044,
+            0.22287310262823287,
+            0.40486864231290354,
+            0.16967599666040004,
+            0.3068844136293365,
+            0.25532347791287585,
+            0.36886330491569064,
+            0.2983134558480064
+          ],
+          "median_relative_l2": 0.3122563822085205,
+          "last_relative_l2": 0.2983134558480064,
+          "last_needle_mass_averaged_across_heads": 0.00017833902563808846
+        },
+        "aligned": {
+          "relative_l2_per_query": [
+            0.3889216238686778,
+            0.49665091296456576,
+            0.5272744221526351,
+            0.32390130993003535,
+            0.30636910686787583,
+            0.29043243472646435,
+            0.5325215737727973,
+            0.25281750942091963,
+            0.3176567725210462,
+            0.22286086279339737,
+            0.40487729297514247,
+            0.16967468617487347,
+            0.3068732607843638,
+            0.255322748242895,
+            0.36885746026519145,
+            0.2983046033284183
+          ],
+          "median_relative_l2": 0.312265016652705,
+          "last_relative_l2": 0.2983046033284183,
+          "last_needle_mass_averaged_across_heads": 0.00021212826473765192
+        }
+      },
+      "aligned_relative_to_original_same_cache": {
+        "relative_l2_per_query": [
+          0.000553214941572883,
+          0.00017748823534712797,
+          0.00015320281311876792,
+          0.0001358124731576741,
+          0.0007893504618577945,
+          0.0004268447291671178,
+          0.00017714016887277723,
+          0.00013644583561065365,
+          0.0006804935153190489,
+          0.00010362477446402992,
+          0.00036059374938470136,
+          5.508372524299218e-05,
+          0.00025680522949046686,
+          9.361269915458226e-05,
+          0.0001268014068799044,
+          0.00019103850796108575
+        ],
+        "median_relative_l2": 0.0001773142021099526,
+        "last_relative_l2": 0.00019103850796108575
+      }
+    }
+  },
+  "scope": "Only the first attention layer with identical per-token pre-RoPE projections. Neither downstream layers nor answer generation are evaluated here.",
+  "date": "2026-12-05",
+  "codec": {
+    "seed": 0,
+    "page_tokens": 64,
+    "sink_tokens": 4,
+    "fp16_tail": 128,
+    "centered_2": "2-bit scalar codes for keys and values with an additional 1-bit QJL correction for keys",
+    "centered_3": "3-bit scalar codes for keys and values with an additional 1-bit QJL correction for keys"
+  }
+}

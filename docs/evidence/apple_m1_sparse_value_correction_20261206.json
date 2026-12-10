@@ -1,0 +1,103 @@
+{
+  "date": "2026-12-06",
+  "classification": "Metal correctness on generated zero-norm and mixed-density KV pages and sparse retrieval prompts.",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)"
+  },
+  "protocol": {
+    "prompt_tokens": 536,
+    "generated_tokens": 1,
+    "warmups": 0,
+    "repetitions_per_case": 1,
+    "backend": "metal",
+    "layout": "channel-keys-corrected-values",
+    "expected_token": 13,
+    "expected_word": "UNKNOWN",
+    "readback_worker_sha256": "b9a725fefa736a1b81c09fe99c23dbf5884ec9697d5cb76404c60e485bf84f15",
+    "decoder_sha256": "7066765f0f374d6fc302aad9d77760378febae6bb527fa9de71e74e7ea7f33c2",
+    "numpy_reference_sha256": "f555aa73fba01d74a35ad65d01119d3e9693f0d94a5e4d9b4d617c5a58f0229a"
+  },
+  "native_readback_stdout": "Metal shared-buffer readback passed for the FP16 sink, packed block and FP16 tail",
+  "cases": [
+    {
+      "bits": 2,
+      "density": "3/4",
+      "prediction": [
+        13
+      ],
+      "expected": 13,
+      "gap_error": 2.384185791015625e-06,
+      "raw_sha256": "4213a63a9a4d51952800105a3309dc92e6a842d82997a10ddede96a201dfd2c8",
+      "native_cpu_raw_sha256": "f9d6d848b3e6f91483f6ca7975d6522cee2a4c725042cbbb042483e7f6103a6c",
+      "numpy_argmax": 13,
+      "cpu_argmax": 13,
+      "cpu_gap_error": 2.384185791015625e-06,
+      "prompt_sha256": "e19bf545527c3611f7e1ea45d61d73f9b13a8e0440f8f6234eb0b73109da3800",
+      "packed_token_range": [
+        4,
+        388
+      ]
+    },
+    {
+      "bits": 3,
+      "density": "3/4",
+      "prediction": [
+        13
+      ],
+      "expected": 13,
+      "gap_error": 2.384185791015625e-06,
+      "raw_sha256": "1265b75de8b3a3ffff5795048ed4c92fe95f66d121be39153346415e0c1869f7",
+      "native_cpu_raw_sha256": "6703b6982ce351899233676b70f7054d35712771f3823853ea84ef0998de64f0",
+      "numpy_argmax": 13,
+      "cpu_argmax": 13,
+      "cpu_gap_error": 2.384185791015625e-06,
+      "prompt_sha256": "e19bf545527c3611f7e1ea45d61d73f9b13a8e0440f8f6234eb0b73109da3800",
+      "packed_token_range": [
+        4,
+        388
+      ]
+    },
+    {
+      "bits": 2,
+      "density": "63/64",
+      "prediction": [
+        13
+      ],
+      "expected": 13,
+      "gap_error": 2.384185791015625e-06,
+      "raw_sha256": "e6c578e7dd8bfc9db31e389058fc8f0d410263705aa3a9d878cb5a270f9f9d63",
+      "native_cpu_raw_sha256": "d1bbb230f3d39c3cd36740bed012156e37a55d5828aa281264a9e8f4201d996f",
+      "numpy_argmax": 13,
+      "cpu_argmax": 13,
+      "cpu_gap_error": 2.384185791015625e-06,
+      "prompt_sha256": "40e1e7379b528a8629b12abc2be3485fe02f294abd1f9565edc9772a08243d7a",
+      "packed_token_range": [
+        4,
+        388
+      ]
+    },
+    {
+      "bits": 3,
+      "density": "63/64",
+      "prediction": [
+        13
+      ],
+      "expected": 13,
+      "gap_error": 2.384185791015625e-06,
+      "raw_sha256": "84ed112da118a91795cca39a8fdedbfc52a2df9bdc65b3bc4e6b1b5a3b5d00a9",
+      "native_cpu_raw_sha256": "b9ca581bf8056175e778409321163fc048ee39cf4c247e9b45045b5359adb361",
+      "numpy_argmax": 13,
+      "cpu_argmax": 13,
+      "cpu_gap_error": 2.384185791015625e-06,
+      "prompt_sha256": "40e1e7379b528a8629b12abc2be3485fe02f294abd1f9565edc9772a08243d7a",
+      "packed_token_range": [
+        4,
+        388
+      ]
+    }
+  ]
+}

@@ -1,0 +1,231 @@
+{
+  "evidence_kind": "CPU answer correctness on controlled 536-token inputs",
+  "date": "2026-12-05",
+  "model": "mlx-community/Qwen3.5-0.8B-OptiQ-4bit",
+  "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+  "model_files_sha256": {
+    "chat_template.jinja": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80",
+    "config.json": "b3427c819dd8a53bc9099afb52ec51c0907862770ca7d5ba02c0ae0bc1f31a72",
+    "generation_config.json": "f2130efdf66df1834aa4f7a6e48752e88a8dff41965739c6ffb2bb26c841615e",
+    "model.safetensors": "9bd244c6ab7154c2bca10f982e1bdcd32cb7b362985284de257f03effe411678",
+    "tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+    "tokenizer_config.json": "b2bed5e033438f09f22b0ce9522115b4807d9bbcc3b82bf23372cb74d93ed081"
+  },
+  "executable_sha256": "da96a709beac616ec2c3706a950cd013696bd04560ad2df275bddd4ede87b9d4",
+  "library_sha256": "179ca04740518f8f691a3dbf0dca5c77fba6c27943dfc93c7d99906f5c08c834",
+  "generated_fixtures": [
+    {
+      "mode": "f16",
+      "rows": 9,
+      "relative_error": 5.682474693458062e-06,
+      "oracle_sha256": "6b506c791a38d4a1583e2b2df362713c41665f1802f3bc9372022cdd025a400c"
+    },
+    {
+      "mode": "tq2_5",
+      "rows": 9,
+      "relative_error": 0.0008501719566993415,
+      "oracle_sha256": "56c66a2592eeceb2d797acb4e0f85cf6dd395d9bd08174e9504e267df7f025ca"
+    },
+    {
+      "mode": "tq3_5",
+      "rows": 9,
+      "relative_error": 0.0002888427407015115,
+      "oracle_sha256": "12b37f3388a5da23b73721a821c19e292b087a92394513924d03ac9467ffde66"
+    }
+  ],
+  "backend": "CPU",
+  "prefill_tokens": 536,
+  "prefill_chunk": 128,
+  "maximum_context": 552,
+  "source_register_sha256": "c9726eee91b08d277f08441c7faa76ef22eb299cdaac0952570f0d0c6a11108a",
+  "base_crop_sha256": "9a3b14176a6e4539ecdb347ee8fe6b07110a74e1a6ef38d9965923018c17b9b2",
+  "source_slices": [
+    [
+      0,
+      28
+    ],
+    [
+      65296,
+      65747
+    ],
+    [
+      131015,
+      131072
+    ]
+  ],
+  "distractor_depots": [
+    "00944",
+    "03499"
+  ],
+  "source_distractor_spans": [
+    [
+      17002,
+      17020
+    ],
+    [
+      62992,
+      63010
+    ]
+  ],
+  "crop_record_spans_in_order": [
+    [
+      46,
+      64
+    ],
+    [
+      154,
+      172
+    ],
+    [
+      244,
+      263
+    ]
+  ],
+  "target_depot": "Alpine Delta 543",
+  "scope": "Spans are zero-based and end-exclusive. Two complete numbered rows from the 128K register replace two rows in its 536-token crop. The reciprocal case exchanges their code with the named target. The two prompts differ at nine digit tokens only. Neither recreates the full register or identifies a causal depot at 128K.",
+  "original_crop_baseline": "On this crop before inserting the two distractor rows, native FP16 and both centered modes and MLX-LM FP16 all returned 5193.",
+  "cases": {
+    "5193": {
+      "numbered_depot_code": "5559",
+      "prompt_sha256": "0714fab04f02f3fb4cba903c071d665d088db59a71eb86979070f5ea20dbccbf",
+      "rows": [
+        {
+          "mode": "f16",
+          "answer": "5193",
+          "correct": true,
+          "tokens": [
+            20,
+            16,
+            24,
+            18,
+            248046
+          ],
+          "logits_sha256": "b7c5ee6a4598712f7fafc4679fe7749f1f7dedb9e9c19d34d2656ff1578281fd",
+          "second_digit_log_odds_expected_over_other": 5.766304016113281,
+          "score_condition": "after forced first digit 5",
+          "first_token_is_5": true,
+          "answer_proven_by_greedy_chain": true
+        },
+        {
+          "mode": "tq2_5",
+          "answer": "5193",
+          "correct": true,
+          "tokens": [
+            20,
+            16,
+            24,
+            18,
+            248046
+          ],
+          "logits_sha256": "9e3f84acc4126e54c945be069097d4ec36d12184d0177d454af7fa8ac10c8109",
+          "second_digit_log_odds_expected_over_other": 4.588676452636719,
+          "score_condition": "after forced first digit 5",
+          "first_token_is_5": true,
+          "answer_proven_by_greedy_chain": true
+        },
+        {
+          "mode": "tq3_5",
+          "answer": "5193",
+          "correct": true,
+          "tokens": [
+            20,
+            16,
+            24,
+            18,
+            248046
+          ],
+          "logits_sha256": "165f6b2ed3e00fdc29b8b2d35ef78f3ecfd3d4f754bfb87c3b874a69848af26b",
+          "second_digit_log_odds_expected_over_other": 5.815164566040039,
+          "score_condition": "after forced first digit 5",
+          "first_token_is_5": true,
+          "answer_proven_by_greedy_chain": true
+        },
+        {
+          "mode": "mlx_cpu_fp16",
+          "answer": "5193",
+          "correct": true,
+          "tokens": [
+            20,
+            16,
+            24,
+            18,
+            248046
+          ],
+          "raw_sha256": "966e70b24d42cac95754fe06e80d4862aa3e198fdd01186d49da8e24ef43c349",
+          "same_tokens_as_native_fp16": true
+        }
+      ]
+    },
+    "5559": {
+      "numbered_depot_code": "5193",
+      "prompt_sha256": "882aa45a35024255ada2fdd9037e27e6d35688ddb52ff89aeab585710846ab84",
+      "rows": [
+        {
+          "mode": "f16",
+          "answer": "5559",
+          "correct": true,
+          "tokens": [
+            20,
+            20,
+            20,
+            24,
+            248046
+          ],
+          "logits_sha256": "120d8f8fcba3d8ef1832e0cd35bbc7f890ee83554548b664dbd6e23edfcd1e3a",
+          "second_digit_log_odds_expected_over_other": 6.355073928833008,
+          "score_condition": "after forced first digit 5",
+          "first_token_is_5": true,
+          "answer_proven_by_greedy_chain": true
+        },
+        {
+          "mode": "tq2_5",
+          "answer": "5559",
+          "correct": true,
+          "tokens": [
+            20,
+            20,
+            20,
+            24,
+            248046
+          ],
+          "logits_sha256": "0629d619cc6202220f4a9d0ea3ec28699c8f1dd41d8434bdd394c1a539552039",
+          "second_digit_log_odds_expected_over_other": 5.897100448608398,
+          "score_condition": "after forced first digit 5",
+          "first_token_is_5": true,
+          "answer_proven_by_greedy_chain": true
+        },
+        {
+          "mode": "tq3_5",
+          "answer": "5559",
+          "correct": true,
+          "tokens": [
+            20,
+            20,
+            20,
+            24,
+            248046
+          ],
+          "logits_sha256": "fff4deb79220eb3e4fd5bba388871e03570e3057b0b481a7f9da7009aaf2f2f2",
+          "second_digit_log_odds_expected_over_other": 6.175233840942383,
+          "score_condition": "after forced first digit 5",
+          "first_token_is_5": true,
+          "answer_proven_by_greedy_chain": true
+        },
+        {
+          "mode": "mlx_cpu_fp16",
+          "answer": "5559",
+          "correct": true,
+          "tokens": [
+            20,
+            20,
+            20,
+            24,
+            248046
+          ],
+          "raw_sha256": "b08a22e69b225c7b900d916a3abfd8a00d51bb908e19aa05fad3ae6b01048c81",
+          "same_tokens_as_native_fp16": true
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,249 @@
+{
+  "date": "2026-12-05",
+  "evidence_kind": "synthetic correctness and CPU replay of saved first-layer projections",
+  "decision": "Stop before native integration. The axial fit missed its predefined 2.5-bit retrieval and first video turn thresholds. The unconstrained least-squares arm is a biased control.",
+  "model_scopes": [
+    "generated four-layer Qwen3.5",
+    "Qwen3 4B 32K retrieval",
+    "Qwen3-VL 2B two-turn 64-frame video"
+  ],
+  "rule": "Hold scalar indices, scales, residual signs and values fixed. Change the residual scale only. With direction u=sqrt(pi/2)/d * transpose(P) * sign(P*r), the axial fit stores dot(r,r)/dot(u,r); least squares stores dot(u,r)/dot(u,u). Zero residuals store zero.",
+  "gate": "Only the axial arm can advance. Its fixed parallel and transverse probe errors must be consistent with zero, its 2-bit full decoder top-token count must not fall below baseline, and 2-bit median errors must decrease on the 32K retrieval and both video turns. No decoder integration on a failed gate.",
+  "fixtures": {
+    "rows": [
+      {
+        "width": 64,
+        "bits": 2,
+        "orth": false,
+        "base_gain": 0.9763653086214596,
+        "least_gain": 0.38598524851099747,
+        "axial_gain": 0.9999999959836319
+      },
+      {
+        "width": 64,
+        "bits": 2,
+        "orth": true,
+        "base_gain": 1.0051085211824518,
+        "least_gain": 0.6489263092126247,
+        "axial_gain": 1.0000000051957694
+      },
+      {
+        "width": 64,
+        "bits": 3,
+        "orth": false,
+        "base_gain": 0.9615000166157598,
+        "least_gain": 0.3924046168140777,
+        "axial_gain": 0.999999996771423
+      },
+      {
+        "width": 64,
+        "bits": 3,
+        "orth": true,
+        "base_gain": 1.0014294589214785,
+        "least_gain": 0.6442885068817615,
+        "axial_gain": 1.0000000018577997
+      },
+      {
+        "width": 128,
+        "bits": 2,
+        "orth": false,
+        "base_gain": 0.9957257372837098,
+        "least_gain": 0.3889986841643019,
+        "axial_gain": 1.000000002731107
+      },
+      {
+        "width": 128,
+        "bits": 2,
+        "orth": true,
+        "base_gain": 1.0039431086721828,
+        "least_gain": 0.6445151813517247,
+        "axial_gain": 0.9999999953747282
+      },
+      {
+        "width": 128,
+        "bits": 3,
+        "orth": false,
+        "base_gain": 0.9919361715658581,
+        "least_gain": 0.38849226010478327,
+        "axial_gain": 0.9999999971417349
+      },
+      {
+        "width": 128,
+        "bits": 3,
+        "orth": true,
+        "base_gain": 0.9987670726431447,
+        "least_gain": 0.6378446396638897,
+        "axial_gain": 1.0000000043148942
+      },
+      {
+        "width": 256,
+        "bits": 2,
+        "orth": false,
+        "base_gain": 1.004142999995508,
+        "least_gain": 0.3899466477303705,
+        "axial_gain": 0.9999999960881661
+      },
+      {
+        "width": 256,
+        "bits": 2,
+        "orth": true,
+        "base_gain": 1.001059203189046,
+        "least_gain": 0.6393743984557173,
+        "axial_gain": 1.0000000051259241
+      },
+      {
+        "width": 256,
+        "bits": 3,
+        "orth": false,
+        "base_gain": 1.0109052253420419,
+        "least_gain": 0.39435594583052896,
+        "axial_gain": 1.0000000014192236
+      },
+      {
+        "width": 256,
+        "bits": 3,
+        "orth": true,
+        "base_gain": 1.0023863832154092,
+        "least_gain": 0.6411011406023088,
+        "axial_gain": 1.000000002839859
+      }
+    ],
+    "projections": {
+      "base": {
+        "mean": [
+          0.0014168196442561367,
+          -0.001468677472764537
+        ],
+        "se": [
+          0.003042533605837402,
+          0.004882350382989362
+        ],
+        "mean_squared_error": [
+          0.009471929367635246,
+          0.02438776121682776
+        ]
+      },
+      "axial": {
+        "mean": [
+          -9.328797364585237e-17,
+          -0.0014492369371537838
+        ],
+        "se": [
+          2.9619646178266723e-18,
+          0.0049564524662551925
+        ],
+        "mean_squared_error": [
+          1.7677664815343263e-32,
+          0.025133549022102856
+        ]
+      },
+      "least": {
+        "mean": [
+          -0.600737421936905,
+          -0.00032809758225277514
+        ],
+        "se": [
+          0.0019721534705220765,
+          0.0019278685280590632
+        ],
+        "mean_squared_error": [
+          0.36486429538085086,
+          0.0038022682819181487
+        ]
+      }
+    }
+  },
+  "decoder_seeds": [
+    12811,
+    12812,
+    12813,
+    12814
+  ],
+  "decoder_top_token_counts": [
+    {
+      "bits": 2,
+      "scale": "base",
+      "matches": 131,
+      "total": 140
+    },
+    {
+      "bits": 2,
+      "scale": "axial",
+      "matches": 133,
+      "total": 140
+    },
+    {
+      "bits": 2,
+      "scale": "least",
+      "matches": 137,
+      "total": 140
+    },
+    {
+      "bits": 3,
+      "scale": "base",
+      "matches": 135,
+      "total": 140
+    },
+    {
+      "bits": 3,
+      "scale": "axial",
+      "matches": 136,
+      "total": 140
+    },
+    {
+      "bits": 3,
+      "scale": "least",
+      "matches": 136,
+      "total": 140
+    }
+  ],
+  "capture_median_l2_error": {
+    "retrieval_32768": {
+      "2-base": 0.9038225306692884,
+      "2-axial": 0.906765293969813,
+      "3-base": 0.3122563822085205,
+      "3-axial": 0.3435693096643314
+    },
+    "retrieval_turn1": {
+      "2-base": 0.4544382681526999,
+      "2-axial": 0.45752191356204885,
+      "2-least": 0.38592425366670746,
+      "3-base": 0.13667781350260622,
+      "3-axial": 0.13294193086239153,
+      "3-least": 0.05125097963657217
+    },
+    "edit_turn1": {
+      "2-base": 0.6081816837771179,
+      "2-axial": 0.657076205602333,
+      "2-least": 0.43056227236957373,
+      "3-base": 0.11618650581460971,
+      "3-axial": 0.12051314575222757,
+      "3-least": 0.060327995979314986
+    },
+    "video_turn1": {
+      "2-base": 1.1943998730708425,
+      "2-axial": 1.2087591347798967,
+      "2-least": 0.9982040683148126,
+      "3-base": 0.6786544047137462,
+      "3-axial": 0.6988711870115754,
+      "3-least": 0.4442779273319302
+    },
+    "video_turn2": {
+      "2-base": 1.163663820817678,
+      "2-axial": 1.1588978196489172,
+      "2-least": 0.9711188036106588,
+      "3-base": 0.7080690794028431,
+      "3-axial": 0.7176547370238744,
+      "3-least": 0.4389848557357513
+    }
+  },
+  "files_sha256": {
+    "screen.py": "2e547d6b935c2c3a42608944e2b5deb3ce24a5fdca72c41eff8a131b79fc55d2",
+    "component.json": "4328821c1a72de3236ffd60658e0438481b4fa5f3214ecf8d42721926ba27189",
+    "protocol.json": "08ed2fd4d796374a6f4d071168a728926a026753780179b159de9ff2f4c340c5",
+    "decoder.json": "60c8200a23f6dff4a7ed2aa9b5bf95df76473567167358ef80cd26082941d280",
+    "full32k.json": "2551d33497b9cf401a141e12e6b17202115a8d8d6164542d197010d5429e69a8",
+    "traces.json": "58ff6071ed3c832a02856286c24bb80c79b3f931aa32350747b93be363c5f2b4"
+  },
+  "scope": "Only the generated decoder was run end to end. Capture errors measure 16 queries before each answer with fixed FP16 inputs. They do not identify the source of the historical 128K wrong answer."
+}

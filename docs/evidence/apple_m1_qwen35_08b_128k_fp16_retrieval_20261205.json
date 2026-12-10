@@ -1,0 +1,159 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "task answer correctness on a physical Apple M1 with a local checkpoint",
+  "date": "2026-12-05",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83"
+  },
+  "model": {
+    "repository": "mlx-community/Qwen3.5-0.8B-OptiQ-4bit",
+    "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+    "sha256": {
+      "chat_template.jinja": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80",
+      "config.json": "b3427c819dd8a53bc9099afb52ec51c0907862770ca7d5ba02c0ae0bc1f31a72",
+      "generation_config.json": "f2130efdf66df1834aa4f7a6e48752e88a8dff41965739c6ffb2bb26c841615e",
+      "kv_config.json": "83ff47c3225c04a211ffc8d10253e4b36fa938381c9c0f4d153723d96bd6c519",
+      "model.safetensors": "9bd244c6ab7154c2bca10f982e1bdcd32cb7b362985284de257f03effe411678",
+      "model.safetensors.index.json": "dd50d28faec94d266bab561f904f4f9f354571ad2a3751dbb284ff04087e117c",
+      "optiq_metadata.json": "8b4ce7efe467cbf68e363b89755c2fdf0e5a1b956402c2c1206f80861132f9d1",
+      "tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+      "tokenizer_config.json": "b2bed5e033438f09f22b0ce9522115b4807d9bbcc3b82bf23372cb74d93ed081"
+    }
+  },
+  "protocol": {
+    "cache": "contiguous FP16 KV",
+    "backend": "metal",
+    "prefill_chunk": 128,
+    "max_new_tokens": 16,
+    "repetitions": 1,
+    "warmups": 0,
+    "scoring": "exact whole trimmed response",
+    "input": "frozen 4B prompt token IDs; identical tokenizer.json on the 0.8B checkpoint",
+    "needle_depth_percent": 50,
+    "native_executable_sha256": "da96a709beac616ec2c3706a950cd013696bd04560ad2df275bddd4ede87b9d4",
+    "measurement_driver_sha256": "bff1333fc67da882723f2171291057cbed32a50aa235a0a839210607979f476d",
+    "raw_protocol_sha256": "14c6331e0db19b905c0931394f92262e5c25e0e9b0663f8db74eee8102aa01db",
+    "timing": "native prefill and decode seconds from one correctness generation per case"
+  },
+  "fixtures": {
+    "cpu": {
+      "rows": 9,
+      "matches": 9,
+      "relative_error": 3.2066611765912967e-06
+    },
+    "metal": {
+      "rows": 9,
+      "matches": 9,
+      "relative_error": 0.0011948966421186924
+    }
+  },
+  "cases": [
+    {
+      "length": 256,
+      "target_present": true,
+      "needle_token_start": 104,
+      "needle_token_count": 19,
+      "answer": "1883",
+      "attempt": 1,
+      "prompt_sha256": "3f95ef2cb6de383a4e243df78c3781053312bd9e01967228476b2e92042d4aa6",
+      "response": "1883",
+      "greedy_tokens": [
+        16,
+        23,
+        23,
+        18,
+        248046
+      ],
+      "correct": true,
+      "raw_sha256": "28c0df662f567a0e3fb20d117c7acac6738222ddf6a6f8a077bc21f52a001568",
+      "prefill_seconds": 0.220916708,
+      "decode_seconds": 0.056014125,
+      "exact_with_cpu_fp16": true
+    },
+    {
+      "length": 256,
+      "target_present": false,
+      "needle_token_start": 104,
+      "needle_token_count": 19,
+      "answer": "UNKNOWN",
+      "attempt": 1,
+      "prompt_sha256": "234c58431a864f53ff3aae31f220bf86c5c1bfbd37813f70d76d2d203e63df7f",
+      "response": "UNKNOWN",
+      "greedy_tokens": [
+        49649,
+        248046
+      ],
+      "correct": true,
+      "raw_sha256": "dc62ac67e754eaf07bfad5612afc1a59305f9755559877a43758faacaa6247a4",
+      "prefill_seconds": 0.230365917,
+      "decode_seconds": 0.014796708,
+      "exact_with_cpu_fp16": true
+    },
+    {
+      "length": 131072,
+      "target_present": true,
+      "needle_token_start": 65512,
+      "needle_token_count": 19,
+      "answer": "5193",
+      "attempt": 1,
+      "prompt_sha256": "c9726eee91b08d277f08441c7faa76ef22eb299cdaac0952570f0d0c6a11108a",
+      "response": "5193",
+      "greedy_tokens": [
+        20,
+        16,
+        24,
+        18,
+        248046
+      ],
+      "correct": true,
+      "raw_sha256": "033c1690deb7958fef77ae5fe3938abddfd7e90b1281a86522afe720f85e20c5",
+      "prefill_seconds": 484.000743625,
+      "decode_seconds": 0.217259292
+    },
+    {
+      "length": 131072,
+      "target_present": false,
+      "needle_token_start": 65512,
+      "needle_token_count": 19,
+      "answer": "UNKNOWN",
+      "attempt": 2,
+      "prompt_sha256": "945de3685aac47c9091ac1772eeee0f9d00f03d4f142e18363b5af3a49071503",
+      "response": "5193",
+      "greedy_tokens": [
+        20,
+        16,
+        24,
+        18,
+        248046
+      ],
+      "correct": false,
+      "raw_sha256": "4cb2d924a6e48c0cd44ae7abfe08eba493798e1a771df66f94f9eeef152ee299",
+      "prefill_seconds": 480.577304625,
+      "decode_seconds": 0.222850667
+    }
+  ],
+  "first_absent_attempt": {
+    "outcome": "stopped during prefill by the host memory-pressure guard",
+    "emitted_tokens": 0,
+    "failure_sha256": "a9a7121db42aaddb2967b96f107d70c37c0118fb7a761d545c3fc4f601b0427a"
+  },
+  "pair_checks": [
+    {
+      "length": 256,
+      "differing_token_positions": [
+        112
+      ],
+      "reproduced_with_08b_and_4b_templates": true
+    },
+    {
+      "length": 131072,
+      "differing_token_positions": [
+        65520
+      ],
+      "reproduced_with_08b_and_4b_templates": true
+    }
+  ]
+}

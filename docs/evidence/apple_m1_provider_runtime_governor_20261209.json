@@ -1,0 +1,102 @@
+{
+  "date": "2026-12-09",
+  "classification": "Correctness on physical Apple Silicon",
+  "hardware": {
+    "chip": "Apple M1",
+    "model": "MacBookPro17,1",
+    "memory_gib": 16,
+    "macos": "26.6.2",
+    "macos_build": "25G83"
+  },
+  "library": {
+    "source_commit": "4becf10e3e32cae3b453b8d5f0fa87cbe8e48cb9",
+    "input_sha256": "dc2e10933e49e95e5fd14c70820e49f75ff38a4996a0cc9f626af7188a0f89ba",
+    "build": "arm64 macOS 14+ Release with Metal",
+    "abi_version": 2,
+    "mlx_chat_policy_version": 1
+  },
+  "fixtures": {
+    "backends": [
+      "cpu",
+      "metal"
+    ],
+    "ctest_passed": 4,
+    "pytest_passed": 203,
+    "glm_adjacent_rotary_layout": "paged Metal vs contiguous Metal and CPU FP16"
+  },
+  "native_glm_ocr": {
+    "cache_modes": [
+      "f16",
+      "paged-f16"
+    ],
+    "runtime_memory_limit_bytes": 6442450944,
+    "weight_limit_bytes": 3221225472,
+    "text_and_usage_match": true,
+    "text": "RECEIPT\nREF-6920",
+    "usage": {
+      "prompt_tokens": 30,
+      "completion_tokens": 10,
+      "total_tokens": 40
+    },
+    "backend": "metal",
+    "descriptor_rejected_without_bytes": true,
+    "byte_count_mismatch_rejected": true,
+    "image_tokens_enforce_context_limit": true,
+    "exact_library_sha256": "dc2e10933e49e95e5fd14c70820e49f75ff38a4996a0cc9f626af7188a0f89ba",
+    "model_revision": "97f587506984cc92fa69b2694b4128e53db6b081",
+    "model_tree": "sha256:faa63f19f46b2e6c7aa70cff3eb81aa4c8965b286cda09173a47a456ae3428ee"
+  },
+  "provider_bridge_local": {
+    "source": "CommonComputeComputeService/LokahiProviderPilot.swift",
+    "mode": "compiled release adapter with local snapshot materialization",
+    "full_page_answer_sha256": "b4233281eecf716060c702931c46a3f5aadc1a2b9fab6075920bec69ed489c35",
+    "full_page_tokens_in": 541,
+    "full_page_tokens_out": 45,
+    "full_page_matches_golden_answer_and_usage": true,
+    "out_of_geometry_reaches_fallback_boundary": true,
+    "signed_xpc_verified": false,
+    "actual_mlx_fallback_verified": false,
+    "image_token_limit": 720,
+    "geometry": {
+      "full-page": {
+        "native_width": 980,
+        "native_height": 420,
+        "image_tokens": 525
+      },
+      "outside-native-geometry": {
+        "native_width": 1120,
+        "native_height": 560,
+        "image_tokens": 800
+      }
+    }
+  },
+  "raw_sha256": {
+    "build-approved.log": "876952e1e39e04df2cf87b50ac017379b568d65c2a77cbbc4f8201bb63b7e365",
+    "ctest.log": "d5adc9f0472bf7f6b43dfd3ce91ce34d79f44ec34a8b8f0186caf51579f3677b",
+    "fixtures.log": "8420914741aca8dca699d67a0511ef185f1faf97b7c280edc47f2943e4d16109",
+    "ocr-f16/summary.json": "b3fb37e5dc6fe5ca4c2ea321632777fa70c38c63d9040285f25fa6a7900e4032",
+    "ocr-paged-f16/summary.json": "b3fb37e5dc6fe5ca4c2ea321632777fa70c38c63d9040285f25fa6a7900e4032",
+    "provider-bridge/bridge.log": "bdc5721e93742c5568140239b347787ed6a84f36a98e9e4d698468f6a5667b8e",
+    "cpu-build.log": "19bdd2d0ac0bbaf57bd3691bd61bd4c8ce664a1f9c281511381aae40804a9a94",
+    "cpu-ctest-spill.log": "ac17ecd1596aae0ea6c395ce8732d07cd31318df789e7169586d314dbd779760",
+    "cpu-fixtures-spill.log": "a51a7a1b6a2f3796267e77cde74669ce4915cced776aa1d6c224830cd7073fa5",
+    "provider-bridge/geometry.log": "0f7fdfa43c763201ac94e3ef7383eb6d3d11d78c4eb6afbf2a669c30d830648d",
+    "wire-vision-fixtures.log": "300501fd2372a90e365d62a06f6e79e973094b5e5f3ba45e65dc954a6ad98645",
+    "provider-commit.log": "dee2c3dffb7a4b2c69ec434a816f4523771827acf5a1d632bb4a9d5dbb5a893f"
+  },
+  "cpu_only_build": {
+    "ctest_passed": 3,
+    "pytest_passed": 46,
+    "pytest_skipped": 10
+  },
+  "wire_and_vision_regressions": {
+    "pytest_passed": 98,
+    "pytest_skipped": 10
+  },
+  "local_common_compute_candidate": {
+    "branch": "chore/965-standalone-governor-pin",
+    "source_commit": "6b3cc8b79118076b5c80972acf542da34888a8dc",
+    "pre_commit_checks": "passed",
+    "packages_downloaded": 0
+  }
+}

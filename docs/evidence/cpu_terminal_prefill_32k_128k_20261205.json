@@ -1,0 +1,213 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-05",
+  "evidence_kind": "CPU correctness with generated long contexts and a short real-checkpoint retrieval control",
+  "hardware": {
+    "chip": "Apple M1",
+    "os_build": "25G83",
+    "threads": 1
+  },
+  "fixture": {
+    "generator": "lokahi.fixtures.write_tiny_dense",
+    "model_type": "qwen3",
+    "num_hidden_layers": 1,
+    "hidden_size": 128,
+    "intermediate_size": 128,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 4,
+    "head_dim": 256,
+    "weight_seed": 36,
+    "group_size": 64,
+    "vocab_size": 512,
+    "weights_sha256": "e788869143c4014ce2abf0609a249f39a0cfa5b51ca2d349ec7e65c9e3c3948d"
+  },
+  "cache": {
+    "page_tokens": 64,
+    "sink_tokens": 4,
+    "fp16_tail_tokens": 128,
+    "center_packed_keys": true
+  },
+  "native_sha256": "ca9aab44bb25d2e1e54efa3b420820f146ca8c1690fee6426e51f4c5881a6a0b",
+  "previous_native_sha256": "47bf9437abfc6a3077eac8abc702b195a04c7977aaa3b714764f2ba9693a3735",
+  "oracle": {
+    "source": "lokahi.oracles.turboquant.PagedKvReference.attention",
+    "sha256": "f422fe5678079459f5632594cb72a845187a255426fe124e8f6c05cc1d55781d",
+    "output": "float32 logits over all 512 vocabulary entries",
+    "comparison": "queries at absolute positions use all visible keys and values"
+  },
+  "small": {
+    "prefill_tokens": 288,
+    "prefill_chunk": 128,
+    "token_file_sha256": "9be47585af8db3434e837e9b4f6a63b66489cb1a25519fe805608915baa32dec",
+    "previous_vs_new_bits_identical": true,
+    "modes": [
+      "f16",
+      "paged-f16",
+      "tq2_5",
+      "tq3_5"
+    ],
+    "logit_rows_per_mode": 10,
+    "profile_fixture": {
+      "prompt_tokens": 231,
+      "prefill_chunk": 32,
+      "model_seed": 342,
+      "token_seed": 357,
+      "old_attention_calls": 8,
+      "new_attention_calls": 1,
+      "cache_modes": [
+        "f16",
+        "paged-f16"
+      ]
+    }
+  },
+  "generated_32k": {
+    "prefill_tokens": 32768,
+    "prefill_chunk": 512,
+    "token_count": 32861,
+    "token_file_sha256": "0580c178b3adc3ead90128dbf11f00f75f22b7178688373b19c2b61d735521e5",
+    "rng": "numpy.random.default_rng(53216).integers(4,512,32862)[:32861]",
+    "first_scored_position": 32780,
+    "last_scored_position": 32860,
+    "per_mode": {
+      "f16": {
+        "output_rows": 81,
+        "top_matches_with_numpy": 81,
+        "max_per_row_relative_error": 3.1112629130802816e-06,
+        "native_sha256": "5f4263c39eebfe10f0aa1fadd70b9e9af065800b9413dc1a6940fa8e346f5dce"
+      },
+      "tq2_5": {
+        "output_rows": 81,
+        "top_matches_with_numpy": 81,
+        "max_per_row_relative_error": 0.0002734742593020201,
+        "native_sha256": "91ab3083c89c363928d1d1e31aefeeee27aab2720f31b7959af5a34e42635c08"
+      },
+      "tq3_5": {
+        "output_rows": 81,
+        "top_matches_with_numpy": 81,
+        "max_per_row_relative_error": 0.00018738048675004393,
+        "native_sha256": "069ea4abd383a354fa69e771dbb13d28bd590fade70f75b68d11721b5a6d4a08"
+      }
+    }
+  },
+  "generated_128k": {
+    "prefill_tokens": 131072,
+    "prefill_chunk": 128,
+    "token_count": 131081,
+    "token_file_sha256": "47cf417f4488deee93f42c33f5eb4396176fdadcfb9434a547e93874e2a27fcc",
+    "rng": "numpy.random.default_rng(84034).integers(4,512,131081,dtype=numpy.int32)",
+    "first_scored_position": 131071,
+    "last_scored_position": 131080,
+    "rows": [
+      {
+        "mode": "f16",
+        "top_matches_with_numpy": 10,
+        "output_rows": 10,
+        "max_absolute_error_divided_by_peak_reference_logit": 8.206716302083805e-07,
+        "native_sha256": "327646de950d38e1a3b3e676276f16c8345b00b6d0e9e4257d30de55296b6e43"
+      },
+      {
+        "mode": "paged-f16",
+        "top_matches_with_numpy": 10,
+        "output_rows": 10,
+        "max_absolute_error_divided_by_peak_reference_logit": 8.206716302083805e-07,
+        "native_sha256": "327646de950d38e1a3b3e676276f16c8345b00b6d0e9e4257d30de55296b6e43"
+      },
+      {
+        "mode": "tq2_5",
+        "top_matches_with_numpy": 10,
+        "output_rows": 10,
+        "max_absolute_error_divided_by_peak_reference_logit": 7.916644244687632e-05,
+        "native_sha256": "7358d1d6fa174c6da0dcff2578365c5cd8ab13f1b8327e1e8f8ef8d073b2fb83"
+      },
+      {
+        "mode": "tq3_5",
+        "top_matches_with_numpy": 10,
+        "output_rows": 10,
+        "max_absolute_error_divided_by_peak_reference_logit": 3.782801650231704e-05,
+        "native_sha256": "b60976a09dfd8ef7f3c107ea827d9d0935867f8c44a239fafc6518dd2cc14470"
+      }
+    ]
+  },
+  "scope": "Long-context numbers use the generated single-layer checkpoint. The real checkpoint control has 256 prompt tokens. Full-model 128K retrieval, code editing, and Metal decode throughput require separate runs.",
+  "short_checkpoint_retrieval": {
+    "model": "mlx-community/Qwen3.5-0.8B-OptiQ-4bit",
+    "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+    "source": "apple_m1_qwen35_08b_centered_prefill_20261205.json",
+    "threads": 2,
+    "prompt_tokens": 256,
+    "max_new_tokens": 16,
+    "prefill_chunk": 128,
+    "record_token_range": [
+      29,
+      48
+    ],
+    "cases": [
+      {
+        "mode": "f16",
+        "target_present": true,
+        "expected": "1883",
+        "answer": "1883",
+        "exact_tokens_with_saved_metal_for_same_mode": true,
+        "exact_tokens_with_cpu_fp16": true,
+        "record_tokens_in_packed_pages": 0,
+        "prompt_sha256": "758d4b71e31c0f370ef9d45a7ee1ead5b0db5a81ccc67f2c6728aaf57d23a6fd",
+        "raw_sha256": "705886ecc0b612dff95c9551917fd43419834bc709cda4609b76f4f169c95fff"
+      },
+      {
+        "mode": "f16",
+        "target_present": false,
+        "expected": "UNKNOWN",
+        "answer": "UNKNOWN",
+        "exact_tokens_with_saved_metal_for_same_mode": true,
+        "exact_tokens_with_cpu_fp16": true,
+        "record_tokens_in_packed_pages": 0,
+        "prompt_sha256": "cc2d66591fac235a672db5b127d76cef67b0b043f99b08faa88214bf9e01705a",
+        "raw_sha256": "94c635831ee47e9568fd69a3594bc279e672d8b18bf70775d1fac7d62b36038e"
+      },
+      {
+        "mode": "tq2_5",
+        "target_present": true,
+        "expected": "1883",
+        "answer": "1883",
+        "exact_tokens_with_saved_metal_for_same_mode": true,
+        "exact_tokens_with_cpu_fp16": true,
+        "record_tokens_in_packed_pages": 19,
+        "prompt_sha256": "758d4b71e31c0f370ef9d45a7ee1ead5b0db5a81ccc67f2c6728aaf57d23a6fd",
+        "raw_sha256": "7b872e0116f3b9c83a1abe51939917927fd7b7fffb31b9118a6fa707b842eaee"
+      },
+      {
+        "mode": "tq2_5",
+        "target_present": false,
+        "expected": "UNKNOWN",
+        "answer": "UNKNOWN",
+        "exact_tokens_with_saved_metal_for_same_mode": true,
+        "exact_tokens_with_cpu_fp16": true,
+        "record_tokens_in_packed_pages": 19,
+        "prompt_sha256": "cc2d66591fac235a672db5b127d76cef67b0b043f99b08faa88214bf9e01705a",
+        "raw_sha256": "7d805285353335b81e5edce38efd405e9116c8ad308037e7e5e83be525c0749a"
+      },
+      {
+        "mode": "tq3_5",
+        "target_present": true,
+        "expected": "1883",
+        "answer": "1883",
+        "exact_tokens_with_saved_metal_for_same_mode": true,
+        "exact_tokens_with_cpu_fp16": true,
+        "record_tokens_in_packed_pages": 19,
+        "prompt_sha256": "758d4b71e31c0f370ef9d45a7ee1ead5b0db5a81ccc67f2c6728aaf57d23a6fd",
+        "raw_sha256": "3f2067fb4a5dbc6c4240201c650d29e8257221e078f543650cf0009c8a72f182"
+      },
+      {
+        "mode": "tq3_5",
+        "target_present": false,
+        "expected": "UNKNOWN",
+        "answer": "UNKNOWN",
+        "exact_tokens_with_saved_metal_for_same_mode": true,
+        "exact_tokens_with_cpu_fp16": true,
+        "record_tokens_in_packed_pages": 19,
+        "prompt_sha256": "cc2d66591fac235a672db5b127d76cef67b0b043f99b08faa88214bf9e01705a",
+        "raw_sha256": "cbf3378214f055240b296457dbf9c9500d6021c7d75a216ee1164c7576c6da1b"
+      }
+    ]
+  }
+}

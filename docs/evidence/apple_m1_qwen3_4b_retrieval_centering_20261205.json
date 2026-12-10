@@ -1,0 +1,277 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "Correctness audit of archived greedy retrieval outputs from Apple M1 Metal",
+  "model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "scoring": "Exact equality between the trimmed decoded answer and the planted four digits",
+  "answer_token_cap": 16,
+  "comparisons": [
+    {
+      "input_tokens": 8192,
+      "depth_percent": 10,
+      "packed_keys_centered": false,
+      "prompt_sha256": "9ae432d9b9bc37eb80c28a8f6b8c0a733f7f5ea0a7437161ff7eedbc734374fa",
+      "generation_binary_sha256": "ed929f6058d767a5562d386a40cefcca4f7b468d5b0058a7708588fc17d66630",
+      "fixture_sha256": "2edfff45a9e75d7c0704c83ed63d131f3ac5233e9c0f447c1ce5aea604430946",
+      "manifest_sha256": "03b619292754d9b4ce288b21425771de7c9c12329e382a7b50fe85e49e791625",
+      "rows": [
+        {
+          "mode": "f16",
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            151645
+          ],
+          "response": "1883",
+          "correct": true,
+          "matches_fp16_tokens": true,
+          "raw_sha256": "36176fcb0bb366cb52cb1924f28dd7f332974e92a33d256faebf57a58cb378cd"
+        },
+        {
+          "mode": "tq2_5",
+          "tokens": [
+            220,
+            16,
+            15,
+            15,
+            15,
+            220,
+            16,
+            220,
+            16,
+            220,
+            16,
+            220,
+            16,
+            220,
+            15,
+            16
+          ],
+          "response": " 1000 1 1 1 1 01",
+          "correct": false,
+          "matches_fp16_tokens": false,
+          "raw_sha256": "fd84719fc1f85b91b583c1e2d22ff47d44e3423f48d595a0972b088344c36638"
+        },
+        {
+          "mode": "tq3_5",
+          "tokens": [
+            15,
+            15,
+            15,
+            15,
+            15,
+            15,
+            15,
+            13,
+            15,
+            15,
+            15,
+            15,
+            15,
+            15,
+            15,
+            15
+          ],
+          "response": "0000000.00000000",
+          "correct": false,
+          "matches_fp16_tokens": false,
+          "raw_sha256": "11a504a45113c8ae626d4ac565c51b2929b235b1bf60800d95186ee9d5b43db3"
+        }
+      ],
+      "answer": "1883",
+      "needle_token_start": 822,
+      "needle_token_count": 18
+    },
+    {
+      "input_tokens": 8192,
+      "depth_percent": 10,
+      "packed_keys_centered": true,
+      "prompt_sha256": "9ae432d9b9bc37eb80c28a8f6b8c0a733f7f5ea0a7437161ff7eedbc734374fa",
+      "generation_binary_sha256": "a0351f745f95303915edf3afb838c4bfc1ac099fb6152d8a3851beb6aca1c13a",
+      "fixture_sha256": "5d47f705aaaf74364f6c5b5a12ab760b6ada7f8c6743c5710dff732f342c3cd5",
+      "manifest_sha256": "c6558f8cbe90285364d3d96935ed91704309a7e2aef082862ab70d8cdfb8ef27",
+      "rows": [
+        {
+          "mode": "f16",
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            151645
+          ],
+          "response": "1883",
+          "correct": true,
+          "matches_fp16_tokens": true,
+          "raw_sha256": "07ff40f4c4e573038b039870ddaec717d45f261712490c591d06102f3e7fe8cc"
+        },
+        {
+          "mode": "tq2_5",
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            151645
+          ],
+          "response": "1883",
+          "correct": true,
+          "matches_fp16_tokens": true,
+          "raw_sha256": "4632e6d9312e4f0d56a324f6b616c975faa0f39d8317b3f8e283c6239fec3e25"
+        },
+        {
+          "mode": "tq3_5",
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            151645
+          ],
+          "response": "1883",
+          "correct": true,
+          "matches_fp16_tokens": true,
+          "raw_sha256": "7be8a16aae56aa27773ff127ba7c59bdd90f3866ad04e51ce110ad756116dfd9"
+        }
+      ],
+      "answer": "1883",
+      "needle_token_start": 822,
+      "needle_token_count": 18
+    },
+    {
+      "input_tokens": 32768,
+      "depth_percent": 50,
+      "packed_keys_centered": true,
+      "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+      "generation_binary_sha256": "8c9052283351c1de95e1620fa598ba1df11607dfc5ca4182d7b615561adedc1f",
+      "fixture_sha256": "68b273ce0de7c2cea96873fd628dceade95d7a32cf6e59af0fab86d79fce66c3",
+      "manifest_sha256": "a46f4f462c0247af48af5b48e706daf903ca666752f9e3d005e7248a5d4f9165",
+      "rows": [
+        {
+          "mode": "f16",
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            151645
+          ],
+          "response": "1883",
+          "correct": true,
+          "matches_fp16_tokens": true,
+          "raw_sha256": "635f14f865d65498eaab8c17cece3b98da07a02ecb233bd4dec1a6aa80877822"
+        },
+        {
+          "mode": "tq2_5",
+          "tokens": [
+            785,
+            22901,
+            2038,
+            369,
+            44619,
+            3070,
+            2101,
+            38038,
+            24957,
+            220,
+            24,
+            16,
+            16,
+            334,
+            374,
+            3070
+          ],
+          "response": "The verification code for depot **Alpine Delta 911** is **",
+          "correct": false,
+          "matches_fp16_tokens": false,
+          "raw_sha256": "33572e016d006f946e2a5f51013494693503e189aa0d65ae14f5aa0f65b639d3"
+        },
+        {
+          "mode": "tq3_5",
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            151645
+          ],
+          "response": "1883",
+          "correct": true,
+          "matches_fp16_tokens": true,
+          "raw_sha256": "bbeeaa3e19879f1c321fe58de91c5faf24ea04563af394467e2d577e82eb71b4"
+        }
+      ],
+      "answer": "1883",
+      "needle_token_start": 16361,
+      "needle_token_count": 18
+    },
+    {
+      "input_tokens": 32768,
+      "depth_percent": 50,
+      "packed_keys_centered": true,
+      "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+      "answer": "1883",
+      "needle_token_start": 16361,
+      "needle_token_count": 18,
+      "prefill_f32_inputs": true,
+      "prefill_chunk": 512,
+      "generation_binary_sha256": "45449769e39e6b44d9d115dbdaf0dfcb3ff44e91ec3ba5a42a3c29aa2d433945",
+      "manifest_sha256": "e3b86594064952179389d8d65296e010929ce627ea72f6220655cd49c8478b3a",
+      "rows": [
+        {
+          "mode": "f16",
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            151645
+          ],
+          "response": "1883",
+          "correct": true,
+          "matches_fp16_tokens": true,
+          "raw_sha256": "253f451659b6310ac2a9eb2bbb29f61e01fe423f7262e1149aa98c03d7374e8c"
+        },
+        {
+          "mode": "tq2_5",
+          "tokens": [
+            51378,
+            151645
+          ],
+          "response": "UNKNOWN",
+          "correct": false,
+          "matches_fp16_tokens": false,
+          "raw_sha256": "9eba54aeefaeedabc952d142ead2ac122d2bb0f53704994fb0c8c9a59037bedc"
+        },
+        {
+          "mode": "tq3_5",
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            151645
+          ],
+          "response": "1883",
+          "correct": true,
+          "matches_fp16_tokens": true,
+          "raw_sha256": "c2e5bd0a4842f0f3215216737af6c8dc11b3ba72d7babf52692a0b2590f49feb"
+        }
+      ]
+    }
+  ],
+  "model_sha256": {
+    "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+    "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+    "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+  },
+  "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "scope": [
+    "The 8K before/after runs have identical prompt and model hashes and different native binary hashes.",
+    "The 32K rows use one binary. Only centered packed caches and contiguous FP16 were recorded for this prompt.",
+    "The 32K cases are target-present. The original 2.5-bit run used the full budget. With FP32 prefill inputs, the 2.5-bit run emitted UNKNOWN and stopped after two tokens."
+  ]
+}

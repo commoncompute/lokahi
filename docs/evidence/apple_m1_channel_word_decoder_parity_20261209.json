@@ -1,0 +1,129 @@
+{
+  "date": "2026-12-09",
+  "classification": "Generated-fixture and local real-model correctness evidence on one physical Apple M1.",
+  "os_build": "25G83",
+  "mode": "Metal decode, corrected channel keys and values.",
+  "cause": "The corrected scalar split selected the safe-math library. The opt-in word-read split selected the default library.",
+  "change": "Both splits now select the same library. Uncorrected channel packing uses the default library for both.",
+  "generated": "Existing NumPy, top-token and bitwise-equality checks for plain and corrected channel layouts, CPU and Metal, both precisions: four passed.",
+  "original_full_suite_log_sha256": "67d8af368fbc411a7e83d3cb6bd07a87511fba51735e3cbcdcfdd1637efef6f5",
+  "fixed_fixture_log_sha256": "c81fe328c4141c0d279c13c5ebe123044f28c511fb13f0fa1827efe6e1af4039",
+  "original_worker_sha256": "451002602b33e9ded2e8413b3650063dae170c440500732f52f83a6fdbfcdc59",
+  "fixed_worker_sha256": "2ccdb2c0280ebf3a066a7be81c3bb717031646505ae2421d56f3f49d3497d95e",
+  "reference": {
+    "file": "apple_m1_qwen3_4b_32k_layerwise_mlx_retrieval_20261207.json",
+    "sha256": "bc71216356c18503c73bda85365ba63c4d69a5a154ea6bc66035ed3a03f4bfaf"
+  },
+  "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "real_prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+  "protocol": "Each real run prefills the same 1,024 tokens, chooses a first token and reads out one decode row conditioned on MLX token 51378. Both rows contain the entire vocabulary.",
+  "oracle_tokens": [
+    51378,
+    151645
+  ],
+  "bits": {
+    "tq2_5": {
+      "runs": {
+        "before_scalar": {
+          "logits_sha256": "275a4919d3dd4527d96af622e86d856907abac78f6a289b7ee8aca48687caa5e",
+          "channel_word_dispatches": 0,
+          "rows": 2,
+          "vocab_size": 151936,
+          "argmax": [
+            51378,
+            151645
+          ],
+          "worker_output_sha256": "337dc43b6d5dfc4fc3cf1899fa1d9defb8383879233a9dafb635bfa58bd15f84"
+        },
+        "before_words": {
+          "logits_sha256": "4cc93472f2211c4e091a028af1780da12606704325e0a49eede2e232bf410303",
+          "channel_word_dispatches": 37,
+          "rows": 2,
+          "vocab_size": 151936,
+          "argmax": [
+            51378,
+            151645
+          ],
+          "worker_output_sha256": "de0adf083aef1bcd01e17ab3395d413eb0047d7538b0615a66e065e95fb821cf"
+        },
+        "after_scalar": {
+          "logits_sha256": "275a4919d3dd4527d96af622e86d856907abac78f6a289b7ee8aca48687caa5e",
+          "channel_word_dispatches": 0,
+          "rows": 2,
+          "vocab_size": 151936,
+          "argmax": [
+            51378,
+            151645
+          ],
+          "worker_output_sha256": "337dc43b6d5dfc4fc3cf1899fa1d9defb8383879233a9dafb635bfa58bd15f84"
+        },
+        "after_words": {
+          "logits_sha256": "275a4919d3dd4527d96af622e86d856907abac78f6a289b7ee8aca48687caa5e",
+          "channel_word_dispatches": 37,
+          "rows": 2,
+          "vocab_size": 151936,
+          "argmax": [
+            51378,
+            151645
+          ],
+          "worker_output_sha256": "de0adf083aef1bcd01e17ab3395d413eb0047d7538b0615a66e065e95fb821cf"
+        }
+      },
+      "before_different_logits": 296844,
+      "before_max_abs_error": 0.0015840530395507812,
+      "after_different_logits": 0
+    },
+    "tq3_5": {
+      "runs": {
+        "before_scalar": {
+          "logits_sha256": "04089147f5c1b157f3a05dbd4d6d94c3b25495a7ca0b5408243d1d7e7b29b7c2",
+          "channel_word_dispatches": 0,
+          "rows": 2,
+          "vocab_size": 151936,
+          "argmax": [
+            51378,
+            151645
+          ],
+          "worker_output_sha256": "338d55e26aff70b25fee98d7cbe0a51ba616119a267ade5572836f2194dfc731"
+        },
+        "before_words": {
+          "logits_sha256": "df17860190ada30740d15a88676702f33a7bf04f9caaa29d86ac0f1dc20b954e",
+          "channel_word_dispatches": 37,
+          "rows": 2,
+          "vocab_size": 151936,
+          "argmax": [
+            51378,
+            151645
+          ],
+          "worker_output_sha256": "3f4aab57320d5755fcb52e8124a2c0fb36749d468fe1be76416250994919889f"
+        },
+        "after_scalar": {
+          "logits_sha256": "04089147f5c1b157f3a05dbd4d6d94c3b25495a7ca0b5408243d1d7e7b29b7c2",
+          "channel_word_dispatches": 0,
+          "rows": 2,
+          "vocab_size": 151936,
+          "argmax": [
+            51378,
+            151645
+          ],
+          "worker_output_sha256": "338d55e26aff70b25fee98d7cbe0a51ba616119a267ade5572836f2194dfc731"
+        },
+        "after_words": {
+          "logits_sha256": "04089147f5c1b157f3a05dbd4d6d94c3b25495a7ca0b5408243d1d7e7b29b7c2",
+          "channel_word_dispatches": 37,
+          "rows": 2,
+          "vocab_size": 151936,
+          "argmax": [
+            51378,
+            151645
+          ],
+          "worker_output_sha256": "3f4aab57320d5755fcb52e8124a2c0fb36749d468fe1be76416250994919889f"
+        }
+      },
+      "before_different_logits": 300410,
+      "before_max_abs_error": 0.0007226467132568359,
+      "after_different_logits": 0
+    }
+  },
+  "scope": "Correctness at one length. No timing or 32K word-read throughput measurement."
+}

@@ -1,0 +1,55 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "Native CPU and independent NumPy correctness on generated inputs",
+  "shared_prefix_tokens": 201,
+  "suffix_lengths": [
+    3,
+    62,
+    66,
+    132
+  ],
+  "layers": 1,
+  "kv_heads": 1,
+  "head_dimension": 64,
+  "exact_tail_tokens": 64,
+  "tolerance_absolute": 2e-07,
+  "raw_sha256": "debd999f64a4b683aee7157c9ced2c4aed8b93901133e4f800d16d676b408564",
+  "native_fixture_sha256": "1b474c051d5ffd56e7e9c266f5ffb782a9540789424dddc168405208095cfc96",
+  "python_oracle_source_sha256": "20113e9593b91339fd34d48e28f8265f66879d5a0099014c36a15f1c42c31300",
+  "results": [
+    {
+      "scalar_bits": 0,
+      "unique_sealed_bytes": 131072,
+      "sealed_bytes_summed_across_lanes": 393216,
+      "maximum_absolute_attention_error_by_lane": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "scalar_bits": 2,
+      "unique_sealed_bytes": 147456,
+      "sealed_bytes_summed_across_lanes": 393216,
+      "maximum_absolute_attention_error_by_lane": [
+        7.450580596923828e-09,
+        7.450580596923828e-09,
+        1.4901161193847656e-08,
+        1.4901161193847656e-08
+      ]
+    },
+    {
+      "scalar_bits": 3,
+      "unique_sealed_bytes": 147456,
+      "sealed_bytes_summed_across_lanes": 393216,
+      "maximum_absolute_attention_error_by_lane": [
+        1.4901161193847656e-08,
+        1.4901161193847656e-08,
+        1.4901161193847656e-08,
+        1.4901161193847656e-08
+      ]
+    }
+  ],
+  "scope": "Tracks allocated sealed pages and verifies branching, rejection and independent attention. Private tail allocations are excluded from the sealed-page totals."
+}

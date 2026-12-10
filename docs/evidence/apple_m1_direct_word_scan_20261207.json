@@ -1,0 +1,763 @@
+{
+  "chip": "Apple M1",
+  "macos_build": "25G83",
+  "memory_bytes": 17179869184,
+  "checkpoint": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+  "candidate": "Direct aligned 32-bit reads for channel-packed codes in the paired multi-row Metal kernel; 3-bit straddles combine adjacent words. Existing stream and accumulation order.",
+  "worker_sha256": [
+    "7515279bec0713b47cd7583dd1fdaac508d8518f384b9fc2fa9955da0167e403",
+    "663ebf3a8ecc63583aa7078285363f640213b5d5142911e2167feb98b881a3ea"
+  ],
+  "shader_sha256": "baef990f623efccbf23c36527611c1b50474efef32decd958f22bd4ee211f3a7",
+  "gates": [
+    {
+      "label": "generated",
+      "logits": 512,
+      "dispatches": 13,
+      "logit_sha256": "a0096f1202396d674949aa732b7357ce9999d0afec07d9dacfde96d37cfcc2fd",
+      "prompt_sha256": "a869e12d03db4492d5826156904d14b014d08539d65f55d0086ec02e0d70cbd0"
+    },
+    {
+      "label": "4k",
+      "logits": 248320,
+      "dispatches": 413,
+      "logit_sha256": "72fa20540ca6e863b600da4222fb15f2f5833d63ade6b86b49742f1146e0913b",
+      "prompt_sha256": "dcaabc5b8058729426f6b39c307acdc2c065d0acc1230c2c588fb0e30137d5e9"
+    }
+  ],
+  "generated_replicas": [
+    {
+      "baseline": {
+        "n": 10,
+        "mean": 0.1119635957,
+        "median": 0.1086619165,
+        "stddev": 0.00897457782346349,
+        "min": 0.106884083,
+        "max": 0.136858125,
+        "cv": 0.08015621298471294,
+        "p95": 0.136858125
+      },
+      "candidate": {
+        "n": 10,
+        "mean": 0.1314866582,
+        "median": 0.130677833,
+        "stddev": 0.004423958503791865,
+        "min": 0.125864792,
+        "max": 0.140049292,
+        "cv": 0.033645683633260565,
+        "p95": 0.140049292
+      },
+      "paired_ratios": [
+        0.8073870876121584,
+        0.8369530057840084,
+        0.8036455165116566,
+        0.8405017733527842,
+        0.8660019504629642,
+        0.8617660131675267,
+        0.8249519799493142,
+        0.8661409809330488,
+        0.9772139726347207,
+        0.8252749167157605
+      ],
+      "geometric_ratio": 0.8497476722310868,
+      "lower": 0.8261815810275605,
+      "upper": 0.880920811736328,
+      "confidence": 0.95,
+      "method": "paired_log_ratio_percentile_bootstrap_2000_seed730"
+    },
+    {
+      "baseline": {
+        "n": 10,
+        "mean": 0.1091302083,
+        "median": 0.107965937,
+        "stddev": 0.0039276293275534,
+        "min": 0.105289209,
+        "max": 0.117740208,
+        "cv": 0.03599030358996758,
+        "p95": 0.117740208
+      },
+      "candidate": {
+        "n": 10,
+        "mean": 0.1299407876,
+        "median": 0.1300339585,
+        "stddev": 0.0026014239201999087,
+        "min": 0.1263465,
+        "max": 0.135693334,
+        "cv": 0.020020071974690024,
+        "p95": 0.135693334
+      },
+      "paired_ratios": [
+        0.8333369662000926,
+        0.8077261114924121,
+        0.8168527497354217,
+        0.8261847489832448,
+        0.8398163679764227,
+        0.8350689292489516,
+        0.842166606105541,
+        0.8440432270720931,
+        0.8850482750612076,
+        0.867693382786217
+      ],
+      "geometric_ratio": 0.8395195866261131,
+      "lower": 0.8267590670440311,
+      "upper": 0.8533067705438319,
+      "confidence": 0.95,
+      "method": "paired_log_ratio_percentile_bootstrap_2000_seed730"
+    }
+  ],
+  "generated_rows": [
+    {
+      "replica": 0,
+      "pair": -3,
+      "direct": 1,
+      "prefill_seconds": 0.129264291
+    },
+    {
+      "replica": 0,
+      "pair": -3,
+      "direct": 0,
+      "prefill_seconds": 0.111832917
+    },
+    {
+      "replica": 0,
+      "pair": -2,
+      "direct": 0,
+      "prefill_seconds": 0.108784125
+    },
+    {
+      "replica": 0,
+      "pair": -2,
+      "direct": 1,
+      "prefill_seconds": 0.129385
+    },
+    {
+      "replica": 0,
+      "pair": -1,
+      "direct": 1,
+      "prefill_seconds": 0.126087167
+    },
+    {
+      "replica": 0,
+      "pair": -1,
+      "direct": 0,
+      "prefill_seconds": 0.106880875
+    },
+    {
+      "replica": 0,
+      "pair": 0,
+      "direct": 0,
+      "prefill_seconds": 0.107575583
+    },
+    {
+      "replica": 0,
+      "pair": 0,
+      "direct": 1,
+      "prefill_seconds": 0.133239167
+    },
+    {
+      "replica": 0,
+      "pair": 1,
+      "direct": 1,
+      "prefill_seconds": 0.128263125
+    },
+    {
+      "replica": 0,
+      "pair": 1,
+      "direct": 0,
+      "prefill_seconds": 0.107350208
+    },
+    {
+      "replica": 0,
+      "pair": 2,
+      "direct": 0,
+      "prefill_seconds": 0.106884083
+    },
+    {
+      "replica": 0,
+      "pair": 2,
+      "direct": 1,
+      "prefill_seconds": 0.132999041
+    },
+    {
+      "replica": 0,
+      "pair": 3,
+      "direct": 1,
+      "prefill_seconds": 0.129332416
+    },
+    {
+      "replica": 0,
+      "pair": 3,
+      "direct": 0,
+      "prefill_seconds": 0.108704125
+    },
+    {
+      "replica": 0,
+      "pair": 4,
+      "direct": 0,
+      "prefill_seconds": 0.110000542
+    },
+    {
+      "replica": 0,
+      "pair": 4,
+      "direct": 1,
+      "prefill_seconds": 0.127021125
+    },
+    {
+      "replica": 0,
+      "pair": 5,
+      "direct": 1,
+      "prefill_seconds": 0.125864792
+    },
+    {
+      "replica": 0,
+      "pair": 5,
+      "direct": 0,
+      "prefill_seconds": 0.108466
+    },
+    {
+      "replica": 0,
+      "pair": 6,
+      "direct": 0,
+      "prefill_seconds": 0.108619708
+    },
+    {
+      "replica": 0,
+      "pair": 6,
+      "direct": 1,
+      "prefill_seconds": 0.131667916
+    },
+    {
+      "replica": 0,
+      "pair": 7,
+      "direct": 1,
+      "prefill_seconds": 0.12968775
+    },
+    {
+      "replica": 0,
+      "pair": 7,
+      "direct": 0,
+      "prefill_seconds": 0.112327875
+    },
+    {
+      "replica": 0,
+      "pair": 8,
+      "direct": 0,
+      "prefill_seconds": 0.136858125
+    },
+    {
+      "replica": 0,
+      "pair": 8,
+      "direct": 1,
+      "prefill_seconds": 0.140049292
+    },
+    {
+      "replica": 0,
+      "pair": 9,
+      "direct": 1,
+      "prefill_seconds": 0.136741958
+    },
+    {
+      "replica": 0,
+      "pair": 9,
+      "direct": 0,
+      "prefill_seconds": 0.112849708
+    },
+    {
+      "replica": 1,
+      "pair": -3,
+      "direct": 0,
+      "prefill_seconds": 0.115097916
+    },
+    {
+      "replica": 1,
+      "pair": -3,
+      "direct": 1,
+      "prefill_seconds": 0.131571667
+    },
+    {
+      "replica": 1,
+      "pair": -2,
+      "direct": 1,
+      "prefill_seconds": 0.126220416
+    },
+    {
+      "replica": 1,
+      "pair": -2,
+      "direct": 0,
+      "prefill_seconds": 0.105552458
+    },
+    {
+      "replica": 1,
+      "pair": -1,
+      "direct": 0,
+      "prefill_seconds": 0.106221042
+    },
+    {
+      "replica": 1,
+      "pair": -1,
+      "direct": 1,
+      "prefill_seconds": 0.128024541
+    },
+    {
+      "replica": 1,
+      "pair": 0,
+      "direct": 1,
+      "prefill_seconds": 0.1263465
+    },
+    {
+      "replica": 1,
+      "pair": 0,
+      "direct": 0,
+      "prefill_seconds": 0.105289209
+    },
+    {
+      "replica": 1,
+      "pair": 1,
+      "direct": 0,
+      "prefill_seconds": 0.105917125
+    },
+    {
+      "replica": 1,
+      "pair": 1,
+      "direct": 1,
+      "prefill_seconds": 0.13113
+    },
+    {
+      "replica": 1,
+      "pair": 2,
+      "direct": 1,
+      "prefill_seconds": 0.130525667
+    },
+    {
+      "replica": 1,
+      "pair": 2,
+      "direct": 0,
+      "prefill_seconds": 0.10662025
+    },
+    {
+      "replica": 1,
+      "pair": 3,
+      "direct": 0,
+      "prefill_seconds": 0.108361083
+    },
+    {
+      "replica": 1,
+      "pair": 3,
+      "direct": 1,
+      "prefill_seconds": 0.131158416
+    },
+    {
+      "replica": 1,
+      "pair": 4,
+      "direct": 1,
+      "prefill_seconds": 0.130549125
+    },
+    {
+      "replica": 1,
+      "pair": 4,
+      "direct": 0,
+      "prefill_seconds": 0.109637292
+    },
+    {
+      "replica": 1,
+      "pair": 5,
+      "direct": 0,
+      "prefill_seconds": 0.108176708
+    },
+    {
+      "replica": 1,
+      "pair": 5,
+      "direct": 1,
+      "prefill_seconds": 0.12954225
+    },
+    {
+      "replica": 1,
+      "pair": 6,
+      "direct": 1,
+      "prefill_seconds": 0.127625875
+    },
+    {
+      "replica": 1,
+      "pair": 6,
+      "direct": 0,
+      "prefill_seconds": 0.10748225
+    },
+    {
+      "replica": 1,
+      "pair": 7,
+      "direct": 0,
+      "prefill_seconds": 0.107755166
+    },
+    {
+      "replica": 1,
+      "pair": 7,
+      "direct": 1,
+      "prefill_seconds": 0.127665459
+    },
+    {
+      "replica": 1,
+      "pair": 8,
+      "direct": 1,
+      "prefill_seconds": 0.12917125
+    },
+    {
+      "replica": 1,
+      "pair": 8,
+      "direct": 0,
+      "prefill_seconds": 0.114322792
+    },
+    {
+      "replica": 1,
+      "pair": 9,
+      "direct": 0,
+      "prefill_seconds": 0.117740208
+    },
+    {
+      "replica": 1,
+      "pair": 9,
+      "direct": 1,
+      "prefill_seconds": 0.135693334
+    }
+  ],
+  "real_profile": [
+    {
+      "direct": 1,
+      "result": {
+        "backend": "metal",
+        "architecture": "qwen3_5",
+        "weight_bytes": 2365194240,
+        "prompt_tokens": 4096,
+        "decode_steps": 1,
+        "kv_cache": "tq2_5",
+        "timing_boundary": "section seconds are GPU time per command buffer on Metal and host time on the CPU; wall seconds include per-section synchronization",
+        "prefill": {
+          "wall_seconds": 48.4055819,
+          "reused_prefix_tokens": 0,
+          "sections": [
+            {
+              "name": "embed",
+              "seconds": 0.000720709,
+              "calls": 62,
+              "bytes": 47841300.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "norm",
+              "seconds": 0.00175146,
+              "calls": 62,
+              "bytes": 84521000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "qkv",
+              "seconds": 4.91551,
+              "calls": 1984,
+              "bytes": 45013000000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "rope_kv",
+              "seconds": 0.267747,
+              "calls": 1984,
+              "bytes": 8456770000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "attention",
+              "seconds": 25.5105,
+              "calls": 1923,
+              "bytes": 11098100000.0,
+              "bytes_complete": false
+            },
+            {
+              "name": "o_proj",
+              "seconds": 1.75442,
+              "calls": 1923,
+              "bytes": 20964900000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "residual_norm",
+              "seconds": 0.164025,
+              "calls": 3846,
+              "bytes": 10480700000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "mlp",
+              "seconds": 10.7288,
+              "calls": 1923,
+              "bytes": 99184900000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "lm_head",
+              "seconds": 0.00574567,
+              "calls": 1,
+              "bytes": 358584000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "sample",
+              "seconds": 8.025e-05,
+              "calls": 1,
+              "bytes": 993280,
+              "bytes_complete": true
+            }
+          ]
+        },
+        "decode": {
+          "wall_seconds": 0.13194375,
+          "sections": [
+            {
+              "name": "embed",
+              "seconds": 4.83333e-06,
+              "calls": 1,
+              "bytes": 11680,
+              "bytes_complete": true
+            },
+            {
+              "name": "norm",
+              "seconds": 1.06667e-05,
+              "calls": 1,
+              "bytes": 30720,
+              "bytes_complete": true
+            },
+            {
+              "name": "qkv",
+              "seconds": 0.00983663,
+              "calls": 32,
+              "bytes": 547592000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "rope_kv",
+              "seconds": 0.000509792,
+              "calls": 32,
+              "bytes": 9809920.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "attention",
+              "seconds": 0.0191777,
+              "calls": 32,
+              "bytes": 101849000.0,
+              "bytes_complete": false
+            },
+            {
+              "name": "o_proj",
+              "seconds": 0.00423517,
+              "calls": 32,
+              "bytes": 191181000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "residual_norm",
+              "seconds": 0.000923917,
+              "calls": 64,
+              "bytes": 3932160.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "mlp",
+              "seconds": 0.0224475,
+              "calls": 32,
+              "bytes": 1279720000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "lm_head",
+              "seconds": 0.00590613,
+              "calls": 1,
+              "bytes": 358584000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "sample",
+              "seconds": 7.38333e-05,
+              "calls": 1,
+              "bytes": 993280,
+              "bytes_complete": true
+            }
+          ]
+        },
+        "tokens": [
+          4023,
+          2163
+        ]
+      }
+    },
+    {
+      "direct": 0,
+      "result": {
+        "backend": "metal",
+        "architecture": "qwen3_5",
+        "weight_bytes": 2365194240,
+        "prompt_tokens": 4096,
+        "decode_steps": 1,
+        "kv_cache": "tq2_5",
+        "timing_boundary": "section seconds are GPU time per command buffer on Metal and host time on the CPU; wall seconds include per-section synchronization",
+        "prefill": {
+          "wall_seconds": 44.0404105,
+          "reused_prefix_tokens": 0,
+          "sections": [
+            {
+              "name": "embed",
+              "seconds": 0.000723584,
+              "calls": 62,
+              "bytes": 47841300.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "norm",
+              "seconds": 0.00183583,
+              "calls": 62,
+              "bytes": 84521000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "qkv",
+              "seconds": 4.90705,
+              "calls": 1984,
+              "bytes": 45013000000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "rope_kv",
+              "seconds": 0.267753,
+              "calls": 1984,
+              "bytes": 8456770000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "attention",
+              "seconds": 21.3133,
+              "calls": 1923,
+              "bytes": 11098100000.0,
+              "bytes_complete": false
+            },
+            {
+              "name": "o_proj",
+              "seconds": 1.74602,
+              "calls": 1923,
+              "bytes": 20964900000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "residual_norm",
+              "seconds": 0.156446,
+              "calls": 3846,
+              "bytes": 10480700000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "mlp",
+              "seconds": 10.67,
+              "calls": 1923,
+              "bytes": 99184900000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "lm_head",
+              "seconds": 0.00567646,
+              "calls": 1,
+              "bytes": 358584000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "sample",
+              "seconds": 7.80834e-05,
+              "calls": 1,
+              "bytes": 993280,
+              "bytes_complete": true
+            }
+          ]
+        },
+        "decode": {
+          "wall_seconds": 0.134435042,
+          "sections": [
+            {
+              "name": "embed",
+              "seconds": 4.7083e-06,
+              "calls": 1,
+              "bytes": 11680,
+              "bytes_complete": true
+            },
+            {
+              "name": "norm",
+              "seconds": 1.0125e-05,
+              "calls": 1,
+              "bytes": 30720,
+              "bytes_complete": true
+            },
+            {
+              "name": "qkv",
+              "seconds": 0.00965329,
+              "calls": 32,
+              "bytes": 547592000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "rope_kv",
+              "seconds": 0.000882208,
+              "calls": 32,
+              "bytes": 9809920.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "attention",
+              "seconds": 0.0199964,
+              "calls": 32,
+              "bytes": 101849000.0,
+              "bytes_complete": false
+            },
+            {
+              "name": "o_proj",
+              "seconds": 0.00414675,
+              "calls": 32,
+              "bytes": 191181000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "residual_norm",
+              "seconds": 0.00071925,
+              "calls": 64,
+              "bytes": 3932160.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "mlp",
+              "seconds": 0.0214878,
+              "calls": 32,
+              "bytes": 1279720000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "lm_head",
+              "seconds": 0.00566442,
+              "calls": 1,
+              "bytes": 358584000.0,
+              "bytes_complete": true
+            },
+            {
+              "name": "sample",
+              "seconds": 7.0625e-05,
+              "calls": 1,
+              "bytes": 993280,
+              "bytes_complete": true
+            }
+          ]
+        },
+        "tokens": [
+          4023,
+          2163
+        ]
+      }
+    }
+  ],
+  "classification": "Generated-fixture physical M1 measurements and real-checkpoint correctness; single synchronized real trace per arm for diagnosis.",
+  "protocol": "Release C++/Metal. Two fresh-process generated replicas of 3 warmup pairs and 10 measured pairs, alternating with reversed initial order. Each arm prefills the same generated 1024-token dense fixture with 8 query heads, 2 KV heads and width 256, then selects one token. Both real profiles used the same 4096 input IDs on local Qwen3.5 4B, corrected 2.5-bit KV, 512-token chunks and FP32 projection inputs. Zero warmups and one synchronized profile per arm, candidate then control.",
+  "generated_tests": "21 passed, 101 deselected in 6.21s",
+  "candidate_diff": "--- a/native/engine/src/metal/turboquant_attention.metal\n+++ b/native/engine/src/metal/turboquant_attention.metal\n@@ -1058,6 +1058,18 @@\n   }\n }\n #else\n+// Direct aligned loads for a 32-coordinate block. Three-bit lanes 10 and\n+// 21 straddle a word; the last lane always ends inside the block.\n+template <uint Bits>\n+inline uint channel_direct_code(const device uchar* data, uint block, uint lane) {\n+  const device uint* words = reinterpret_cast<const device uint*>(data) + block * Bits;\n+  const uint bit = lane * Bits;\n+  const uint index = bit / 32, shift = bit % 32;\n+  uint code = words[index] >> shift;\n+  if (Bits == 3 && shift + Bits > 32) code |= words[index + 1] << (32 - shift);\n+  return code & ((1u << Bits) - 1);\n+}\n+\n // A channel-key page stores per-coordinate bounds and one packed value per\n // row. Share those reads across two queries, each with its own softmax.\n template <uint Width, uint Bits>\n@@ -1069,6 +1081,7 @@\n     uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {\n   constant PageAttention& p = split.attention;\n   constexpr uint blocks = Width / 32, levels = (1u << (Bits + 1)) - 1;\n+  const bool direct = split.rows > 1 && ((split.packed_stride | split.packed_offset | p.head_bytes | p.key_bytes) & 3) == 0;\n   const uint kv = group.x;\n   const PairedQuery pair = paired_query(split, group);\n   const uint s = split.matrix_begin + group.z;\n@@ -1105,7 +1118,7 @@\n     for (uint j = lo; j < hi; ++j, key += split.packed_stride) {\n       float2 dot(0);\n       for (uint i = 0; i < blocks; ++i)\n-        dot += scaled_q[i] * float(packed_code(key, 32 * i + lane, Bits + 1));\n+        dot += scaled_q[i] * float((direct ? channel_direct_code<Bits + 1>(key, i, lane) : packed_code(key, 32 * i + lane, Bits + 1)));\n       float2 score = (float2(simd_sum(dot.x), simd_sum(dot.y)) + bias) * p.scale;\n       if (p.cap > 0) score = precise::tanh(score / p.cap) * p.cap;\n       const float2 a = paged_step(score.x, left), b = paged_step(score.y, right);\n@@ -1118,7 +1131,7 @@\n #endif\n       const float2 scaled_weight = weight * norm;\n       for (uint i = 0; i < blocks; ++i) {\n-        const uint code = packed_code(value + 4, 32 * i + lane, Bits);\n+        const uint code = direct ? channel_direct_code<Bits>(value + 4, i, lane) : packed_code(value + 4, 32 * i + lane, Bits);\n         rotated[i] = rotated[i] * prior + scaled_weight * centers[code];\n       }\n     }\n",
+  "outcome": "Rejected on the generated replicated timing gate; original corrected paired-prefill kernel stays in the decoder."
+}

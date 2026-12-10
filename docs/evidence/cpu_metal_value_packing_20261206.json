@@ -1,0 +1,420 @@
+{
+  "date": "2026-12-06",
+  "classification": "CPU correctness and offline Metal compilation",
+  "scope": "Isolated per-page value correction prototype on top of experimental channel keys. Correctness of the physical GPU attention path remains open.",
+  "first_FP32": [
+    {
+      "width": 64,
+      "bits": 2,
+      "count": 576,
+      "unequal_half_words": 1,
+      "max_absolute_error": 1.52587890625e-05,
+      "native_raw_sha256": "dd76e11bab46d04f687d5920fa3a4c6f74134efd3f8999226ec124efd09a2e61"
+    },
+    {
+      "width": 64,
+      "bits": 3,
+      "count": 576,
+      "unequal_half_words": 2,
+      "max_absolute_error": 7.62939453125e-06,
+      "native_raw_sha256": "2814ac337525d345a065f5e836a77b7d80427e4aab2e231fb3f66c1ff5e54bd2"
+    },
+    {
+      "width": 128,
+      "bits": 2,
+      "count": 1152,
+      "unequal_half_words": 3,
+      "max_absolute_error": 3.0517578125e-05,
+      "native_raw_sha256": "990bd18df6dec47fb10bea80df830a6ad8291a48c01f2c1cd684db3e7f5e1342"
+    },
+    {
+      "width": 128,
+      "bits": 3,
+      "count": 1152,
+      "unequal_half_words": 6,
+      "max_absolute_error": 3.814697265625e-06,
+      "native_raw_sha256": "771e95f94ebd29d19721a7f890aa22ff2ef5f5903c1816989fdd38bf3d9c97d4"
+    },
+    {
+      "width": 256,
+      "bits": 2,
+      "count": 2304,
+      "unequal_half_words": 10,
+      "max_absolute_error": 7.62939453125e-06,
+      "native_raw_sha256": "595e54994eebdd13ac66bf9af7be2723ae6e8a6434c460f922a82dada0258aff"
+    },
+    {
+      "width": 256,
+      "bits": 3,
+      "count": 2304,
+      "unequal_half_words": 14,
+      "max_absolute_error": 6.103515625e-05,
+      "native_raw_sha256": "fbce2f0f1c21e2935c1b388450b6a1afce87a8d88c370da431695f6f2271ebbe"
+    },
+    {
+      "width": 512,
+      "bits": 2,
+      "count": 4608,
+      "unequal_half_words": 15,
+      "max_absolute_error": 3.0517578125e-05,
+      "native_raw_sha256": "d436472aa8ccf0b664075aedfa0acca8db60d96da2e4d4514a734e077ce03ae2"
+    },
+    {
+      "width": 512,
+      "bits": 3,
+      "count": 4608,
+      "unequal_half_words": 26,
+      "max_absolute_error": 6.103515625e-05,
+      "native_raw_sha256": "7001a140e4416cbfea5a0e4da6a1461f6957090b3009a35c92c9827679b9d1c3"
+    }
+  ],
+  "compensated_host": {
+    "canonical": [
+      {
+        "width": 64,
+        "bits": 2,
+        "count": 576,
+        "unequal_half_words": 0,
+        "max_absolute_error": 0.0,
+        "native_raw_sha256": "dd76e11bab46d04f687d5920fa3a4c6f74134efd3f8999226ec124efd09a2e61"
+      },
+      {
+        "width": 64,
+        "bits": 3,
+        "count": 576,
+        "unequal_half_words": 0,
+        "max_absolute_error": 0.0,
+        "native_raw_sha256": "2814ac337525d345a065f5e836a77b7d80427e4aab2e231fb3f66c1ff5e54bd2"
+      },
+      {
+        "width": 128,
+        "bits": 2,
+        "count": 1152,
+        "unequal_half_words": 0,
+        "max_absolute_error": 0.0,
+        "native_raw_sha256": "990bd18df6dec47fb10bea80df830a6ad8291a48c01f2c1cd684db3e7f5e1342"
+      },
+      {
+        "width": 128,
+        "bits": 3,
+        "count": 1152,
+        "unequal_half_words": 0,
+        "max_absolute_error": 0.0,
+        "native_raw_sha256": "771e95f94ebd29d19721a7f890aa22ff2ef5f5903c1816989fdd38bf3d9c97d4"
+      },
+      {
+        "width": 256,
+        "bits": 2,
+        "count": 2304,
+        "unequal_half_words": 0,
+        "max_absolute_error": 0.0,
+        "native_raw_sha256": "595e54994eebdd13ac66bf9af7be2723ae6e8a6434c460f922a82dada0258aff"
+      },
+      {
+        "width": 256,
+        "bits": 3,
+        "count": 2304,
+        "unequal_half_words": 0,
+        "max_absolute_error": 0.0,
+        "native_raw_sha256": "fbce2f0f1c21e2935c1b388450b6a1afce87a8d88c370da431695f6f2271ebbe"
+      },
+      {
+        "width": 512,
+        "bits": 2,
+        "count": 4608,
+        "unequal_half_words": 0,
+        "max_absolute_error": 0.0,
+        "native_raw_sha256": "d436472aa8ccf0b664075aedfa0acca8db60d96da2e4d4514a734e077ce03ae2"
+      },
+      {
+        "width": 512,
+        "bits": 3,
+        "count": 4608,
+        "unequal_half_words": 0,
+        "max_absolute_error": 0.0,
+        "native_raw_sha256": "7001a140e4416cbfea5a0e4da6a1461f6957090b3009a35c92c9827679b9d1c3"
+      }
+    ],
+    "extreme_pages": [
+      {
+        "width": 64,
+        "bits": 2,
+        "kind": "full exponent range",
+        "words": 64
+      },
+      {
+        "width": 64,
+        "bits": 2,
+        "kind": "max constant",
+        "words": 64
+      },
+      {
+        "width": 64,
+        "bits": 2,
+        "kind": "subnormal",
+        "words": 64
+      },
+      {
+        "width": 64,
+        "bits": 2,
+        "kind": "zeros",
+        "words": 64
+      },
+      {
+        "width": 64,
+        "bits": 3,
+        "kind": "full exponent range",
+        "words": 64
+      },
+      {
+        "width": 64,
+        "bits": 3,
+        "kind": "max constant",
+        "words": 64
+      },
+      {
+        "width": 64,
+        "bits": 3,
+        "kind": "subnormal",
+        "words": 64
+      },
+      {
+        "width": 64,
+        "bits": 3,
+        "kind": "zeros",
+        "words": 64
+      },
+      {
+        "width": 128,
+        "bits": 2,
+        "kind": "full exponent range",
+        "words": 128
+      },
+      {
+        "width": 128,
+        "bits": 2,
+        "kind": "max constant",
+        "words": 128
+      },
+      {
+        "width": 128,
+        "bits": 2,
+        "kind": "subnormal",
+        "words": 128
+      },
+      {
+        "width": 128,
+        "bits": 2,
+        "kind": "zeros",
+        "words": 128
+      },
+      {
+        "width": 128,
+        "bits": 3,
+        "kind": "full exponent range",
+        "words": 128
+      },
+      {
+        "width": 128,
+        "bits": 3,
+        "kind": "max constant",
+        "words": 128
+      },
+      {
+        "width": 128,
+        "bits": 3,
+        "kind": "subnormal",
+        "words": 128
+      },
+      {
+        "width": 128,
+        "bits": 3,
+        "kind": "zeros",
+        "words": 128
+      },
+      {
+        "width": 256,
+        "bits": 2,
+        "kind": "full exponent range",
+        "words": 256
+      },
+      {
+        "width": 256,
+        "bits": 2,
+        "kind": "max constant",
+        "words": 256
+      },
+      {
+        "width": 256,
+        "bits": 2,
+        "kind": "subnormal",
+        "words": 256
+      },
+      {
+        "width": 256,
+        "bits": 2,
+        "kind": "zeros",
+        "words": 256
+      },
+      {
+        "width": 256,
+        "bits": 3,
+        "kind": "full exponent range",
+        "words": 256
+      },
+      {
+        "width": 256,
+        "bits": 3,
+        "kind": "max constant",
+        "words": 256
+      },
+      {
+        "width": 256,
+        "bits": 3,
+        "kind": "subnormal",
+        "words": 256
+      },
+      {
+        "width": 256,
+        "bits": 3,
+        "kind": "zeros",
+        "words": 256
+      },
+      {
+        "width": 512,
+        "bits": 2,
+        "kind": "full exponent range",
+        "words": 512
+      },
+      {
+        "width": 512,
+        "bits": 2,
+        "kind": "max constant",
+        "words": 512
+      },
+      {
+        "width": 512,
+        "bits": 2,
+        "kind": "subnormal",
+        "words": 512
+      },
+      {
+        "width": 512,
+        "bits": 2,
+        "kind": "zeros",
+        "words": 512
+      },
+      {
+        "width": 512,
+        "bits": 3,
+        "kind": "full exponent range",
+        "words": 512
+      },
+      {
+        "width": 512,
+        "bits": 3,
+        "kind": "max constant",
+        "words": 512
+      },
+      {
+        "width": 512,
+        "bits": 3,
+        "kind": "subnormal",
+        "words": 512
+      },
+      {
+        "width": 512,
+        "bits": 3,
+        "kind": "zeros",
+        "words": 512
+      }
+    ],
+    "halfway_decisions": 190458
+  },
+  "compile": {
+    "platform": "macOS",
+    "metal_language": "3.0",
+    "width_limits": [
+      256,
+      512
+    ],
+    "host_executable_built": true
+  },
+  "generated_attention": {
+    "control_and_correction": true,
+    "plain_heads_per_mode": 192,
+    "masked_heads_per_mode": 2016,
+    "tolerance_absolute": 1e-05,
+    "features": [
+      "grouped-query attention",
+      "future image rows",
+      "attention sink",
+      "soft cap",
+      "clipped window"
+    ],
+    "correction_off_reference_deltas": [
+      {
+        "width": 64,
+        "bits": 2,
+        "plain_max_change": 0.2633364498615265,
+        "masked_max_change": 0.1572132706642151
+      },
+      {
+        "width": 64,
+        "bits": 3,
+        "plain_max_change": 0.12493610382080078,
+        "masked_max_change": 0.09383922815322876
+      },
+      {
+        "width": 128,
+        "bits": 2,
+        "plain_max_change": 0.36501479148864746,
+        "masked_max_change": 0.17534911632537842
+      },
+      {
+        "width": 128,
+        "bits": 3,
+        "plain_max_change": 0.15517187118530273,
+        "masked_max_change": 0.07516108453273773
+      },
+      {
+        "width": 256,
+        "bits": 2,
+        "plain_max_change": 0.36686766147613525,
+        "masked_max_change": 0.2185574769973755
+      },
+      {
+        "width": 256,
+        "bits": 3,
+        "plain_max_change": 0.15776459872722626,
+        "masked_max_change": 0.10086821019649506
+      },
+      {
+        "width": 512,
+        "bits": 2,
+        "plain_max_change": 0.40116459131240845,
+        "masked_max_change": 0.20569467544555664
+      },
+      {
+        "width": 512,
+        "bits": 3,
+        "plain_max_change": 0.14227814972400665,
+        "masked_max_change": 0.10728617757558823
+      }
+    ],
+    "hardware_readback": "pending"
+  },
+  "source_sha256": {
+    "engine/src/metal/turboquant_attention.metal": "2294370028eb1aea28dd499bed6b55d311837de356349dd2c14736cf06e14749",
+    "engine/src/metal/metal_paged_kv.mm": "49a508e9e558b429e7955b76b6410e84c239c2fe098f0f900b5dc4641a10a5df",
+    "packing-host.cpp": "871a8bb4c72943501eb042ef5f2261b39d5ce2638e258882836009f993de4308",
+    "arithmetic.inc": "8efc4a87ad408e67b847f2497e103b8c74fc0dd07e5aa918a325043f867bfe8f",
+    "precise-256.air": "7e8642ede7b8a27847b0e3b9216c0567841b9d4bc14c2447f01fcde8f71a42bb",
+    "precise-512.air": "06f1e96ee1da8d90fd678a658f62d1189225a9e4803e2194318bdd8d27ced543",
+    "build/lokahi": "6d1880e842e46eb59873a5218873887764a0f1099455a0450d33fbf99ebfce26",
+    "probe": "6b6de457730ccaa03f26beb54033e765de9b74a5168e3b2a9c3312854e66586e",
+    "check.py": "ac381b213a9bcf474cd777821981a42ccc89aa51d6569346fff8e88e75c4cd48",
+    "precise-reference.json": "5359f47a9a775d1fb87541a26ae013cfe6e49bd0c8ed8575527406fe67fbc106",
+    "golden.json": "3f9bc5598e74fec9d2ff421fb0fce8a0d95f101d441ff9b6279f004f3f637557"
+  }
+}

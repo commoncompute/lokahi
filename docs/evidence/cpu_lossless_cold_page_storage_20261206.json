@@ -1,0 +1,1069 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "CPU byte-exactness, measured native packed page sizes and hypothetical aligned cache allocations",
+  "scope": "3.5-bit channel keys and corrected page values, 64-token cold pages, FP16 sink of four tokens and rolling 128-token tail. The 32K first-layer row reconstructs only the first layer. Full-depth short captures are projected to 32K by repeating their mean compressed page sizes. Runtime memory, decompression scratch, bandwidth and accelerator throughput have not been measured for the new encodings.",
+  "protocol": {
+    "mode": "tq3_5",
+    "layout": "channel-keys-corrected-values",
+    "bit_widths": [
+      4,
+      3
+    ],
+    "conditions": [
+      "raw",
+      "independent native-order LZFSE frames",
+      "bitplane-transposed Gray-coded K/V with separate 32-bit norms and FP16 metadata followed by LZFSE"
+    ],
+    "frame_sizes": [
+      "one physical KV head",
+      "one physical layer"
+    ],
+    "roundtrip": "Rebuild complete native page including row order, norms and metadata. Read each frame independently. Use original native page if framed storage grows.",
+    "selection": "Report all fixed conditions separately, alignment 16384, intact FP16 sink/tail and private rows. No tuning on checkpoint input.",
+    "storage_gate": "Reach 4.5x of logical FP16 KV at 32768 on all observed code and retrieval pages projected independently before proposing a new resident decoder format.",
+    "inputs_in_order": [
+      "generated constant/random/ramp/mixed pages",
+      "generated native decoder",
+      "Qwen3.5 4B: 452-token code input, five full physical pages",
+      "Qwen3 4B: all 36 layers, native decoder on the 212-token retrieval prefix"
+    ],
+    "evidence": "CPU lossless storage study. Projection excludes decompression scratch and throughput."
+  },
+  "source_sha256": {
+    "protocol.json": "b4770533362ee4032b8c864fee34229df472f037f1c1019fc4fcd11bda47cfba",
+    "codec.py": "577d2b63c96ecc23d7d5df0d472acf3d3aac1184689d86670fe3511608e15de5",
+    "score.py": "258d91b9a0a1b20ef8acbc715879884b6059941b68efb60cd1ec398b901d1cfc",
+    "stream.cpp": "c02317ec9c857f0862cbaf95e3277cb4b876be2f98bd29ecb534fc46f44df203",
+    "layers.cpp": "ed2de384685cfc469a20db8f1163ae8f4eef064b130b38eac266532ad1e85cdb",
+    "capture": "064bd8331c98747bccd106898d9462e875e9a77357ea47e5387f176c9d57372e",
+    "saved.py": "b2ef0238492fb1dc73a36b8963b60adcda8a5dd9ba5d5abc82799d033f740f6c",
+    "long.py": "09469116b8c181104265b99bd8afd2f79fb851e5976ed3392f17d986d7d46ee9",
+    "measure.py": "4f4482452d147637237d7c1256cb1229a50d55d1dc418aafe44d67ca73246ebd",
+    "centered.py": "d201470e6c33a264c39029443fc7259c9efa54cd530c77ada3024a6c7f2cced6",
+    "entropy/protocol.json": "266d6dbf6951a18262fe0705eaa728336c6599671856b564973baa7b29c1188d",
+    "entropy/rans.cpp": "6d8b729aa8dfc8a06536ec78d64ea4fe78ec38dd33b1b24a7bb74663c302e4c4",
+    "entropy/check.py": "38f04ceffcfd13302566ac9938f902d89be78926d36358bc0419ae41e81b0a6b"
+  },
+  "lzfse_condition_order": [
+    "per layer, native order",
+    "per layer, Gray bitplanes",
+    "per head, native order",
+    "per head, Gray bitplanes"
+  ],
+  "generated": {
+    "physical_page_cases": [
+      {
+        "kind": "zeros",
+        "shape": [
+          2,
+          1,
+          64
+        ],
+        "raw_aligned": 16384,
+        "raw_sha256": "0f47ecf52af95b17e5b78e1ac181dc092897de95163da5d708eee4331918cf16",
+        "aligned_bytes": [
+          16384,
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "kind": "random",
+        "shape": [
+          2,
+          1,
+          64
+        ],
+        "raw_aligned": 16384,
+        "raw_sha256": "5669dd54765b662ef1578f27d561bd69cf578e6dbdae39a02d51b061f18c8c09",
+        "aligned_bytes": [
+          16384,
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "kind": "ramp",
+        "shape": [
+          2,
+          1,
+          64
+        ],
+        "raw_aligned": 16384,
+        "raw_sha256": "1b18fc7d95e15bb4e1f714839f9380e2f44874fe88c525d3bce137d9f371c2ef",
+        "aligned_bytes": [
+          16384,
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "kind": "mixed",
+        "shape": [
+          2,
+          1,
+          64
+        ],
+        "raw_aligned": 16384,
+        "raw_sha256": "e56d6c6d84ec65935e19cf483cbfe479641846dabcbc2c40838c3ffb3d362b36",
+        "aligned_bytes": [
+          16384,
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "kind": "zeros",
+        "shape": [
+          2,
+          2,
+          128
+        ],
+        "raw_aligned": 32768,
+        "raw_sha256": "c35020473aed1b4642cd726cad727b63fff2824ad68cedd7ffb73c7cbd890479",
+        "aligned_bytes": [
+          16384,
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "kind": "random",
+        "shape": [
+          2,
+          2,
+          128
+        ],
+        "raw_aligned": 32768,
+        "raw_sha256": "c1eca004e7a4a72ebce9d5c641adddc5a20ab45a2b5f87be84b02898bfea3308",
+        "aligned_bytes": [
+          32768,
+          32768,
+          32768,
+          32768
+        ]
+      },
+      {
+        "kind": "ramp",
+        "shape": [
+          2,
+          2,
+          128
+        ],
+        "raw_aligned": 32768,
+        "raw_sha256": "7f0674cec51ea98ce7d405e979a4f37e84f5d4c4086679b6511a022c009e7dc5",
+        "aligned_bytes": [
+          16384,
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "kind": "mixed",
+        "shape": [
+          2,
+          2,
+          128
+        ],
+        "raw_aligned": 32768,
+        "raw_sha256": "7e181e4fad09ca442c0de93d1c152342c4bc8dcfb21fd444f635484705e3e352",
+        "aligned_bytes": [
+          32768,
+          32768,
+          32768,
+          32768
+        ]
+      },
+      {
+        "kind": "zeros",
+        "shape": [
+          3,
+          4,
+          256
+        ],
+        "raw_aligned": 196608,
+        "raw_sha256": "8de5e216df7365778a9df2a50922cc390a2a900c1854ce3c1d19b1da882722e1",
+        "aligned_bytes": [
+          16384,
+          16384,
+          16384,
+          16384
+        ]
+      },
+      {
+        "kind": "random",
+        "shape": [
+          3,
+          4,
+          256
+        ],
+        "raw_aligned": 196608,
+        "raw_sha256": "838370d155a1276bd06eff32972da5a2c2a6f781a8464bf4123209a896e60031",
+        "aligned_bytes": [
+          196608,
+          196608,
+          196608,
+          196608
+        ]
+      },
+      {
+        "kind": "ramp",
+        "shape": [
+          3,
+          4,
+          256
+        ],
+        "raw_aligned": 196608,
+        "raw_sha256": "430a28dec1d6fc79524c0c6bafce05c79815c23750c59f38a8e18edc9c58ec62",
+        "aligned_bytes": [
+          16384,
+          16384,
+          16384,
+          32768
+        ]
+      },
+      {
+        "kind": "mixed",
+        "shape": [
+          3,
+          4,
+          256
+        ],
+        "raw_aligned": 196608,
+        "raw_sha256": "5fc1babded944eff1e83d0dd716c6a302fdfe7b11370d58e3bd40e6afba2495d",
+        "aligned_bytes": [
+          131072,
+          114688,
+          131072,
+          114688
+        ]
+      }
+    ],
+    "whole_page_roundtrips": 48,
+    "tiny_native_logits_bit_identical": true,
+    "checked_logit_rows": 9
+  },
+  "measured": {
+    "tiny": {
+      "case": "tiny",
+      "tokens": 283,
+      "layers": 1,
+      "kv_heads": 1,
+      "head_width": 256,
+      "cold_pages": 2,
+      "native_cold_payload_per_page": 16128,
+      "native_aligned_per_page": 16384,
+      "hot_and_private_actual_bytes": 171008,
+      "native_total_actual": 203776,
+      "logical_fp16_actual": 289792,
+      "native_ratio_actual": 1.4221105527638191,
+      "at_32k_native_ratio": 3.925251557259224,
+      "capture_sha256": "26d55049b3e4d3509e7d0f27634bea2ecd5d98d9ba788b9cfca4b61e4e4de295",
+      "model_revision": "model-5",
+      "config_sha256": "328e611f162df4d22c427c941de1c5d71cff5dbcd266dc70bc7623daddfd8cd5",
+      "prompt_sha256": "ee1aa6d334e26b26ef26e831289afb5a403cdd2f0bb6510b05c6f14eec196a13",
+      "logits_hash": "f543901c38ab9fd9919ee2583e52486a393dcdf793b5fb5cec2501b3a7b82031",
+      "modes": [
+        {
+          "frame": "layer",
+          "encoding": "native-order",
+          "frame_count": 2,
+          "lzfse_frames": 2,
+          "aligned_bytes_per_page_min_max": [
+            16384,
+            16384
+          ],
+          "sum_aligned_bytes": 32768,
+          "sum_selected_payload": 32158,
+          "actual_cache_ratio": 1.4221105527638191,
+          "at_32k_mean_page_ratio": 3.925251557259224,
+          "at_32k_range_if_each_page_repeats": [
+            3.925251557259224,
+            3.925251557259224
+          ]
+        },
+        {
+          "frame": "layer",
+          "encoding": "gray-bitplanes",
+          "frame_count": 2,
+          "lzfse_frames": 0,
+          "aligned_bytes_per_page_min_max": [
+            16384,
+            16384
+          ],
+          "sum_aligned_bytes": 32768,
+          "sum_selected_payload": 32256,
+          "actual_cache_ratio": 1.4221105527638191,
+          "at_32k_mean_page_ratio": 3.925251557259224,
+          "at_32k_range_if_each_page_repeats": [
+            3.925251557259224,
+            3.925251557259224
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "native-order",
+          "frame_count": 2,
+          "lzfse_frames": 2,
+          "aligned_bytes_per_page_min_max": [
+            16384,
+            16384
+          ],
+          "sum_aligned_bytes": 32768,
+          "sum_selected_payload": 32158,
+          "actual_cache_ratio": 1.4221105527638191,
+          "at_32k_mean_page_ratio": 3.925251557259224,
+          "at_32k_range_if_each_page_repeats": [
+            3.925251557259224,
+            3.925251557259224
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "gray-bitplanes",
+          "frame_count": 2,
+          "lzfse_frames": 0,
+          "aligned_bytes_per_page_min_max": [
+            16384,
+            16384
+          ],
+          "sum_aligned_bytes": 32768,
+          "sum_selected_payload": 32256,
+          "actual_cache_ratio": 1.4221105527638191,
+          "at_32k_mean_page_ratio": 3.925251557259224,
+          "at_32k_range_if_each_page_repeats": [
+            3.925251557259224,
+            3.925251557259224
+          ]
+        }
+      ]
+    },
+    "stream-tiny": {
+      "case": "stream-tiny",
+      "tokens": 389,
+      "layers": 1,
+      "kv_heads": 2,
+      "head_width": 64,
+      "cold_pages": 4,
+      "native_cold_payload_per_page": 8448,
+      "native_aligned_per_page": 16384,
+      "hot_and_private_actual_bytes": 82432,
+      "native_total_actual": 147968,
+      "logical_fp16_actual": 199168,
+      "native_ratio_actual": 1.3460207612456747,
+      "at_32k_native_ratio": 1.984976980857766,
+      "capture_sha256": "bc1bac9f95f3feb40284e253e63a90fa5825db97ea19fda5c656a1a287963be1",
+      "modes": [
+        {
+          "frame": "layer",
+          "encoding": "native-order",
+          "frame_count": 4,
+          "lzfse_frames": 4,
+          "aligned_bytes_per_page_min_max": [
+            16384,
+            16384
+          ],
+          "sum_aligned_bytes": 65536,
+          "sum_selected_payload": 29656,
+          "actual_cache_ratio": 1.3460207612456747,
+          "at_32k_mean_page_ratio": 1.984976980857766,
+          "at_32k_range_if_each_page_repeats": [
+            1.984976980857766,
+            1.984976980857766
+          ]
+        },
+        {
+          "frame": "layer",
+          "encoding": "gray-bitplanes",
+          "frame_count": 4,
+          "lzfse_frames": 4,
+          "aligned_bytes_per_page_min_max": [
+            16384,
+            16384
+          ],
+          "sum_aligned_bytes": 65536,
+          "sum_selected_payload": 33288,
+          "actual_cache_ratio": 1.3460207612456747,
+          "at_32k_mean_page_ratio": 1.984976980857766,
+          "at_32k_range_if_each_page_repeats": [
+            1.984976980857766,
+            1.984976980857766
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "native-order",
+          "frame_count": 8,
+          "lzfse_frames": 8,
+          "aligned_bytes_per_page_min_max": [
+            16384,
+            16384
+          ],
+          "sum_aligned_bytes": 65536,
+          "sum_selected_payload": 30374,
+          "actual_cache_ratio": 1.3460207612456747,
+          "at_32k_mean_page_ratio": 1.984976980857766,
+          "at_32k_range_if_each_page_repeats": [
+            1.984976980857766,
+            1.984976980857766
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "gray-bitplanes",
+          "frame_count": 8,
+          "lzfse_frames": 0,
+          "aligned_bytes_per_page_min_max": [
+            16384,
+            16384
+          ],
+          "sum_aligned_bytes": 65536,
+          "sum_selected_payload": 33792,
+          "actual_cache_ratio": 1.3460207612456747,
+          "at_32k_mean_page_ratio": 1.984976980857766,
+          "at_32k_range_if_each_page_repeats": [
+            1.984976980857766,
+            1.984976980857766
+          ]
+        }
+      ]
+    },
+    "stream-32k": {
+      "case": "stream-32k",
+      "tokens": 32768,
+      "layers": 1,
+      "kv_heads": 8,
+      "head_width": 128,
+      "cold_pages": 509,
+      "native_cold_payload_per_page": 65536,
+      "native_aligned_per_page": 65536,
+      "hot_and_private_actual_bytes": 786432,
+      "native_total_actual": 34144256,
+      "logical_fp16_actual": 134217728,
+      "native_ratio_actual": 3.930902111324376,
+      "at_32k_native_ratio": 3.930902111324376,
+      "capture_sha256": "d85c5fdf9dfcd20e128b30789eb22a1b3f84e9824b8bea0d0c7b639e12d8d262",
+      "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+      "projection_sha256": "aca7aad40207ece4dc640750c458fb10e29f6e2c1ad77dfa49869a79fa59bb9d",
+      "modes": [
+        {
+          "frame": "layer",
+          "encoding": "native-order",
+          "frame_count": 509,
+          "lzfse_frames": 509,
+          "aligned_bytes_per_page_min_max": [
+            49152,
+            49152
+          ],
+          "sum_aligned_bytes": 25018368,
+          "sum_selected_payload": 22630382,
+          "actual_cache_ratio": 5.201269841269841,
+          "at_32k_mean_page_ratio": 5.201269841269841,
+          "at_32k_range_if_each_page_repeats": [
+            5.201269841269841,
+            5.201269841269841
+          ]
+        },
+        {
+          "frame": "layer",
+          "encoding": "gray-bitplanes",
+          "frame_count": 509,
+          "lzfse_frames": 509,
+          "aligned_bytes_per_page_min_max": [
+            65536,
+            65536
+          ],
+          "sum_aligned_bytes": 33357824,
+          "sum_selected_payload": 27469292,
+          "actual_cache_ratio": 3.930902111324376,
+          "at_32k_mean_page_ratio": 3.930902111324376,
+          "at_32k_range_if_each_page_repeats": [
+            3.930902111324376,
+            3.930902111324376
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "native-order",
+          "frame_count": 4072,
+          "lzfse_frames": 4072,
+          "aligned_bytes_per_page_min_max": [
+            49152,
+            49152
+          ],
+          "sum_aligned_bytes": 25018368,
+          "sum_selected_payload": 23189611,
+          "actual_cache_ratio": 5.201269841269841,
+          "at_32k_mean_page_ratio": 5.201269841269841,
+          "at_32k_range_if_each_page_repeats": [
+            5.201269841269841,
+            5.201269841269841
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "gray-bitplanes",
+          "frame_count": 4072,
+          "lzfse_frames": 4072,
+          "aligned_bytes_per_page_min_max": [
+            65536,
+            65536
+          ],
+          "sum_aligned_bytes": 33357824,
+          "sum_selected_payload": 30172283,
+          "actual_cache_ratio": 3.930902111324376,
+          "at_32k_mean_page_ratio": 3.930902111324376,
+          "at_32k_range_if_each_page_repeats": [
+            3.930902111324376,
+            3.930902111324376
+          ]
+        }
+      ]
+    },
+    "code": {
+      "case": "code",
+      "tokens": 452,
+      "layers": 8,
+      "kv_heads": 4,
+      "head_width": 256,
+      "cold_pages": 5,
+      "native_cold_payload_per_page": 516096,
+      "native_aligned_per_page": 524288,
+      "hot_and_private_actual_bytes": 4325376,
+      "native_total_actual": 6946816,
+      "logical_fp16_actual": 14811136,
+      "native_ratio_actual": 2.1320754716981134,
+      "at_32k_native_ratio": 3.930902111324376,
+      "capture_sha256": "87e811193360d86a6660844e6ed493c74a8cbbaf6e04361b07a01ba5db02b7f4",
+      "model_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "config_sha256": "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa",
+      "prompt_sha256": "74b2e1c0776025d9f1836156ef99ae66c0e3ca3dd805a9923064ff94263e19c5",
+      "logits_hash": "2bcf8cb0a67dbbfe50a2ad1e4860b065ef913b248d9ba3953b829a3dace3b807",
+      "modes": [
+        {
+          "frame": "layer",
+          "encoding": "native-order",
+          "frame_count": 40,
+          "lzfse_frames": 40,
+          "aligned_bytes_per_page_min_max": [
+            524288,
+            524288
+          ],
+          "sum_aligned_bytes": 2621440,
+          "sum_selected_payload": 2548638,
+          "actual_cache_ratio": 2.1320754716981134,
+          "at_32k_mean_page_ratio": 3.930902111324376,
+          "at_32k_range_if_each_page_repeats": [
+            3.930902111324376,
+            3.930902111324376
+          ]
+        },
+        {
+          "frame": "layer",
+          "encoding": "gray-bitplanes",
+          "frame_count": 40,
+          "lzfse_frames": 40,
+          "aligned_bytes_per_page_min_max": [
+            507904,
+            507904
+          ],
+          "sum_aligned_bytes": 2539520,
+          "sum_selected_payload": 2470404,
+          "actual_cache_ratio": 2.1575178997613365,
+          "at_32k_mean_page_ratio": 4.054692816927551,
+          "at_32k_range_if_each_page_repeats": [
+            4.054692816927551,
+            4.054692816927551
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "native-order",
+          "frame_count": 160,
+          "lzfse_frames": 160,
+          "aligned_bytes_per_page_min_max": [
+            524288,
+            524288
+          ],
+          "sum_aligned_bytes": 2621440,
+          "sum_selected_payload": 2568024,
+          "actual_cache_ratio": 2.1320754716981134,
+          "at_32k_mean_page_ratio": 3.930902111324376,
+          "at_32k_range_if_each_page_repeats": [
+            3.930902111324376,
+            3.930902111324376
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "gray-bitplanes",
+          "frame_count": 160,
+          "lzfse_frames": 160,
+          "aligned_bytes_per_page_min_max": [
+            507904,
+            507904
+          ],
+          "sum_aligned_bytes": 2539520,
+          "sum_selected_payload": 2495392,
+          "actual_cache_ratio": 2.1575178997613365,
+          "at_32k_mean_page_ratio": 4.054692816927551,
+          "at_32k_range_if_each_page_repeats": [
+            4.054692816927551,
+            4.054692816927551
+          ]
+        }
+      ]
+    },
+    "retrieval": {
+      "case": "retrieval",
+      "tokens": 212,
+      "layers": 36,
+      "kv_heads": 8,
+      "head_width": 128,
+      "cold_pages": 1,
+      "native_cold_payload_per_page": 2359296,
+      "native_aligned_per_page": 2359296,
+      "hot_and_private_actual_bytes": 21823488,
+      "native_total_actual": 24182784,
+      "logical_fp16_actual": 31260672,
+      "native_ratio_actual": 1.2926829268292683,
+      "at_32k_native_ratio": 3.930902111324376,
+      "capture_sha256": "b0df6cba35f56e2cfbf64cf504af209f8a89b0ce337a835364f9339943010f65",
+      "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "config_sha256": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+      "prompt_sha256": "725dc48c7c92c6b90b95af5628af8603bd4005ffca852caf002785517c7ad596",
+      "logits_hash": "203179366fde80458236b2be027ae4bd88c4bc63029ef256e96b0526ada07dc1",
+      "modes": [
+        {
+          "frame": "layer",
+          "encoding": "native-order",
+          "frame_count": 36,
+          "lzfse_frames": 36,
+          "aligned_bytes_per_page_min_max": [
+            2310144,
+            2310144
+          ],
+          "sum_aligned_bytes": 2310144,
+          "sum_selected_payload": 2309816,
+          "actual_cache_ratio": 1.295315682281059,
+          "at_32k_mean_page_ratio": 4.012571941711907,
+          "at_32k_range_if_each_page_repeats": [
+            4.012571941711907,
+            4.012571941711907
+          ]
+        },
+        {
+          "frame": "layer",
+          "encoding": "gray-bitplanes",
+          "frame_count": 36,
+          "lzfse_frames": 36,
+          "aligned_bytes_per_page_min_max": [
+            2277376,
+            2277376
+          ],
+          "sum_aligned_bytes": 2277376,
+          "sum_selected_payload": 2272048,
+          "actual_cache_ratio": 1.2970768184908226,
+          "at_32k_mean_page_ratio": 4.06893031084866,
+          "at_32k_range_if_each_page_repeats": [
+            4.06893031084866,
+            4.06893031084866
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "native-order",
+          "frame_count": 288,
+          "lzfse_frames": 36,
+          "aligned_bytes_per_page_min_max": [
+            2342912,
+            2342912
+          ],
+          "sum_aligned_bytes": 2342912,
+          "sum_selected_payload": 2336025,
+          "actual_cache_ratio": 1.2935593220338983,
+          "at_32k_mean_page_ratio": 3.9577534724552104,
+          "at_32k_range_if_each_page_repeats": [
+            3.9577534724552104,
+            3.9577534724552104
+          ]
+        },
+        {
+          "frame": "head",
+          "encoding": "gray-bitplanes",
+          "frame_count": 288,
+          "lzfse_frames": 280,
+          "aligned_bytes_per_page_min_max": [
+            2326528,
+            2326528
+          ],
+          "sum_aligned_bytes": 2326528,
+          "sum_selected_payload": 2323093,
+          "actual_cache_ratio": 1.294436906377205,
+          "at_32k_mean_page_ratio": 3.984974191281788,
+          "at_32k_range_if_each_page_repeats": [
+            3.984974191281788,
+            3.984974191281788
+          ]
+        }
+      ]
+    }
+  },
+  "archived_full_depth_check": {
+    "trace_sha256": "fdaf357b4d4229af15ea4c71125708fad31c89a62241362af7c9592114eeefb7",
+    "source_prompt_sha256": "725dc48c7c92c6b90b95af5628af8603bd4005ffca852caf002785517c7ad596",
+    "prefix_token_file_sha256": "725dc48c7c92c6b90b95af5628af8603bd4005ffca852caf002785517c7ad596",
+    "layers": 36,
+    "cold_pages": 1,
+    "native_payload_bytes": 2359296,
+    "trace_page_sha256": "c3650ff8b90c6561d5c4203f03ca5dd3bb5c57f8e97da40d922eadbaff4b7ed9",
+    "new_decoder_page_sha256": "c3650ff8b90c6561d5c4203f03ca5dd3bb5c57f8e97da40d922eadbaff4b7ed9",
+    "differing_bytes": 0,
+    "first_difference_byte": null,
+    "condition_aligned_bytes": [
+      2310144,
+      2277376,
+      2342912,
+      2326528
+    ],
+    "condition_projected_ratio_at_32k": [
+      4.012571941711907,
+      4.06893031084866,
+      3.9577534724552104,
+      3.984974191281788
+    ]
+  },
+  "historical_centered_layout": [
+    {
+      "model": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+      "n_tokens": 452,
+      "tokens_sha": "74b2e1c0776025d9f1836156ef99ae66c0e3ca3dd805a9923064ff94263e19c5",
+      "physical_layers": 6,
+      "kv_heads_per_layer": 2,
+      "capture_sha256": "fbed4dd1267b991f80391256c1308d36f265fa409b08a8bb6ac7156f627fd9f6",
+      "source_record_sha256": "97b46b2452dfdef42b1598bc77a782d39edc689dced4a73e06c57a343db161b6",
+      "layout": "centered standard QJL",
+      "at_32k_ratio_by_condition": [
+        3.930902111324376,
+        4.279296534912067,
+        3.930902111324376,
+        4.279296534912067
+      ],
+      "pages": 5
+    },
+    {
+      "model": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "n_tokens": 452,
+      "tokens_sha": "74b2e1c0776025d9f1836156ef99ae66c0e3ca3dd805a9923064ff94263e19c5",
+      "physical_layers": 8,
+      "kv_heads_per_layer": 4,
+      "capture_sha256": "98c8b249457e5a836dfe6a235a41e2133ea32483200cd7cc65217a80c23fb0a6",
+      "source_record_sha256": "c1ae52f3cfa69b601580989f2ede2d39f358972a9c51c48d8ebea53080f642ed",
+      "layout": "centered standard QJL",
+      "at_32k_ratio_by_condition": [
+        4.054692816927551,
+        4.241702480194687,
+        4.054692816927551,
+        4.186533793279673
+      ],
+      "pages": 5
+    }
+  ],
+  "entropy_protocol": {
+    "date": "2026-12-06",
+    "question": "Can lossless coding exploit nonuniform 4-bit key and 3-bit value indices enough to justify an alternative to generic LZFSE frames?",
+    "layout": "tq3_5 corrected channel keys and corrected rotated values",
+    "conditions": [
+      "head-frame static byte rANS using exact page counts",
+      "same static coder after subtracting one earlier row per row modulo 16 or 8; choose the predecessor minimizing the sum of absolute key and value symbol differences; a raw row centered at 8 and 4 competes with all prior rows; first ties prefer raw then earliest prior row"
+    ],
+    "accounting": "4-byte frame size per head and end sentinel; explicit fallback encoding; codebook frequency tables and states, reference bytes, norms and FP16 metadata counted; use whole native page when shorter; 16KiB alignment and unchanged sink and hot tail",
+    "gates": "Prove bit-exact decoding and table handling in generated inputs before reading checkpoint pages; require 4.5x aligned 32K projections on full-depth short code and retrieval inputs before considering decoder work; elapsed time and GPU workspace are outside this screen."
+  },
+  "entropy_frames": {
+    "generated": {
+      "independent_entropy_decodes": 18,
+      "rejected_truncated_or_extra": 36,
+      "page_roundtrips": 18,
+      "source_sha256": "cbb134fb193aa7ac7b4b24798754c2632012d03ce9ef2f6c49dd9ecc10fde84d"
+    },
+    "tiny": {
+      "model": "model-5",
+      "prompt_hash": "ee1aa6d334e26b26ef26e831289afb5a403cdd2f0bb6510b05c6f14eec196a13",
+      "layers": 1,
+      "heads": 1,
+      "width": 256,
+      "pages": [
+        {
+          "input_sha256": "ea46b5b9ce45acfdc241bcf768b9c8f21b33d2613c4c8cfce88a13644f447be2",
+          "native_bytes": 16128,
+          "native_aligned": 16384,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 15386,
+              "bytes_after_fallback": 15386,
+              "aligned": 16384,
+              "head_frames": 1,
+              "entropy_coded": 1
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 15454,
+              "bytes_after_fallback": 15454,
+              "aligned": 16384,
+              "head_frames": 1,
+              "entropy_coded": 1
+            }
+          ]
+        },
+        {
+          "input_sha256": "19462e811c2355ca1120762f2542371fa6a1019f16a1c3e96a422082a414a4ce",
+          "native_bytes": 16128,
+          "native_aligned": 16384,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 15357,
+              "bytes_after_fallback": 15357,
+              "aligned": 16384,
+              "head_frames": 1,
+              "entropy_coded": 1
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 15413,
+              "bytes_after_fallback": 15413,
+              "aligned": 16384,
+              "head_frames": 1,
+              "entropy_coded": 1
+            }
+          ]
+        }
+      ],
+      "ratios_at_32k": [
+        3.925251557259224,
+        3.925251557259224
+      ]
+    },
+    "archived": {
+      "model": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "prompt_hash": "725dc48c7c92c6b90b95af5628af8603bd4005ffca852caf002785517c7ad596",
+      "layers": 36,
+      "heads": 8,
+      "width": 128,
+      "pages": [
+        {
+          "input_sha256": "c3650ff8b90c6561d5c4203f03ca5dd3bb5c57f8e97da40d922eadbaff4b7ed9",
+          "native_bytes": 2359296,
+          "native_aligned": 2359296,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 2274464,
+              "bytes_after_fallback": 2274464,
+              "aligned": 2277376,
+              "head_frames": 288,
+              "entropy_coded": 288
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 2107113,
+              "bytes_after_fallback": 2107113,
+              "aligned": 2113536,
+              "head_frames": 288,
+              "entropy_coded": 288
+            }
+          ]
+        }
+      ],
+      "ratios_at_32k": [
+        4.06893031084866,
+        4.376263188354183
+      ]
+    },
+    "code": {
+      "model": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "prompt_hash": "74b2e1c0776025d9f1836156ef99ae66c0e3ca3dd805a9923064ff94263e19c5",
+      "layers": 8,
+      "heads": 4,
+      "width": 256,
+      "pages": [
+        {
+          "input_sha256": "86e7b56aed97a9731c5c67662c4d781532d9faf0dd6c9b5b75cfa1644ee842e1",
+          "native_bytes": 516096,
+          "native_aligned": 524288,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 492514,
+              "bytes_after_fallback": 492514,
+              "aligned": 507904,
+              "head_frames": 32,
+              "entropy_coded": 32
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 472227,
+              "bytes_after_fallback": 472227,
+              "aligned": 475136,
+              "head_frames": 32,
+              "entropy_coded": 32
+            }
+          ]
+        },
+        {
+          "input_sha256": "e7118286741d618e778e19c2e221ce0fe506a9fbc96f32fdab43afb17fe1757d",
+          "native_bytes": 516096,
+          "native_aligned": 524288,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 492789,
+              "bytes_after_fallback": 492789,
+              "aligned": 507904,
+              "head_frames": 32,
+              "entropy_coded": 32
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 471501,
+              "bytes_after_fallback": 471501,
+              "aligned": 475136,
+              "head_frames": 32,
+              "entropy_coded": 32
+            }
+          ]
+        },
+        {
+          "input_sha256": "e031a37dad18bc9d16aecaab6413d214b75abf6259d3a8a9a434e34633fbf73a",
+          "native_bytes": 516096,
+          "native_aligned": 524288,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 492549,
+              "bytes_after_fallback": 492549,
+              "aligned": 507904,
+              "head_frames": 32,
+              "entropy_coded": 32
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 468051,
+              "bytes_after_fallback": 468051,
+              "aligned": 475136,
+              "head_frames": 32,
+              "entropy_coded": 32
+            }
+          ]
+        },
+        {
+          "input_sha256": "a7c6436c98c4da005dbae88a26f3f9b371ee796a96398ba45db2985eb730610e",
+          "native_bytes": 516096,
+          "native_aligned": 524288,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 492390,
+              "bytes_after_fallback": 492390,
+              "aligned": 507904,
+              "head_frames": 32,
+              "entropy_coded": 32
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 474688,
+              "bytes_after_fallback": 474688,
+              "aligned": 475136,
+              "head_frames": 32,
+              "entropy_coded": 32
+            }
+          ]
+        },
+        {
+          "input_sha256": "df7f5451140f16aac1c236133c22eb4d67ef617721e97adb037d60e980356dfb",
+          "native_bytes": 516096,
+          "native_aligned": 524288,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 492396,
+              "bytes_after_fallback": 492396,
+              "aligned": 507904,
+              "head_frames": 32,
+              "entropy_coded": 32
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 476105,
+              "bytes_after_fallback": 476105,
+              "aligned": 491520,
+              "head_frames": 32,
+              "entropy_coded": 32
+            }
+          ]
+        }
+      ],
+      "ratios_at_32k": [
+        4.054692816927551,
+        4.298344570664009
+      ]
+    },
+    "retrieval": {
+      "model": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "prompt_hash": "725dc48c7c92c6b90b95af5628af8603bd4005ffca852caf002785517c7ad596",
+      "layers": 36,
+      "heads": 8,
+      "width": 128,
+      "pages": [
+        {
+          "input_sha256": "c3650ff8b90c6561d5c4203f03ca5dd3bb5c57f8e97da40d922eadbaff4b7ed9",
+          "native_bytes": 2359296,
+          "native_aligned": 2359296,
+          "conditions": [
+            {
+              "predictor": false,
+              "framed_bytes": 2274464,
+              "bytes_after_fallback": 2274464,
+              "aligned": 2277376,
+              "head_frames": 288,
+              "entropy_coded": 288
+            },
+            {
+              "predictor": true,
+              "framed_bytes": 2107113,
+              "bytes_after_fallback": 2107113,
+              "aligned": 2113536,
+              "head_frames": 288,
+              "entropy_coded": 288
+            }
+          ]
+        }
+      ],
+      "ratios_at_32k": [
+        4.06893031084866,
+        4.376263188354183
+      ]
+    }
+  },
+  "storage_gate": {
+    "code": {
+      "best_lzfse_projection": 4.054692816927551,
+      "best_symbol_coder_projection": 4.298344570664009,
+      "either_meets_4_5": false
+    },
+    "retrieval": {
+      "best_lzfse_projection": 4.06893031084866,
+      "best_symbol_coder_projection": 4.376263188354183,
+      "either_meets_4_5": false
+    }
+  }
+}

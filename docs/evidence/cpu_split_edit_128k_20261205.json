@@ -1,0 +1,252 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "CPU generated-fixture correctness, historical edit prompt transport and independent cache-mode scoring",
+  "fixture": {
+    "seed": 5202,
+    "architectures": [
+      "Qwen3ForCausalLM"
+    ],
+    "model_type": "qwen3",
+    "vocab_size": 248320,
+    "hidden_size": 32,
+    "intermediate_size": 64,
+    "num_hidden_layers": 1,
+    "num_attention_heads": 1,
+    "num_key_value_heads": 1,
+    "hidden_act": "silu",
+    "rms_norm_eps": 1e-06,
+    "rope_theta": 500000.0,
+    "rope_scaling": null,
+    "max_position_embeddings": 132096,
+    "bos_token_id": 1,
+    "eos_token_id": 248044,
+    "tie_word_embeddings": false,
+    "torch_dtype": "bfloat16",
+    "quantization": {
+      "group_size": 32,
+      "bits": 4
+    },
+    "quantization_config": {
+      "group_size": 32,
+      "bits": 4
+    },
+    "head_dim": 64,
+    "attention_bias": false,
+    "use_sliding_window": false,
+    "sliding_window": null,
+    "max_window_layers": 1
+  },
+  "weights_sha256": "56b526f4458322e24b44a5061dab0ff3d63917b9e2453793f8b084967a4cc698",
+  "platform": "Apple M1, macOS 26.6.2 build 25G83, one native CPU thread",
+  "native_binary_sha256": "31dfbdd3fa6e4c89c6bdcdaa44cadb3ccd3926b2610d7b570f23c135a2debdd4",
+  "native_edit_runner_sha256": "b85b725f08eb8671b826968c60de5762af9466e67cce4c73496112be51cfc578",
+  "prefill_chunk": 128,
+  "answer_budget": 512,
+  "target_excerpt_range": [
+    115,
+    306
+  ],
+  "oracle": {
+    "implementation": "LlamaFamilyReference and PagedKvReference using post-RoPE keys. Full vocabulary at first differing greedy step on identical history.",
+    "rows": [
+      {
+        "prompt_tokens": 399,
+        "packed_mode": "tq3_5",
+        "first_different_output_index": 11,
+        "mode": "paged-f16",
+        "native_top": 111052,
+        "numpy_top": 111052,
+        "generated_top": 111052,
+        "alternative": 111206,
+        "numpy_gap_over_other": 0.04457664489746094,
+        "native_gap_over_other": 0.04458808898925781,
+        "relative_max_error": 3.2514251415705075e-06
+      },
+      {
+        "prompt_tokens": 399,
+        "packed_mode": "tq3_5",
+        "first_different_output_index": 11,
+        "mode": "tq3_5",
+        "native_top": 111206,
+        "numpy_top": 111206,
+        "generated_top": 111206,
+        "alternative": 111052,
+        "numpy_gap_over_other": 0.2731513977050781,
+        "native_gap_over_other": 0.2731342315673828,
+        "relative_max_error": 2.9552950309152948e-06
+      },
+      {
+        "prompt_tokens": 399,
+        "packed_mode": "tq2_5",
+        "first_different_output_index": 6,
+        "mode": "paged-f16",
+        "native_top": 131879,
+        "numpy_top": 131879,
+        "generated_top": 131879,
+        "alternative": 126685,
+        "numpy_gap_over_other": 0.622314453125,
+        "native_gap_over_other": 0.6222972869873047,
+        "relative_max_error": 8.142630463225942e-07
+      },
+      {
+        "prompt_tokens": 399,
+        "packed_mode": "tq2_5",
+        "first_different_output_index": 6,
+        "mode": "tq2_5",
+        "native_top": 126685,
+        "numpy_top": 126685,
+        "generated_top": 126685,
+        "alternative": 131879,
+        "numpy_gap_over_other": 0.2791099548339844,
+        "native_gap_over_other": 0.27910804748535156,
+        "relative_max_error": 5.537825700230314e-07
+      },
+      {
+        "prompt_tokens": 131072,
+        "packed_mode": "tq3_5",
+        "first_different_output_index": 23,
+        "mode": "paged-f16",
+        "native_top": 29837,
+        "numpy_top": 29837,
+        "generated_top": 29837,
+        "alternative": 16679,
+        "numpy_gap_over_other": 0.10529899597167969,
+        "native_gap_over_other": 0.10530281066894531,
+        "relative_max_error": 1.790437636373099e-06
+      },
+      {
+        "prompt_tokens": 131072,
+        "packed_mode": "tq3_5",
+        "first_different_output_index": 23,
+        "mode": "tq3_5",
+        "native_top": 16679,
+        "numpy_top": 16679,
+        "generated_top": 16679,
+        "alternative": 29837,
+        "numpy_gap_over_other": 0.19842910766601562,
+        "native_gap_over_other": 0.1983356475830078,
+        "relative_max_error": 3.217400444555096e-05
+      },
+      {
+        "prompt_tokens": 131072,
+        "packed_mode": "tq2_5",
+        "first_different_output_index": 10,
+        "mode": "paged-f16",
+        "native_top": 236192,
+        "numpy_top": 236192,
+        "generated_top": 236192,
+        "alternative": 1658,
+        "numpy_gap_over_other": 0.6443233489990234,
+        "native_gap_over_other": 0.6443347930908203,
+        "relative_max_error": 2.861726670744247e-06
+      },
+      {
+        "prompt_tokens": 131072,
+        "packed_mode": "tq2_5",
+        "first_different_output_index": 10,
+        "mode": "tq2_5",
+        "native_top": 1658,
+        "numpy_top": 1658,
+        "generated_top": 1658,
+        "alternative": 236192,
+        "numpy_gap_over_other": 0.024456024169921875,
+        "native_gap_over_other": 0.0243988037109375,
+        "relative_max_error": 1.7743161151884124e-05
+      }
+    ],
+    "max_relative_logit_error": 3.217400444555096e-05
+  },
+  "rows": [
+    {
+      "input_tokens": 399,
+      "mode": "paged-f16",
+      "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8",
+      "output_tokens": 512,
+      "distinct_output_ids": 415,
+      "greedy_prefix_match_with_paged_fp16": 512,
+      "packed_range_at_first_query": [
+        0,
+        0
+      ],
+      "target_excerpt_tokens_on_packed_pages": 0,
+      "mapped_fp16_bytes": 229376,
+      "raw_sha256": "063465062a1a0d335398929ddda32fd325d22a40902a4cc8934b3fa77afd0317"
+    },
+    {
+      "input_tokens": 399,
+      "mode": "tq2_5",
+      "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8",
+      "output_tokens": 512,
+      "distinct_output_ids": 443,
+      "greedy_prefix_match_with_paged_fp16": 6,
+      "packed_range_at_first_query": [
+        4,
+        260
+      ],
+      "target_excerpt_tokens_on_packed_pages": 145,
+      "mapped_fp16_bytes": 0,
+      "raw_sha256": "fc60702bd01c4328f71856330b58b5383fd25de60c286f7088cd96915cc98aea"
+    },
+    {
+      "input_tokens": 399,
+      "mode": "tq3_5",
+      "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8",
+      "output_tokens": 512,
+      "distinct_output_ids": 428,
+      "greedy_prefix_match_with_paged_fp16": 11,
+      "packed_range_at_first_query": [
+        4,
+        260
+      ],
+      "target_excerpt_tokens_on_packed_pages": 145,
+      "mapped_fp16_bytes": 0,
+      "raw_sha256": "75f2b56022c59e444b047a48d19a52b3259ce9d17e0dbcd9942d49411c8196f9"
+    },
+    {
+      "input_tokens": 131072,
+      "mode": "paged-f16",
+      "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4",
+      "output_tokens": 512,
+      "distinct_output_ids": 136,
+      "greedy_prefix_match_with_paged_fp16": 512,
+      "packed_range_at_first_query": [
+        0,
+        0
+      ],
+      "target_excerpt_tokens_on_packed_pages": 0,
+      "mapped_fp16_bytes": 33669120,
+      "raw_sha256": "b401db6e4fde80ecc830e96c2af10d9af8e705702bca7b8c4ecefb03af4ac443"
+    },
+    {
+      "input_tokens": 131072,
+      "mode": "tq2_5",
+      "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4",
+      "output_tokens": 512,
+      "distinct_output_ids": 295,
+      "greedy_prefix_match_with_paged_fp16": 10,
+      "packed_range_at_first_query": [
+        4,
+        130884
+      ],
+      "target_excerpt_tokens_on_packed_pages": 191,
+      "mapped_fp16_bytes": 0,
+      "raw_sha256": "9913e71e84f56ac98f530bbe30019f87c7523c0df478879ebcda035dd82edc21"
+    },
+    {
+      "input_tokens": 131072,
+      "mode": "tq3_5",
+      "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4",
+      "output_tokens": 512,
+      "distinct_output_ids": 216,
+      "greedy_prefix_match_with_paged_fp16": 23,
+      "packed_range_at_first_query": [
+        4,
+        130884
+      ],
+      "target_excerpt_tokens_on_packed_pages": 191,
+      "mapped_fp16_bytes": 0,
+      "raw_sha256": "c99ebb815c220ced1cf92579992aaefb7b5e224004ffa7337a45f996b6e220e3"
+    }
+  ],
+  "scope": "Random single-layer weights with the local Qwen3.5 4B tokenizer, the exact 399- and 131072-token historical inputs, and greedy generation. All six generated patches failed the historical file check. These rows exercise the runner and cache arithmetic."
+}

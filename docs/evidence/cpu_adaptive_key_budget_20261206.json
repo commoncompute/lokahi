@@ -1,0 +1,416 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "CPU arithmetic and frozen attention replay, projected allocation",
+  "decision": "Keep both reduced-key layouts out of the decoder. Both exceeded the predeclared attention error limit on the generated and full-depth retrieval prefixes.",
+  "protocol": {
+    "key_precision": "2.75 index bits per coordinate, with one 2-bit descriptor per group of eight coordinates per page per KV head",
+    "value_precision": "3-bit indices, float32 norm per row, FP16 correction per nonzero page channel",
+    "allocator": "Start every contiguous block of eight coordinates at two bits. Add one bit to the block with the largest reduction in sum(squared channel range)/(2^bits-1)^2. Maximum four bits; stable coordinate order breaks ties.",
+    "quality_screen": "Use all 16 final causal queries per prefix and keep other layer inputs frozen. Compare median rowwise relative L2 error against native FP16. Require at most 1.10 times corrected 4-key/3-value control in each of generated two-layer prefix, real 36-layer 212-token prefix and real 32K first layer before proposing decoder integration.",
+    "negative_control": "Allocate the same number of bits to the smallest expected reductions first.",
+    "allocation_screen": "4.5x or higher including normal 64-token alignment policy, 4-token sink, 128-token tail, final private rows, precision tags and existing full-precision metadata at 32768 for seven local checkpoints."
+  },
+  "followup_protocol": {
+    "change": "For the frozen 2.75-bit key and 3-bit value layout, reuse one uniform random offset per cold-page channel across its 64 keys. Subtract the rounding offset in the decoder. Fold this per-channel adjustment into the per-page query bias. Keep value correction unchanged.",
+    "comparison": "Use the same 1.10 times median FP16-relative attention error screen as the previous storage study. Also apply to 212-token historical edit and 1909-token Qwen3-VL video first-layer traces, held aside from allocator design. Use existing native FP16 outputs to verify the reference on all saved traces.",
+    "stochastic_fixture": "Verify scalar mean and variance over a 65536-point uniform offset grid against unbiased rounding with variance 1/12 in units of a bin. Fail if absolute mean exceeds 1/65536, or variance differs by more than 1e-7. Verify the page-wide query bias equation and compare deterministic 53-bit thresholds and packed codes on FP16 examples."
+  },
+  "generated_checks": {
+    "widths": [
+      64,
+      128,
+      256,
+      512
+    ],
+    "bits": [
+      2,
+      3,
+      4
+    ],
+    "seed_head_page_start": [
+      [
+        0,
+        0,
+        4
+      ],
+      [
+        1987,
+        3,
+        68
+      ],
+      [
+        3735928559,
+        2,
+        32516
+      ]
+    ],
+    "checks": "Exact integer threshold checks, recovery of per-block indices and width tags, constant coordinates, and independent NumPy 3/4-bit encoding. The subtractive version also checked the per-page query bias identity at each width.",
+    "subtractive_uniform_grid": [
+      {
+        "coordinate": 0.0,
+        "mean": 0.0,
+        "variance": 0.08333333331393078
+      },
+      {
+        "coordinate": 0.25,
+        "mean": 0.0,
+        "variance": 0.08333333331393078
+      },
+      {
+        "coordinate": 0.723,
+        "mean": 7.202148437572553e-06,
+        "variance": 0.08333333331393078
+      },
+      {
+        "coordinate": 1.0,
+        "mean": 0.0,
+        "variance": 0.08333333331393078
+      },
+      {
+        "coordinate": 2.9375,
+        "mean": 0.0,
+        "variance": 0.08333333331393078
+      },
+      {
+        "coordinate": 6.99999,
+        "mean": -5.258789062878577e-06,
+        "variance": 0.08333333331393078
+      },
+      {
+        "coordinate": 7.0,
+        "mean": 0.0,
+        "variance": 0.08333333331393078
+      }
+    ]
+  },
+  "allocation_projections": [
+    {
+      "model": "Qwen2.5-VL-3B-Instruct-4bit",
+      "revision": "46d4cf06a06ffc1a766c214174f9cbed2f45bcab",
+      "config_sha256": "7ed631bd2786d251cb38bd2a6a8a78c31bc1316f728bffa84b2d8954d3cfcd63",
+      "tokens": 32768,
+      "cold_pages": 509,
+      "key_code_bytes_per_page": 202752,
+      "value_code_bytes_per_page": 221184,
+      "precision_tag_bytes_per_page": 288,
+      "norm_bounds_correction_bytes_per_page": 73728,
+      "cold_aligned_bytes_per_page": 507904,
+      "hot_and_private_bytes": 7077888,
+      "fp16_equivalent_bytes": 1207959552,
+      "projected_ratio": 4.5480229473814076,
+      "corrected_4k3v_ratio": 3.930902111324376
+    },
+    {
+      "model": "Qwen2.5-VL-3B-Instruct-4bit",
+      "revision": "46d4cf06a06ffc1a766c214174f9cbed2f45bcab",
+      "config_sha256": "7ed631bd2786d251cb38bd2a6a8a78c31bc1316f728bffa84b2d8954d3cfcd63",
+      "tokens": 131072,
+      "cold_pages": 2045,
+      "key_code_bytes_per_page": 202752,
+      "value_code_bytes_per_page": 221184,
+      "precision_tag_bytes_per_page": 288,
+      "norm_bounds_correction_bytes_per_page": 73728,
+      "cold_aligned_bytes_per_page": 507904,
+      "hot_and_private_bytes": 7077888,
+      "fp16_equivalent_bytes": 4831838208,
+      "projected_ratio": 4.6204897613862475,
+      "corrected_4k3v_ratio": 3.982498784637822
+    },
+    {
+      "model": "Qwen3-4B-Instruct-2507-4bit",
+      "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "config_sha256": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+      "tokens": 32768,
+      "cold_pages": 509,
+      "key_code_bytes_per_page": 811008,
+      "value_code_bytes_per_page": 884736,
+      "precision_tag_bytes_per_page": 1152,
+      "norm_bounds_correction_bytes_per_page": 294912,
+      "cold_aligned_bytes_per_page": 1998848,
+      "hot_and_private_bytes": 28311552,
+      "fp16_equivalent_bytes": 4831838208,
+      "projected_ratio": 4.620562153354433,
+      "corrected_4k3v_ratio": 3.930902111324376
+    },
+    {
+      "model": "Qwen3-4B-Instruct-2507-4bit",
+      "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "config_sha256": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+      "tokens": 131072,
+      "cold_pages": 2045,
+      "key_code_bytes_per_page": 811008,
+      "value_code_bytes_per_page": 884736,
+      "precision_tag_bytes_per_page": 1152,
+      "norm_bounds_correction_bytes_per_page": 294912,
+      "cold_aligned_bytes_per_page": 1998848,
+      "hot_and_private_bytes": 28311552,
+      "fp16_equivalent_bytes": 19327352832,
+      "projected_ratio": 4.695714479058029,
+      "corrected_4k3v_ratio": 3.982498784637822
+    },
+    {
+      "model": "Qwen3-VL-2B-Instruct-4bit",
+      "revision": "9c4f5209e57b31f4b9dfba735de3fb983739c9cc",
+      "config_sha256": "6e992843f82cbaf02e8eae2f1c803f8a56f70951fa8a1f30fc1bf8d9ec2d7ec3",
+      "tokens": 32768,
+      "cold_pages": 509,
+      "key_code_bytes_per_page": 630784,
+      "value_code_bytes_per_page": 688128,
+      "precision_tag_bytes_per_page": 896,
+      "norm_bounds_correction_bytes_per_page": 229376,
+      "cold_aligned_bytes_per_page": 1556480,
+      "hot_and_private_bytes": 22020096,
+      "fp16_equivalent_bytes": 3758096384,
+      "projected_ratio": 4.615304130867824,
+      "corrected_4k3v_ratio": 3.930902111324376
+    },
+    {
+      "model": "Qwen3-VL-2B-Instruct-4bit",
+      "revision": "9c4f5209e57b31f4b9dfba735de3fb983739c9cc",
+      "config_sha256": "6e992843f82cbaf02e8eae2f1c803f8a56f70951fa8a1f30fc1bf8d9ec2d7ec3",
+      "tokens": 131072,
+      "cold_pages": 2045,
+      "key_code_bytes_per_page": 630784,
+      "value_code_bytes_per_page": 688128,
+      "precision_tag_bytes_per_page": 896,
+      "norm_bounds_correction_bytes_per_page": 229376,
+      "cold_aligned_bytes_per_page": 1556480,
+      "hot_and_private_bytes": 22020096,
+      "fp16_equivalent_bytes": 15032385536,
+      "projected_ratio": 4.690260148554077,
+      "corrected_4k3v_ratio": 3.982498784637822
+    },
+    {
+      "model": "Qwen3.5-0.8B-OptiQ-4bit",
+      "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+      "config_sha256": "b3427c819dd8a53bc9099afb52ec51c0907862770ca7d5ba02c0ae0bc1f31a72",
+      "tokens": 32768,
+      "cold_pages": 509,
+      "key_code_bytes_per_page": 67584,
+      "value_code_bytes_per_page": 73728,
+      "precision_tag_bytes_per_page": 96,
+      "norm_bounds_correction_bytes_per_page": 21504,
+      "cold_aligned_bytes_per_page": 163840,
+      "hot_and_private_bytes": 2359296,
+      "fp16_equivalent_bytes": 402653184,
+      "projected_ratio": 4.695452808559419,
+      "corrected_4k3v_ratio": 3.930902111324376
+    },
+    {
+      "model": "Qwen3.5-0.8B-OptiQ-4bit",
+      "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+      "config_sha256": "b3427c819dd8a53bc9099afb52ec51c0907862770ca7d5ba02c0ae0bc1f31a72",
+      "tokens": 131072,
+      "cold_pages": 2045,
+      "key_code_bytes_per_page": 67584,
+      "value_code_bytes_per_page": 73728,
+      "precision_tag_bytes_per_page": 96,
+      "norm_bounds_correction_bytes_per_page": 21504,
+      "cold_aligned_bytes_per_page": 163840,
+      "hot_and_private_bytes": 2359296,
+      "fp16_equivalent_bytes": 1610612736,
+      "projected_ratio": 4.77342915412256,
+      "corrected_4k3v_ratio": 3.982498784637822
+    },
+    {
+      "model": "Qwen3.5-4B-MLX-4bit",
+      "revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "config_sha256": "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa",
+      "tokens": 32768,
+      "cold_pages": 509,
+      "key_code_bytes_per_page": 180224,
+      "value_code_bytes_per_page": 196608,
+      "precision_tag_bytes_per_page": 256,
+      "norm_bounds_correction_bytes_per_page": 57344,
+      "cold_aligned_bytes_per_page": 442368,
+      "hot_and_private_bytes": 6291456,
+      "fp16_equivalent_bytes": 1073741824,
+      "projected_ratio": 4.639059956112409,
+      "corrected_4k3v_ratio": 3.930902111324376
+    },
+    {
+      "model": "Qwen3.5-4B-MLX-4bit",
+      "revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "config_sha256": "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa",
+      "tokens": 131072,
+      "cold_pages": 2045,
+      "key_code_bytes_per_page": 180224,
+      "value_code_bytes_per_page": 196608,
+      "precision_tag_bytes_per_page": 256,
+      "norm_bounds_correction_bytes_per_page": 57344,
+      "cold_aligned_bytes_per_page": 442368,
+      "hot_and_private_bytes": 6291456,
+      "fp16_equivalent_bytes": 4294967296,
+      "projected_ratio": 4.714904944333531,
+      "corrected_4k3v_ratio": 3.982498784637822
+    },
+    {
+      "model": "gemma-3-1b-it-qat-4bit",
+      "revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+      "config_sha256": "eb080baebedaa32151a71988721a64f0be067fc6cd7e20ca16ba11231f822533",
+      "tokens": 32768,
+      "cold_pages": 509,
+      "key_code_bytes_per_page": 146432,
+      "value_code_bytes_per_page": 159744,
+      "precision_tag_bytes_per_page": 208,
+      "norm_bounds_correction_bytes_per_page": 46592,
+      "cold_aligned_bytes_per_page": 360448,
+      "hot_and_private_bytes": 5120000,
+      "fp16_equivalent_bytes": 872415232,
+      "projected_ratio": 4.626037096564007,
+      "corrected_4k3v_ratio": 3.9307570221090318
+    },
+    {
+      "model": "gemma-3-1b-it-qat-4bit",
+      "revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+      "config_sha256": "eb080baebedaa32151a71988721a64f0be067fc6cd7e20ca16ba11231f822533",
+      "tokens": 131072,
+      "cold_pages": 2045,
+      "key_code_bytes_per_page": 146432,
+      "value_code_bytes_per_page": 159744,
+      "precision_tag_bytes_per_page": 208,
+      "norm_bounds_correction_bytes_per_page": 46592,
+      "cold_aligned_bytes_per_page": 360448,
+      "hot_and_private_bytes": 5120000,
+      "fp16_equivalent_bytes": 3489660928,
+      "projected_ratio": 4.701550687048176,
+      "corrected_4k3v_ratio": 3.9824615528443883
+    },
+    {
+      "model": "gemma-4-e2b-it-4bit",
+      "revision": "238767527555cb75a05732a84dff5d6ba0dd6809",
+      "config_sha256": "6397cb6eca41b911d1dcab74e17941351057bd759284052a2331918ff6f9246c",
+      "tokens": 32768,
+      "cold_pages": 509,
+      "key_code_bytes_per_page": 101376,
+      "value_code_bytes_per_page": 110592,
+      "precision_tag_bytes_per_page": 144,
+      "norm_bounds_correction_bytes_per_page": 31488,
+      "cold_aligned_bytes_per_page": 245760,
+      "hot_and_private_bytes": 3547136,
+      "fp16_equivalent_bytes": 603979776,
+      "projected_ratio": 4.695153792268993,
+      "corrected_4k3v_ratio": 3.9306925414511915
+    },
+    {
+      "model": "gemma-4-e2b-it-4bit",
+      "revision": "238767527555cb75a05732a84dff5d6ba0dd6809",
+      "config_sha256": "6397cb6eca41b911d1dcab74e17941351057bd759284052a2331918ff6f9246c",
+      "tokens": 131072,
+      "cold_pages": 2045,
+      "key_code_bytes_per_page": 101376,
+      "value_code_bytes_per_page": 110592,
+      "precision_tag_bytes_per_page": 144,
+      "norm_bounds_correction_bytes_per_page": 31488,
+      "cold_aligned_bytes_per_page": 245760,
+      "hot_and_private_bytes": 3547136,
+      "fp16_equivalent_bytes": 2415919104,
+      "projected_ratio": 4.773351892915527,
+      "corrected_4k3v_ratio": 3.9824450056040943
+    }
+  ],
+  "quality": [
+    {
+      "trace": "generated dense decoder, both layers",
+      "tokens": 212,
+      "rows": 32,
+      "trace_set_sha256": "f8567d2aeffc4dc39c341063119f3f5005fae38cab2dd1820267bd7dab4bba18",
+      "median_relative_l2_to_fp16": {
+        "4k3v": 0.1816916364568733,
+        "3k3v": 0.3196913077031942,
+        "range_only": 0.45441788300326663,
+        "subtractive_dither": 0.3824082738944915
+      },
+      "adaptive_to_control": 2.5010390784340157,
+      "subtractive_dither_to_control": 2.1047103837675034,
+      "passes_dither_screen": false,
+      "result_sha256": "3a376dd5da03bfa66ff2515296796b5cb254905d00f1e3c78874d67a7ddffdd6"
+    },
+    {
+      "trace": "Qwen3 4B retrieval, 36 layers",
+      "tokens": 212,
+      "rows": 576,
+      "trace_set_sha256": "fdaf357b4d4229af15ea4c71125708fad31c89a62241362af7c9592114eeefb7",
+      "median_relative_l2_to_fp16": {
+        "4k3v": 0.0378249640631947,
+        "3k3v": 0.06100517338196028,
+        "range_only": 0.0549984001463099,
+        "subtractive_dither": 0.045926219682875705
+      },
+      "adaptive_to_control": 1.4540238572182989,
+      "subtractive_dither_to_control": 1.2141774835832262,
+      "passes_dither_screen": false,
+      "result_sha256": "e81e444873b3ffa5f34346940ed06785d79b56b5ae519ad5aaf1e5fd69e11f5d"
+    },
+    {
+      "trace": "Qwen3 4B 32K retrieval, first layer",
+      "tokens": 32768,
+      "rows": 16,
+      "trace_set_sha256": "d544b7e481229a41cd93a383e3d75cb47babd3f10244bda385e4dabc045ce69d",
+      "median_relative_l2_to_fp16": {
+        "4k3v": 0.05015409132258167,
+        "3k3v": 0.05764309946729222,
+        "range_only": 0.05278627420691917,
+        "subtractive_dither": 0.05093311661782641
+      },
+      "adaptive_to_control": 1.0524819175250888,
+      "subtractive_dither_to_control": 1.0155326370132836,
+      "passes_dither_screen": true,
+      "result_sha256": "fd29587802cb4adbe6900122f5485c6f512268a5fb4e0e49aeb66484fd40cd07"
+    },
+    {
+      "trace": "Qwen3 4B edit, first layer",
+      "tokens": 212,
+      "rows": 16,
+      "trace_sha256": "df8d8cdd4a42a4a749f643a258ce558324a8b634284386d330545bdf7136c1f7",
+      "prompt_sha256": "4ebd5d0b3f3c86b340101699145b5cb6fce94fd14ee9f232d6e7a9c28f7421bd",
+      "cold_end": 68,
+      "max_fp16_oracle_absolute_error": 1.8792831507630225e-07,
+      "median_relative_l2_to_fp16": {
+        "4k3v": 0.011449516096409908,
+        "3k3v": 0.018130891091177916,
+        "range_only": 0.023755800082519145,
+        "subtractive_dither": 0.017846626409274275
+      },
+      "adaptive_to_control": 2.074830052421864,
+      "subtractive_dither_to_control": 1.5587232035832708,
+      "passes_dither_screen": false,
+      "result_sha256": "406e3a88afcffb76ca0bd70cd12f23b01886750da702aec54e1fd59ce0c16498"
+    },
+    {
+      "trace": "Qwen3-VL 2B video, first layer",
+      "tokens": 1909,
+      "rows": 16,
+      "trace_sha256": "746bfd7c28692713e42330b2d178870e09e93b27c352415f178cc8847b782489",
+      "prompt_sha256": "83f5b02dd71e973c80a2b9bdf71be4538df9ad75f76dc1693917e52872e1c768",
+      "cold_end": 1732,
+      "max_fp16_oracle_absolute_error": 3.590103486883489e-06,
+      "median_relative_l2_to_fp16": {
+        "4k3v": 0.012168491066297752,
+        "3k3v": 0.014041982213749141,
+        "range_only": 0.016110836513368226,
+        "subtractive_dither": 0.013560335114358103
+      },
+      "adaptive_to_control": 1.3239798119250235,
+      "subtractive_dither_to_control": 1.114380989432227,
+      "passes_dither_screen": false,
+      "result_sha256": "f5aadd760bba077da8536611999e52772c27cbbf5c2c51246eaf0553dc2e8d45"
+    }
+  ],
+  "metric": "Median across the final 16 causal queries per captured layer. Each row compares the concatenated output of all heads with FP16. Each layer receives its original FP16 checkpoint inputs.",
+  "limitations": [
+    "The storage projection includes alignment and retained FP16. It excludes a runtime decoder, transient workspace and DRAM traffic.",
+    "These screens measure local attention error on fixed inputs. No model generated an answer using either candidate.",
+    "Two first-layer traces were kept aside for this experiment. All traces came from previous project workloads."
+  ],
+  "references": [
+    "cpu_channel_value_correction_20261206.json",
+    "cpu_channel_layout_and_metal_tables_20261205.json"
+  ],
+  "source_sha256": {
+    "budget.py": "8c19884d563311b6576eb3b75dcb5a36f36eca5c74d6a2cbdc12789649286fff",
+    "dither.py": "57391121c37afa3eceb9604a607d8879580047945e17d52773e6f01a26a49d98",
+    "budget-protocol.json": "e05726e166ea4de91787bbbf74aa648a161c4f6c3029574e448ede4fe5998634",
+    "dither-protocol.json": "ce7c2d044ae14eb35aafd7f80efc9317114d362ef71e3008dccc4d1da522baac"
+  }
+}

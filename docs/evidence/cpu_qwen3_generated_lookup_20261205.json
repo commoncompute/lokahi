@@ -1,0 +1,547 @@
+{
+  "evidence_kind": "Generated decoder correctness on native CPU",
+  "model": "One Qwen3 decoder layer, one KV head of width 64, affine 4-bit synthetic weights",
+  "layout": "Isolated per-coordinate page key layout; CPU contiguous f16-mode control uses FP32 KV. All three runs use the same binary.",
+  "task": "The address A or B retrieves the payload RED or BLUE; absent address A returns UNKNOWN. One token encodes an address-payload pair. Three answers have different vocabulary IDs.",
+  "answer_ids": {
+    "RED": 11,
+    "BLUE": 12,
+    "UNKNOWN": 13
+  },
+  "prompt_lengths": [
+    536,
+    32768,
+    131072
+  ],
+  "checked_predictions": 36,
+  "oracle": "NumPy recomputes the two affected 64-token pages at their absolute positions. All other keys and values are zero and each contributes one to the softmax normalizer before stabilization. Compared to the full independent NumPy decoder at 536 tokens.",
+  "max_error_over_three_answer_score_gaps": 0.0007376670837402344,
+  "rows": [
+    {
+      "length": 536,
+      "case": "a-red",
+      "mode": "f16",
+      "answer": 11,
+      "max_gap_error": 0.0007357597351074219,
+      "raw_sha256": "cbc6582ea4993909b8538042e4804ac5c1aad2177ac26258f6bcda2e9a2aecac",
+      "packed": null
+    },
+    {
+      "length": 536,
+      "case": "a-red",
+      "mode": "tq2_5",
+      "answer": 11,
+      "max_gap_error": 2.86102294921875e-06,
+      "raw_sha256": "f8aeb1dcc15952a2cee13424e4a659c58a50264db96a2fd396646a8cc7782de1",
+      "packed": [
+        4,
+        388
+      ]
+    },
+    {
+      "length": 536,
+      "case": "a-red",
+      "mode": "tq3_5",
+      "answer": 11,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "f9f0ecae249e678f42bc7c9cb32cacd1e660b82ab96b0dc04438a5ae15cba74c",
+      "packed": [
+        4,
+        388
+      ]
+    },
+    {
+      "length": 536,
+      "case": "a-blue",
+      "mode": "f16",
+      "answer": 12,
+      "max_gap_error": 0.0007376670837402344,
+      "raw_sha256": "d35c50a39fbe0fa5b102bc0c3d6c0bbcb76d547afd996ad57837a94d00a4033b",
+      "packed": null
+    },
+    {
+      "length": 536,
+      "case": "a-blue",
+      "mode": "tq2_5",
+      "answer": 12,
+      "max_gap_error": 1.430511474609375e-06,
+      "raw_sha256": "4a98932844fbf40bfc162eb937bf5963e36cf1fb719c753689240a8a0b1da894",
+      "packed": [
+        4,
+        388
+      ]
+    },
+    {
+      "length": 536,
+      "case": "a-blue",
+      "mode": "tq3_5",
+      "answer": 12,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "db95974b388fa8a25762880de7e8f94157c3cf46a5793b43b56b4d8d1b978392",
+      "packed": [
+        4,
+        388
+      ]
+    },
+    {
+      "length": 536,
+      "case": "b-blue",
+      "mode": "f16",
+      "answer": 12,
+      "max_gap_error": 0.0007357597351074219,
+      "raw_sha256": "66a81f4e61c008a8e090a82129c2bdbba8ab84ae144e7772306a6b9c004e566e",
+      "packed": null
+    },
+    {
+      "length": 536,
+      "case": "b-blue",
+      "mode": "tq2_5",
+      "answer": 12,
+      "max_gap_error": 9.5367431640625e-07,
+      "raw_sha256": "60bb90c8da6330fb22feb62e7aee27c112b12f99ed12206776427ee199340aac",
+      "packed": [
+        4,
+        388
+      ]
+    },
+    {
+      "length": 536,
+      "case": "b-blue",
+      "mode": "tq3_5",
+      "answer": 12,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "c97e444a924e9c3725d99ae35bf8c6e20c96efb49f1f64cf1ff11f11b0e0e4ae",
+      "packed": [
+        4,
+        388
+      ]
+    },
+    {
+      "length": 536,
+      "case": "a-absent",
+      "mode": "f16",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "8eb1bfda6e354daa61407a4fa9e932841a42cc831697c074cad798d0506635e8",
+      "packed": null
+    },
+    {
+      "length": 536,
+      "case": "a-absent",
+      "mode": "tq2_5",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "8f3983fb05287b0d2b2c245dfd4dd83edc6eaaf26708c23330629f665fa45fbe",
+      "packed": [
+        4,
+        388
+      ]
+    },
+    {
+      "length": 536,
+      "case": "a-absent",
+      "mode": "tq3_5",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "b4b8731b79705ef3654522ed453decd70411ef26eb8cef6bb243940f3d5c4b4a",
+      "packed": [
+        4,
+        388
+      ]
+    },
+    {
+      "length": 32768,
+      "case": "a-red",
+      "mode": "f16",
+      "answer": 11,
+      "max_gap_error": 0.0007357597351074219,
+      "raw_sha256": "e60fb69f79528f002249132408d4bdf9a1f117faf4d3d68c3a69370c084dc6f0",
+      "packed": null
+    },
+    {
+      "length": 32768,
+      "case": "a-red",
+      "mode": "tq2_5",
+      "answer": 11,
+      "max_gap_error": 2.86102294921875e-06,
+      "raw_sha256": "2c2b7ef1ac3e26d07a0335003713cea44af374073f44e410dc9753e8d87810be",
+      "packed": [
+        4,
+        32580
+      ]
+    },
+    {
+      "length": 32768,
+      "case": "a-red",
+      "mode": "tq3_5",
+      "answer": 11,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "dc39e31f5f2989c81d3f39f71191ece29f3d24cc2317181795d28370bdb7f6ff",
+      "packed": [
+        4,
+        32580
+      ]
+    },
+    {
+      "length": 32768,
+      "case": "a-blue",
+      "mode": "f16",
+      "answer": 12,
+      "max_gap_error": 0.0007376670837402344,
+      "raw_sha256": "475b09d8761b6b9cda0b3a93509ec5cde80605e93b11fd002d15d568ade949c4",
+      "packed": null
+    },
+    {
+      "length": 32768,
+      "case": "a-blue",
+      "mode": "tq2_5",
+      "answer": 12,
+      "max_gap_error": 1.430511474609375e-06,
+      "raw_sha256": "e6945a4d77c2a6b93b5024db08599cac758832a00f7baf888a8eb91d64d5b79b",
+      "packed": [
+        4,
+        32580
+      ]
+    },
+    {
+      "length": 32768,
+      "case": "a-blue",
+      "mode": "tq3_5",
+      "answer": 12,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "b264df00f81f3ed8c17bc7bbdd792ef18cac80b9b36b4c981a0b9434d4688019",
+      "packed": [
+        4,
+        32580
+      ]
+    },
+    {
+      "length": 32768,
+      "case": "b-blue",
+      "mode": "f16",
+      "answer": 12,
+      "max_gap_error": 0.0007357597351074219,
+      "raw_sha256": "d2b85b06971fcef27c889d5efb960fed212dffb2525dc8d0c0a455f7348323a0",
+      "packed": null
+    },
+    {
+      "length": 32768,
+      "case": "b-blue",
+      "mode": "tq2_5",
+      "answer": 12,
+      "max_gap_error": 9.5367431640625e-07,
+      "raw_sha256": "6a4658f58c203d323cb78ed6c12769a0a258bb57ea954cdc5bd4619b00ec6f53",
+      "packed": [
+        4,
+        32580
+      ]
+    },
+    {
+      "length": 32768,
+      "case": "b-blue",
+      "mode": "tq3_5",
+      "answer": 12,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "00c6c867c33b054456b1df1edaba75f30c49a6f9caf13353c5b0296ebfca2309",
+      "packed": [
+        4,
+        32580
+      ]
+    },
+    {
+      "length": 32768,
+      "case": "a-absent",
+      "mode": "f16",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "9b429315ea88cb85332031f9b8c36783c8b76ab6f2e2cbed76d4cee5990406e5",
+      "packed": null
+    },
+    {
+      "length": 32768,
+      "case": "a-absent",
+      "mode": "tq2_5",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "c6754f2490010be4c7d3e2ecb30eef30653e4c8bac1721a32ab74fa961e1462c",
+      "packed": [
+        4,
+        32580
+      ]
+    },
+    {
+      "length": 32768,
+      "case": "a-absent",
+      "mode": "tq3_5",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "27a2ae3e681403d53e135611474f78fe828029185920988012db880d31d17b6b",
+      "packed": [
+        4,
+        32580
+      ]
+    },
+    {
+      "length": 131072,
+      "case": "a-red",
+      "mode": "f16",
+      "answer": 11,
+      "max_gap_error": 0.0007357597351074219,
+      "raw_sha256": "ab738688db24477bfbeb56b286f8fc0d1abc78c3a3169f04b37a47b6dc0e5d48",
+      "packed": null
+    },
+    {
+      "length": 131072,
+      "case": "a-red",
+      "mode": "tq2_5",
+      "answer": 11,
+      "max_gap_error": 2.86102294921875e-06,
+      "raw_sha256": "47a0b3db87c2be280e9081c6c8761dee29cbfa0822bc37409008100a056fa3ad",
+      "packed": [
+        4,
+        130884
+      ]
+    },
+    {
+      "length": 131072,
+      "case": "a-red",
+      "mode": "tq3_5",
+      "answer": 11,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "c18f6ab9f9c7780e88ec3ae25fb0b913906183dcd3d855faa4039b95280148b5",
+      "packed": [
+        4,
+        130884
+      ]
+    },
+    {
+      "length": 131072,
+      "case": "a-blue",
+      "mode": "f16",
+      "answer": 12,
+      "max_gap_error": 0.0007376670837402344,
+      "raw_sha256": "3cf11c6aa2fdc3b4a092c5022fbff364011fe465ac2ecfe2217a8233e2f48370",
+      "packed": null
+    },
+    {
+      "length": 131072,
+      "case": "a-blue",
+      "mode": "tq2_5",
+      "answer": 12,
+      "max_gap_error": 1.430511474609375e-06,
+      "raw_sha256": "594c55faa571c7efc18ea1510d9602b100593c220244909ecec667db5c7076fa",
+      "packed": [
+        4,
+        130884
+      ]
+    },
+    {
+      "length": 131072,
+      "case": "a-blue",
+      "mode": "tq3_5",
+      "answer": 12,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "d8ee3bb1369d7e7bf39f925c6d7fad7d436197512659bd7e1191d2779cd4e997",
+      "packed": [
+        4,
+        130884
+      ]
+    },
+    {
+      "length": 131072,
+      "case": "b-blue",
+      "mode": "f16",
+      "answer": 12,
+      "max_gap_error": 0.0007357597351074219,
+      "raw_sha256": "e2d98360863c419edc5c49047bf0582d39d4eb170384b983c2a19f9a532280c4",
+      "packed": null
+    },
+    {
+      "length": 131072,
+      "case": "b-blue",
+      "mode": "tq2_5",
+      "answer": 12,
+      "max_gap_error": 9.5367431640625e-07,
+      "raw_sha256": "7838b6ce4acca822eecdbd780e3280b1a550c901a6cbf0ea4f5060615b4e789c",
+      "packed": [
+        4,
+        130884
+      ]
+    },
+    {
+      "length": 131072,
+      "case": "b-blue",
+      "mode": "tq3_5",
+      "answer": 12,
+      "max_gap_error": 4.76837158203125e-07,
+      "raw_sha256": "634a74ef4e0497fa6199126b6bfd86cab72690a0c935c070bacdc6ecdbd4dedf",
+      "packed": [
+        4,
+        130884
+      ]
+    },
+    {
+      "length": 131072,
+      "case": "a-absent",
+      "mode": "f16",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "af7ff6ae6b28046d5bf11d20d83dac6b5f1ad182abc5af7adf70ffd8ac048759",
+      "packed": null
+    },
+    {
+      "length": 131072,
+      "case": "a-absent",
+      "mode": "tq2_5",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "afcf4fcdd59e4801fa6acf429ef648a80140242b7d5c1a1b593d2dcfb6e9046c",
+      "packed": [
+        4,
+        130884
+      ]
+    },
+    {
+      "length": 131072,
+      "case": "a-absent",
+      "mode": "tq3_5",
+      "answer": 13,
+      "max_gap_error": 2.384185791015625e-06,
+      "raw_sha256": "4e8d8aa63ce2bcb59a6b7277c2473ac3e926fd125a800f4d1ace27fde9d33c8a",
+      "packed": [
+        4,
+        130884
+      ]
+    }
+  ],
+  "memory": [
+    {
+      "length": 536,
+      "mode": "tq2_5",
+      "fp16_equivalent_bytes": 137216,
+      "resident_page_payload_bytes": 52224,
+      "resident_page_allocation_bytes": 147456,
+      "private_row_allocation_bytes": 5120
+    },
+    {
+      "length": 536,
+      "mode": "tq3_5",
+      "fp16_equivalent_bytes": 137216,
+      "resident_page_payload_bytes": 58368,
+      "resident_page_allocation_bytes": 147456,
+      "private_row_allocation_bytes": 5120
+    },
+    {
+      "length": 32768,
+      "mode": "tq2_5",
+      "fp16_equivalent_bytes": 8388608,
+      "resident_page_payload_bytes": 1597440,
+      "resident_page_allocation_bytes": 8388608,
+      "private_row_allocation_bytes": 15360
+    },
+    {
+      "length": 32768,
+      "mode": "tq3_5",
+      "fp16_equivalent_bytes": 8388608,
+      "resident_page_payload_bytes": 2118656,
+      "resident_page_allocation_bytes": 8388608,
+      "private_row_allocation_bytes": 15360
+    },
+    {
+      "length": 131072,
+      "mode": "tq2_5",
+      "fp16_equivalent_bytes": 33554432,
+      "resident_page_payload_bytes": 6316032,
+      "resident_page_allocation_bytes": 33554432,
+      "private_row_allocation_bytes": 15360
+    },
+    {
+      "length": 131072,
+      "mode": "tq3_5",
+      "fp16_equivalent_bytes": 33554432,
+      "resident_page_payload_bytes": 8410112,
+      "resident_page_allocation_bytes": 33554432,
+      "private_row_allocation_bytes": 15360
+    }
+  ],
+  "identities": {
+    "native_cli": "ccd3d35a0d9c6ab5eb486c4d49b08dbf2d3312243317395ca1212d17e363265f",
+    "generated_config": "5684734bc20e92405889adbf1c083a9f2794383c9b802a153d26057422e6e15b",
+    "generated_weights": "c503cf086c8bd749ca9996b56adebdaea0c8cb542a3542db64c70fd07c224aad",
+    "public_fixture": "0e08e43615dfda7c6ed3fb1c383942e894b881a9618365744dc7203b3c0a8195",
+    "oracle_driver": "00d05321835cc46a2ae6e57a8439a5e732b6d7a04913db33a79575aefa9c4b19",
+    "public_oracle_and_native_regression": "88d29273029d41c85d2e8d71d09c6aacc5a177f74849a7d22caa5b0e3f622ac7"
+  },
+  "real_32k_protocol": {
+    "original_prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+    "settings": {
+      "context": 32768,
+      "depth": 50,
+      "record": [
+        16361,
+        16379
+      ],
+      "prefill_chunk": 512,
+      "max_new": 16,
+      "layers_retained": 0,
+      "expected": "1883",
+      "modes": [
+        "f16",
+        "tq2_5",
+        "tq3_5"
+      ],
+      "timeout_seconds_per_mode": 14400
+    },
+    "protocol_sha256": "67daddb9e6ffc883b952a79b75cad1f2e9c36acc8b3a42db81344ba2ef4d3ce1",
+    "archived_answers": {
+      "f16": {
+        "tokens": [
+          16,
+          23,
+          23,
+          18,
+          151645
+        ],
+        "answer": "1883",
+        "correct": true,
+        "exact_token_parity_with_f16": true
+      },
+      "tq2_5": {
+        "tokens": [
+          785,
+          22901,
+          2038,
+          369,
+          44619,
+          3070,
+          2101,
+          38038,
+          24957,
+          220,
+          24,
+          16,
+          16,
+          334,
+          374,
+          3070
+        ],
+        "answer": "The verification code for depot **Alpine Delta 911** is **",
+        "correct": false,
+        "exact_token_parity_with_f16": false
+      },
+      "tq3_5": {
+        "tokens": [
+          16,
+          23,
+          23,
+          18,
+          151645
+        ],
+        "answer": "1883",
+        "correct": true,
+        "exact_token_parity_with_f16": true
+      }
+    },
+    "status": "Frozen, awaiting candidate Metal qualification and a free hardware slot"
+  }
+}

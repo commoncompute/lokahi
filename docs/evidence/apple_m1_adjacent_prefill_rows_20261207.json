@@ -1,0 +1,440 @@
+{
+  "chip": "Apple M1",
+  "macos_build": "25G83",
+  "memory_bytes": 17179869184,
+  "checkpoint": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+  "candidate": "Pair adjacent causal prefill rows at a fixed query head for channel keys. Mask the left and right softmax separately and suppress a duplicate output for an odd final row.",
+  "worker_sha256": [
+    "7515279bec0713b47cd7583dd1fdaac508d8518f384b9fc2fa9955da0167e403",
+    "7ea098b5d826b35e292ee8a6b2299d04ea65450509d7decc543874608d4af5a7"
+  ],
+  "shader_sha256": "b889da13523afe3847e3e5cfa1e81a06d22f3dd4c4baaa6ed8f5a8de7ce910a8",
+  "gates": [
+    {
+      "label": "generated",
+      "logits": 512,
+      "dispatches": 13,
+      "logit_sha256": "a0096f1202396d674949aa732b7357ce9999d0afec07d9dacfde96d37cfcc2fd",
+      "prompt_sha256": "a869e12d03db4492d5826156904d14b014d08539d65f55d0086ec02e0d70cbd0"
+    }
+  ],
+  "generated_replicas": [
+    {
+      "baseline": {
+        "n": 10,
+        "mean": 0.1101178875,
+        "median": 0.109527104,
+        "stddev": 0.002808898184709214,
+        "min": 0.106708791,
+        "max": 0.115236834,
+        "cv": 0.025508100895135805,
+        "p95": 0.115236834
+      },
+      "candidate": {
+        "n": 10,
+        "mean": 0.1106537834,
+        "median": 0.111227396,
+        "stddev": 0.0022488250587130677,
+        "min": 0.107480125,
+        "max": 0.113537125,
+        "cv": 0.020323074273780935,
+        "p95": 0.113537125
+      },
+      "paired_ratios": [
+        1.0345296319875552,
+        0.9769689483701653,
+        0.9928234731770176,
+        1.0215793648419085,
+        0.9964795146413582,
+        1.0310208115555137,
+        0.9816344033048702,
+        0.9544664355381555,
+        0.9686489897710745,
+        0.9956061620167658
+      ],
+      "geometric_ratio": 0.9950543640759222,
+      "lower": 0.9801307879168905,
+      "upper": 1.011909591367747,
+      "confidence": 0.95,
+      "method": "paired_log_ratio_percentile_bootstrap_2000_seed730"
+    },
+    {
+      "baseline": {
+        "n": 10,
+        "mean": 0.1089493542,
+        "median": 0.10945127099999999,
+        "stddev": 0.002339038325509668,
+        "min": 0.10572775,
+        "max": 0.1122675,
+        "cv": 0.02146904259033844,
+        "p95": 0.1122675
+      },
+      "candidate": {
+        "n": 10,
+        "mean": 0.1109045456,
+        "median": 0.1107440205,
+        "stddev": 0.003461102064786179,
+        "min": 0.1064545,
+        "max": 0.117954833,
+        "cv": 0.031207936934067194,
+        "p95": 0.117954833
+      },
+      "paired_ratios": [
+        0.9654370043607832,
+        0.9512803390888134,
+        0.9846873675085928,
+        1.0164475513649316,
+        0.9783653069466051,
+        0.9941106239083385,
+        0.9931731396981809,
+        0.9390656676187231,
+        1.0187675092371022,
+        0.9876099289426561
+      ],
+      "geometric_ratio": 0.9825921774443345,
+      "lower": 0.9667717516355614,
+      "upper": 0.9976906455833675,
+      "confidence": 0.95,
+      "method": "paired_log_ratio_percentile_bootstrap_2000_seed730"
+    }
+  ],
+  "generated_rows": [
+    {
+      "replica": 0,
+      "pair": -3,
+      "direct": 1,
+      "prefill_seconds": 0.107798833
+    },
+    {
+      "replica": 0,
+      "pair": -3,
+      "direct": 0,
+      "prefill_seconds": 0.110181458
+    },
+    {
+      "replica": 0,
+      "pair": -2,
+      "direct": 0,
+      "prefill_seconds": 0.109451125
+    },
+    {
+      "replica": 0,
+      "pair": -2,
+      "direct": 1,
+      "prefill_seconds": 0.110851958
+    },
+    {
+      "replica": 0,
+      "pair": -1,
+      "direct": 1,
+      "prefill_seconds": 0.1116695
+    },
+    {
+      "replica": 0,
+      "pair": -1,
+      "direct": 0,
+      "prefill_seconds": 0.112137125
+    },
+    {
+      "replica": 0,
+      "pair": 0,
+      "direct": 0,
+      "prefill_seconds": 0.11414375
+    },
+    {
+      "replica": 0,
+      "pair": 0,
+      "direct": 1,
+      "prefill_seconds": 0.110333959
+    },
+    {
+      "replica": 0,
+      "pair": 1,
+      "direct": 1,
+      "prefill_seconds": 0.112368208
+    },
+    {
+      "replica": 0,
+      "pair": 1,
+      "direct": 0,
+      "prefill_seconds": 0.10978025
+    },
+    {
+      "replica": 0,
+      "pair": 2,
+      "direct": 0,
+      "prefill_seconds": 0.106708791
+    },
+    {
+      "replica": 0,
+      "pair": 2,
+      "direct": 1,
+      "prefill_seconds": 0.107480125
+    },
+    {
+      "replica": 0,
+      "pair": 3,
+      "direct": 1,
+      "prefill_seconds": 0.112802625
+    },
+    {
+      "replica": 0,
+      "pair": 3,
+      "direct": 0,
+      "prefill_seconds": 0.115236834
+    },
+    {
+      "replica": 0,
+      "pair": 4,
+      "direct": 0,
+      "prefill_seconds": 0.107252834
+    },
+    {
+      "replica": 0,
+      "pair": 4,
+      "direct": 1,
+      "prefill_seconds": 0.10763175
+    },
+    {
+      "replica": 0,
+      "pair": 5,
+      "direct": 1,
+      "prefill_seconds": 0.108374792
+    },
+    {
+      "replica": 0,
+      "pair": 5,
+      "direct": 0,
+      "prefill_seconds": 0.111736666
+    },
+    {
+      "replica": 0,
+      "pair": 6,
+      "direct": 0,
+      "prefill_seconds": 0.110061667
+    },
+    {
+      "replica": 0,
+      "pair": 6,
+      "direct": 1,
+      "prefill_seconds": 0.112120833
+    },
+    {
+      "replica": 0,
+      "pair": 7,
+      "direct": 1,
+      "prefill_seconds": 0.113537125
+    },
+    {
+      "replica": 0,
+      "pair": 7,
+      "direct": 0,
+      "prefill_seconds": 0.108367375
+    },
+    {
+      "replica": 0,
+      "pair": 8,
+      "direct": 0,
+      "prefill_seconds": 0.10861675
+    },
+    {
+      "replica": 0,
+      "pair": 8,
+      "direct": 1,
+      "prefill_seconds": 0.112132208
+    },
+    {
+      "replica": 0,
+      "pair": 9,
+      "direct": 1,
+      "prefill_seconds": 0.109756209
+    },
+    {
+      "replica": 0,
+      "pair": 9,
+      "direct": 0,
+      "prefill_seconds": 0.109273958
+    },
+    {
+      "replica": 1,
+      "pair": -3,
+      "direct": 0,
+      "prefill_seconds": 0.111359958
+    },
+    {
+      "replica": 1,
+      "pair": -3,
+      "direct": 1,
+      "prefill_seconds": 0.112996584
+    },
+    {
+      "replica": 1,
+      "pair": -2,
+      "direct": 1,
+      "prefill_seconds": 0.109605792
+    },
+    {
+      "replica": 1,
+      "pair": -2,
+      "direct": 0,
+      "prefill_seconds": 0.105292167
+    },
+    {
+      "replica": 1,
+      "pair": -1,
+      "direct": 0,
+      "prefill_seconds": 0.104906125
+    },
+    {
+      "replica": 1,
+      "pair": -1,
+      "direct": 1,
+      "prefill_seconds": 0.110217542
+    },
+    {
+      "replica": 1,
+      "pair": 0,
+      "direct": 1,
+      "prefill_seconds": 0.111361875
+    },
+    {
+      "replica": 1,
+      "pair": 0,
+      "direct": 0,
+      "prefill_seconds": 0.107512875
+    },
+    {
+      "replica": 1,
+      "pair": 1,
+      "direct": 0,
+      "prefill_seconds": 0.109028459
+    },
+    {
+      "replica": 1,
+      "pair": 1,
+      "direct": 1,
+      "prefill_seconds": 0.114612333
+    },
+    {
+      "replica": 1,
+      "pair": 2,
+      "direct": 1,
+      "prefill_seconds": 0.111582708
+    },
+    {
+      "replica": 1,
+      "pair": 2,
+      "direct": 0,
+      "prefill_seconds": 0.109874083
+    },
+    {
+      "replica": 1,
+      "pair": 3,
+      "direct": 0,
+      "prefill_seconds": 0.111614708
+    },
+    {
+      "replica": 1,
+      "pair": 3,
+      "direct": 1,
+      "prefill_seconds": 0.109808625
+    },
+    {
+      "replica": 1,
+      "pair": 4,
+      "direct": 1,
+      "prefill_seconds": 0.109284333
+    },
+    {
+      "replica": 1,
+      "pair": 4,
+      "direct": 0,
+      "prefill_seconds": 0.10692
+    },
+    {
+      "replica": 1,
+      "pair": 5,
+      "direct": 0,
+      "prefill_seconds": 0.105871
+    },
+    {
+      "replica": 1,
+      "pair": 5,
+      "direct": 1,
+      "prefill_seconds": 0.106498208
+    },
+    {
+      "replica": 1,
+      "pair": 6,
+      "direct": 1,
+      "prefill_seconds": 0.1064545
+    },
+    {
+      "replica": 1,
+      "pair": 6,
+      "direct": 0,
+      "prefill_seconds": 0.10572775
+    },
+    {
+      "replica": 1,
+      "pair": 7,
+      "direct": 0,
+      "prefill_seconds": 0.110767334
+    },
+    {
+      "replica": 1,
+      "pair": 7,
+      "direct": 1,
+      "prefill_seconds": 0.117954833
+    },
+    {
+      "replica": 1,
+      "pair": 8,
+      "direct": 1,
+      "prefill_seconds": 0.110199333
+    },
+    {
+      "replica": 1,
+      "pair": 8,
+      "direct": 0,
+      "prefill_seconds": 0.1122675
+    },
+    {
+      "replica": 1,
+      "pair": 9,
+      "direct": 0,
+      "prefill_seconds": 0.109909833
+    },
+    {
+      "replica": 1,
+      "pair": 9,
+      "direct": 1,
+      "prefill_seconds": 0.111288708
+    }
+  ],
+  "real_profile": [],
+  "control": "Existing corrected paired-head multi-row kernel. Both arms use the same generated 1024-token dense checkpoint and 512-token chunks, FP32 projection inputs and tq2_5. Each arm generates one token per fresh process. Three warmup pairs then ten interleaved measured pairs per replica; initial order reversed on replication.",
+  "classification": "Generated-fixture correctness and physical M1 timing. No real model timing for this candidate.",
+  "generated_tests": "21 passed, 101 deselected in 6.25s",
+  "sliding_window_checks": [
+    {
+      "length": 393,
+      "prefill": 385,
+      "window": 191,
+      "chunk": 31,
+      "float32_logits": 4608,
+      "paired_dispatches": 13,
+      "sha256": "616ee472a7fb419d097442822c09311652ab9a70650977d8b12866ac10df1353"
+    },
+    {
+      "length": 394,
+      "prefill": 386,
+      "window": 191,
+      "chunk": 32,
+      "float32_logits": 4608,
+      "paired_dispatches": 9,
+      "sha256": "92d11fce7b262f45d94b8ac18a48c62cfe6e12d75bf78925ce3dd6267309dd85"
+    }
+  ],
+  "candidate_patch": "--- a/native/engine/src/metal/metal_paged_kv.mm\n+++ b/native/engine/src/metal/metal_paged_kv.mm\n@@ -574,7 +574,9 @@\n       else if (rows == 1) ++matrix_single_;\n       else ++matrix_multi_;\n       [enc setComputePipelineState:paired ? paired_splits_[width / 128] : matrix_splits_[width / 128]];\n-      const size_t groups = paired ? group_queries / 2 : (group_queries + 7) / 8;\n+      const size_t groups = paired && channel_keys_ && rows > 1\n+          ? ((rows + 1) / 2) * (heads / layout.heads)\n+          : (paired ? group_queries / 2 : (group_queries + 7) / 8);\n       [enc dispatchThreadgroups:MTLSizeMake(layout.heads, groups, matrix_count)\n           threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];\n     }\n--- a/native/engine/src/metal/turboquant_attention.metal\n+++ b/native/engine/src/metal/turboquant_attention.metal\n@@ -1070,29 +1070,38 @@\n   constant PageAttention& p = split.attention;\n   constexpr uint blocks = Width / 32, levels = (1u << (Bits + 1)) - 1;\n   const uint kv = group.x;\n-  const PairedQuery pair = paired_query(split, group);\n+  const bool rows = split.rows > 1;\n+  const uint repeats = p.heads / p.kv_heads;\n+  const uint row = rows ? 2 * (group.y / repeats) : 0;\n+  const uint head = kv * repeats + (rows ? group.y % repeats : 2 * group.y);\n+  const bool has_second = !rows || row + 1 < split.rows;\n+  const uint position = p.query_pos + row;\n+  const uint second_position = position + uint(rows && has_second);\n+  const size_t first_item = size_t(row) * p.heads + head;\n+  const uint stride = rows ? (has_second ? p.heads : 0u) : 1u;\n   const uint s = split.matrix_begin + group.z;\n-  const uint first_visible = pair.position + 1 > p.window ? pair.position + 1 - p.window : 0;\n+  const uint first_visible = position + 1 > p.window ? position + 1 - p.window : 0;\n+  const uint second_visible = second_position + 1 > p.window ? second_position + 1 - p.window : 0;\n   const bool sink = s == 0 && p.has_sinks != 0;\n-  float2 left = sink ? float2(sinks[pair.head], 1) : float2(-INFINITY, 0);\n-  float2 right = sink ? float2(sinks[pair.head + 1], 1) : float2(-INFINITY, 0);\n+  float2 left = sink ? float2(sinks[head], 1) : float2(-INFINITY, 0);\n+  float2 right = sink ? float2(sinks[head + uint(!rows)], 1) : float2(-INFINITY, 0);\n   float2 rotated[blocks] = {};\n #ifdef LOKAHI_VALUE_CORRECTION\n   float2 raw[blocks] = {};\n #endif\n-  query += pair.item * Width;\n+  query += first_item * Width;\n   const uint begin = split.first_page + s * split.pages_per_split;\n   const uint end = min(split.page_end, begin + split.pages_per_split);\n   for (uint page = begin; page < end; ++page) {\n     const AttentionPage tile = pages[page];\n     const uint lo = max(first_visible, tile.first);\n-    const uint hi = min(pair.position + 1, tile.first + tile.tokens);\n+    const uint hi = min(second_position + 1, tile.first + tile.tokens);\n     if (lo >= hi) continue;\n     const device half* low = reinterpret_cast<const device half*>(tile.data + p.center_offset) + 2 * kv * Width;\n     float2 bias(0), scaled_q[blocks];\n     for (uint i = 0; i < blocks; ++i) {\n       const uint d = 32 * i + lane;\n-      const float2 q(query[d], query[Width + d]);\n+      const float2 q(query[d], query[size_t(stride) * Width + d]);\n       bias += q * float(low[d]);\n       scaled_q[i] = q * ((float(low[Width + d]) - float(low[d])) / float(levels));\n     }\n@@ -1108,7 +1117,8 @@\n         dot += scaled_q[i] * float(packed_code(key, 32 * i + lane, Bits + 1));\n       float2 score = (float2(simd_sum(dot.x), simd_sum(dot.y)) + bias) * p.scale;\n       if (p.cap > 0) score = precise::tanh(score / p.cap) * p.cap;\n-      const float2 a = paged_step(score.x, left), b = paged_step(score.y, right);\n+      const float2 a = j <= position ? paged_step(score.x, left) : float2(1, 0);\n+      const float2 b = j >= second_visible ? paged_step(score.y, right) : float2(1, 0);\n       const float2 prior(a.x, b.x), weight(a.y, b.y);\n       const device uchar* value = key + p.key_bytes;\n       const float norm = packed_scale(value);\n@@ -1140,7 +1150,8 @@\n   fold_value_correction(raw, rotated, centers + (1u << Bits), lane, Width);\n #endif\n   for (uint member = 0; member < 2; ++member) {\n-    const size_t item = pair.item + member, slot = item * split.value_vectors + s;\n+    if (member && !has_second) break;\n+    const size_t item = first_item + member * stride, slot = item * split.value_vectors + s;\n     for (uint i = 0; i < blocks; ++i) sums[slot * Width + 32 * i + lane] = rotated[i][member];\n     if (lane == 0) moments[item * split.splits + s] = member == 0 ? left : right;\n   }\n"
+}

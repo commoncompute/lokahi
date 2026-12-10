@@ -1,0 +1,255 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "Generated CPU correctness and offline rescoring of archived M1 observations",
+  "benchmark": "32K Qwen3.5 4B fixed continuation comparing contiguous FP16 and packed KV on the Apple M1",
+  "runner_change": "The workspace timing runner added the optional channel-words switch after the bounded retrieval supervisor launched. The original runner and the newer runner were compared with that switch disabled.",
+  "generated_runner_replay": {
+    "pinned_sha256": "f2e9ba6f9b2fa7cab463591b749771b053fa955353706ae2ecbf8d32371e455a",
+    "workspace_sha256": "3f9fd01f10a3ede66adaf0b8e0e11747853a722710a239e20e45b61c0bfcdebb",
+    "worker_sha256": "0504719d22daca09e7d43f828dbfe68d47804179b26d9b3eb458a21032b76b35",
+    "fixture_prompt_sha256": "5d89a78b5644c7e8803bfc887a8239ae128220f2635d02ecbc10ce58b58055ed",
+    "rows": [
+      {
+        "mode": "tq2_5",
+        "replica": 0,
+        "matched": 73,
+        "raw_sha256": [
+          "dbca7b049009952bc8954ae61ad55f346314267c89f818f60b3bf4239e112dc4",
+          "a487707db4b3ef3b9fcb1091dcfdbe953d46abd4ba757678abd0cf34cd5b6d11"
+        ]
+      },
+      {
+        "mode": "tq3_5",
+        "replica": 0,
+        "matched": 74,
+        "raw_sha256": [
+          "600ab3f015d21f682c378d6eaf0daae6ece95516464fb48e5d5642a8aa96423b",
+          "424e6ae01616f993a742f3a7f9edff297da68aead9e39a4737da4bb4a6df980c"
+        ]
+      },
+      {
+        "mode": "tq2_5",
+        "replica": 1,
+        "matched": 73,
+        "raw_sha256": [
+          "49509714b79a218c45dd39458d9aab371c17c5689e549d0978b38376cadf71e8",
+          "c6452f20906008d4762c7486dc2f0a0e372d4d42027cf0337b16f04dc687500e"
+        ]
+      },
+      {
+        "mode": "tq3_5",
+        "replica": 1,
+        "matched": 74,
+        "raw_sha256": [
+          "1bc7987c1e82e00246c65eb69ea0303ad831b43906c5961e84e237bece404c93",
+          "6343518a55b36f922fa60d4d7c3ace9c98e12a8dea0a30864762b98de50a527d"
+        ]
+      }
+    ]
+  },
+  "archived_m1_rescore": {
+    "source": "apple_m1_128k_edit_retrieval_and_32k_matrix_20261206.json",
+    "chip": "Apple M1",
+    "os_build": "25G83",
+    "prefill": 32768,
+    "warmups": 3,
+    "interleaved_pairs": 10,
+    "timed_steps_per_arm_per_replica": 80,
+    "rows": [
+      {
+        "replica": 0,
+        "mode": "tq2_5",
+        "matched": 72,
+        "ratio": 0.5769047115132474,
+        "interval": [
+          0.5335940775924961,
+          0.6204738186595151
+        ],
+        "raw_sha256": "627b7c2dde584fcf396e394ea8d42cf6e626d2cdb0be0c873239a295b82a5369",
+        "summary_sha256": "88c31549c28eb8ff0e939affdd167b3c44743d12687e87ef11bfe356aa26711b",
+        "kernel": "scalar"
+      },
+      {
+        "replica": 0,
+        "mode": "tq3_5",
+        "matched": 74,
+        "ratio": 0.5759826892897341,
+        "interval": [
+          0.5407924109335386,
+          0.612706377804796
+        ],
+        "raw_sha256": "772e83f27507026a5c0f063df08070f1882d51812ca4495938d0029931167a5f",
+        "summary_sha256": "a5805cd6dc160e102898a67dd90a839c0c9cd6e2d973a942e72a7d0b6a4d0bda",
+        "kernel": "scalar"
+      },
+      {
+        "replica": 1,
+        "mode": "tq2_5",
+        "matched": 72,
+        "ratio": 0.5806168147473718,
+        "interval": [
+          0.5373372697152909,
+          0.628516010903041
+        ],
+        "raw_sha256": "1168531dd93ca6226588910cfc2b858bec1c27805c8287965922bc5665fdc985",
+        "summary_sha256": "2f9a4597f9dd4d2b5e5f864486ab669004ef85537c4f6b7e6ac5ab9158de93af",
+        "kernel": "scalar"
+      },
+      {
+        "replica": 1,
+        "mode": "tq3_5",
+        "matched": 74,
+        "ratio": 0.5820627647510266,
+        "interval": [
+          0.544865122395721,
+          0.621437805967959
+        ],
+        "raw_sha256": "2a1dd3040575b388c98e505047dda6d03f503b098d83e30f8aa78a3534c3f489",
+        "summary_sha256": "30d47c4ddb20feb1ebddbefe671fab57f0d67f18d0f3a337711553ff1464b1d6",
+        "kernel": "scalar"
+      },
+      {
+        "replica": 0,
+        "mode": "tq2_5",
+        "matched": 68,
+        "ratio": 0.3203041067202354,
+        "interval": [
+          0.2800595188756227,
+          0.35931917365916655
+        ],
+        "raw_sha256": "8ed117f3c573a6632457d62f27453f1a90867e36f3d0efa76b08a1f30a227e3b",
+        "summary_sha256": "584cf644b28e989f8d61223946d14887e91678f3537fa70705c222afb3b92857",
+        "kernel": "matrix"
+      },
+      {
+        "replica": 0,
+        "mode": "tq3_5",
+        "matched": 76,
+        "ratio": 0.30640041759717074,
+        "interval": [
+          0.2603084173445409,
+          0.3629855974003539
+        ],
+        "raw_sha256": "e15d5b8df4e25ecd713e454b3ddaceb3c7b899750da6bea886ded57b5962454d",
+        "summary_sha256": "57a8bc989d8799a4a3aba8c8331eb5388aeefbf38f955836dd16424d3f84806c",
+        "kernel": "matrix"
+      },
+      {
+        "replica": 1,
+        "mode": "tq2_5",
+        "matched": 68,
+        "ratio": 0.3337352780735778,
+        "interval": [
+          0.2954603531946437,
+          0.37296421434869115
+        ],
+        "raw_sha256": "1a9479627607c45b03e24dd288e43017f462c55965ffb62e575ee7a518d5f92f",
+        "summary_sha256": "1cd7226eb50f2620bdf66a9b05cdaf43a63cbb606212d4a7c9fa66b74eb5b23c",
+        "kernel": "matrix"
+      },
+      {
+        "replica": 1,
+        "mode": "tq3_5",
+        "matched": 76,
+        "ratio": 0.3247722259688876,
+        "interval": [
+          0.28886131751095584,
+          0.36846571634122327
+        ],
+        "raw_sha256": "ed18e6d15f6f0703b81619d5e280b3aa65fbd2083e28408f3c998bd1b92771e5",
+        "summary_sha256": "1afbf171bce846a8e996296c46d6d3b9d0edec150c9d9d1b6e6b026318d80ca9",
+        "kernel": "matrix"
+      }
+    ]
+  },
+  "new_worker_validation": {
+    "prefix": 256,
+    "timed_input_positions": [
+      268,
+      348
+    ],
+    "vocab_size": 288,
+    "token_sha256": "5d89a78b5644c7e8803bfc887a8239ae128220f2635d02ecbc10ce58b58055ed",
+    "worker_sha256": "2cf82bf75aab8fced6f32cec1efd27faea52f8933bb36336f38debb271c663e0",
+    "cli_sha256": "7a5a460a8534b194bd7ee0f7572ab9b9699ab6eb02433b6c34255ae27b469b54",
+    "model_config_sha256": "5291f097a93c8c9b42439cdeec6552cc6f2c59be3edc911a1467a4f6ab33f3af",
+    "weights_sha256": "c34ae7dee9b5661b0b31e1d94fc9701de1b7b111703f1847cc7fab915e1f4c32",
+    "negative_control_input_position": 268,
+    "rows": [
+      {
+        "mode": "tq2_5",
+        "replica": 0,
+        "layer_major": false,
+        "predictions_checked": 160,
+        "packed_matches_fp16": 76,
+        "raw_sha256": "6f90fc185672e53014fafa68d4ed5cd87d8cb9bc22138c6d3a5e7124b292a986"
+      },
+      {
+        "mode": "tq2_5",
+        "replica": 0,
+        "layer_major": true,
+        "predictions_checked": 160,
+        "packed_matches_fp16": 76,
+        "raw_sha256": "56c771277d87c2e3222c8f703afb4ebca02f2fe6deef94b4450647364d7ae357"
+      },
+      {
+        "mode": "tq2_5",
+        "replica": 1,
+        "layer_major": false,
+        "predictions_checked": 160,
+        "packed_matches_fp16": 76,
+        "raw_sha256": "e64933795daeb84cd7dcbe5f3bc1d90d0faf32ef19f39c7be7a07d0185a732ac"
+      },
+      {
+        "mode": "tq2_5",
+        "replica": 1,
+        "layer_major": true,
+        "predictions_checked": 160,
+        "packed_matches_fp16": 76,
+        "raw_sha256": "e7450def21d6f0dab0e2c642fac9e61bc9aa9e56ae56ae13123a93a4ad0c846c"
+      },
+      {
+        "mode": "tq3_5",
+        "replica": 0,
+        "layer_major": false,
+        "predictions_checked": 160,
+        "packed_matches_fp16": 79,
+        "raw_sha256": "0d76cec91e9e57ebb7af95dd03967d50529423c9c521d11a8945c8b82c790d84"
+      },
+      {
+        "mode": "tq3_5",
+        "replica": 0,
+        "layer_major": true,
+        "predictions_checked": 160,
+        "packed_matches_fp16": 79,
+        "raw_sha256": "934dba376e22d496986e689ea8d403ca34691e8331fd0fe76f9bbb36673bf609"
+      },
+      {
+        "mode": "tq3_5",
+        "replica": 1,
+        "layer_major": false,
+        "predictions_checked": 160,
+        "packed_matches_fp16": 79,
+        "raw_sha256": "b3a641d49a93c2c86b2b9e579f745b1293bc70a7d1ad3afae69cd94b299e6dc3"
+      },
+      {
+        "mode": "tq3_5",
+        "replica": 1,
+        "layer_major": true,
+        "predictions_checked": 160,
+        "packed_matches_fp16": 79,
+        "raw_sha256": "339c8d7de6f633b94ad21ff20035a25c6c41482aad8abda3af4afd45fc2fa975"
+      }
+    ]
+  },
+  "trace_definition": "Each top1_ids entry is the predicted next token at one timed position on the supplied continuation. Winners are read from logits after timing. Both model arms contribute 80 entries per run.",
+  "negative_control": "Changing a shared winner in both arms at the same position left the disagreement list and count unchanged. Full prediction IDs detected the change.",
+  "pending": "The scheduled corrected-value Metal timing run has yet to produce results. Its separate verifier expects the registered worker, model assets, input tokens, settings and one of the two replayed runner revisions, then recomputes each report with both scorers.",
+  "verification_inputs_sha256": {
+    "scoring.py": "6eeb73e22e7f92c6731641db598e9917dba800717db3cf1605b6f62c07be20dd",
+    "replay.py": "fa5cf6d9f212757c1ef7c11d3fb61971848969b88c2484166bbb11b0a47c4155",
+    "predictions.py": "21437cfbdfeafe03e5cdccaee91ae895d1013896d48447c089b2b8ea858e3b95",
+    "observe.py": "49921b6f6387d1a8bbe3eb0b3743b8be63bf1ec546adc823ad71840c1f4a17a8",
+    "watch-spec.json": "ad1d600347f017ba07e9299d6a27fd602cbc1786162cab07ae1404838eb6b3a2"
+  }
+}

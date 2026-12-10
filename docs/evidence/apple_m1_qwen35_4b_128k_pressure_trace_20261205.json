@@ -1,0 +1,135 @@
+{
+  "evidence_kind": "Hardware observation of an interrupted retrieval control and CPU correctness checks on generated weights",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83"
+  },
+  "hardware_case": {
+    "model": "Qwen3.5 4B 4-bit weights",
+    "prompt_tokens": 131072,
+    "task": "midpoint target present",
+    "kv": "file-backed paged FP16 with tiled Metal prefill",
+    "runs": 1,
+    "pressure_samples": 163,
+    "samples_with_valid_free_percent": 162,
+    "observed_free_percent_range": [
+      22,
+      50
+    ],
+    "last_valid_sample": {
+      "elapsed": 1302.4318735419947,
+      "memory_free_percent": 32
+    },
+    "final_sample": {
+      "elapsed": 1310.45877591701,
+      "footprint": 2537271040,
+      "rss": 631537664,
+      "admission_error": "current memory pressure is unsafe or unavailable"
+    },
+    "process_footprint_range_bytes": [
+      2535976704,
+      2538467008
+    ],
+    "final_free_percent": null,
+    "scored_answer": null,
+    "interpretation": "The original guard used the same error for a low percentage and a missing reading. Its final cause cannot be recovered from this trace.",
+    "raw_trace_sha256": "f129aedc758715e1147f3e19c594c5743e1f132a1f1d105e8730a824a0a80a01",
+    "start_sha256": "b0c9308eaf2d7af3199032432817982d0ddf4e955f92ab9d19923cfc77954b2e"
+  },
+  "trace_correctness": {
+    "backend": "CPU",
+    "weights": "generated tiny untied decoder",
+    "comparison": "identical generated token IDs against the earlier untraced decoder on the same historical prompts",
+    "cases": [
+      {
+        "prompt_length": 399,
+        "mode": "paged-f16",
+        "output_tokens": 512,
+        "exact_tokens_against_previous_binary": true,
+        "trace_samples": 4,
+        "last_completed": 399,
+        "first_completed": 128,
+        "raw_sha256": "ad33ee892b8f007b87da0faf158aa471c4882c5816e62ffb788723a2f09d48d5",
+        "trace_sha256": "9b0398992f95b4a7f597453cddc8114d7108928213821479c046cac261d43699",
+        "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8"
+      },
+      {
+        "prompt_length": 399,
+        "mode": "tq2_5",
+        "output_tokens": 512,
+        "exact_tokens_against_previous_binary": true,
+        "trace_samples": 6,
+        "last_completed": 399,
+        "first_completed": 128,
+        "raw_sha256": "5e09e1c2469a354041f91b142414faea03b369baba86f2396716b091cda84bb4",
+        "trace_sha256": "afdb758b11b88e8bbbdd888de466f6fa700a75b246bdbbb29da0b441b45cd044",
+        "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8"
+      },
+      {
+        "prompt_length": 399,
+        "mode": "tq3_5",
+        "output_tokens": 512,
+        "exact_tokens_against_previous_binary": true,
+        "trace_samples": 6,
+        "last_completed": 399,
+        "first_completed": 128,
+        "raw_sha256": "ba93d24bc5ee8700b5b40a208dbe2ff9b6f1aae4749c7dbb9751d61b75a88bbe",
+        "trace_sha256": "331127081b239baf3c821a078dd4ac6fcb3a2653deec9ac3062163f14fe5c224",
+        "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8"
+      },
+      {
+        "prompt_length": 131072,
+        "mode": "paged-f16",
+        "output_tokens": 512,
+        "exact_tokens_against_previous_binary": true,
+        "trace_samples": 1024,
+        "last_completed": 131072,
+        "first_completed": 128,
+        "raw_sha256": "1efe012c72fac708ba8c3c358b868ee33d409bdee02afe2acb7dacc9860d6ed8",
+        "trace_sha256": "169f5e8ae61a7ccd8b22f7bdc634872d69c3b40d435aee59f7015225706cb2cf",
+        "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4"
+      },
+      {
+        "prompt_length": 131072,
+        "mode": "tq2_5",
+        "output_tokens": 512,
+        "exact_tokens_against_previous_binary": true,
+        "trace_samples": 2047,
+        "last_completed": 131072,
+        "first_completed": 128,
+        "raw_sha256": "92c9efb8cef3b8bd9eebb450b97cda03e2d63aae41156f4106419dcc974319ac",
+        "trace_sha256": "23a283b5b1f25b4cc2a797b7a92374004f5f679e64978ce942cca413c981c9de",
+        "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4"
+      },
+      {
+        "prompt_length": 131072,
+        "mode": "tq3_5",
+        "output_tokens": 512,
+        "exact_tokens_against_previous_binary": true,
+        "trace_samples": 2047,
+        "last_completed": 131072,
+        "first_completed": 128,
+        "raw_sha256": "c97e807ad1e3b3ae53d0e98fd471258fea98128ea8180d43087f583ae13ce8e6",
+        "trace_sha256": "3dd174e5f0c09704c21c4a309679cd7ee7a42abde29f9b25c4feec2aaf0277ae",
+        "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4"
+      }
+    ],
+    "interruption_completed_prompt_tokens": 5376,
+    "traced_decoder_sha256": "1a2ec75b5259beccda17d84cae1d18681c8377b57761b15409410ac6c0627322",
+    "model_sha256": "56b526f4458322e24b44a5061dab0ff3d63917b9e2453793f8b084967a4cc698",
+    "generated_5_layer_contiguous_and_paged_fp16_vs_numpy": [
+      {
+        "mode": "f16",
+        "top": 488,
+        "flash": 0
+      },
+      {
+        "mode": "paged-f16",
+        "top": 488,
+        "flash": 0
+      }
+    ]
+  }
+}

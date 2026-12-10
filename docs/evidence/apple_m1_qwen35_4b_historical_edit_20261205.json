@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "Correctness audit of archived M1 Metal historical edit generations and the prepared 128K input",
+  "model": "mlx-community/Qwen3.5-4B-MLX-4bit",
+  "model_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+  "weights_sha256": "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db",
+  "fix": "0fd8aaec5f0d1b024f7d57d55c570c98ea6e8ab0",
+  "parent": "3360d86cc4e755cf4e49297f31fa376d6167b28d",
+  "target": "native/engine/src/metal/metal_vision.mm",
+  "generated_token_cap": 512,
+  "disable_thinking": true,
+  "prompt_variant": "Unrelated unified diff example, target lines 61\u201376, then distinct parent-revision sources and edit request.",
+  "inputs": [
+    {
+      "input_tokens": 399,
+      "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8",
+      "distinct_filler_files": 0,
+      "target_excerpt_token_range": [
+        115,
+        306
+      ]
+    },
+    {
+      "input_tokens": 16384,
+      "prompt_sha256": "eb4e7afb758c4742889f9ee0e8e700215b5a329fcd9285a15cc87e8e0ddd79c1",
+      "distinct_filler_files": 1,
+      "target_excerpt_token_range": [
+        115,
+        306
+      ]
+    },
+    {
+      "input_tokens": 131072,
+      "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4",
+      "distinct_filler_files": 13,
+      "target_excerpt_token_range": [
+        115,
+        306
+      ]
+    }
+  ],
+  "retokenization": "Transformers local tokenizer and Git parent blobs. All IDs compared.",
+  "file_check": "Decode saved output IDs with the checkpoint tokenizer. Apply the patch to a temporary Git index containing only the pinned parent file and compare stage, path, Git blob and mode.",
+  "metal_rows": [
+    {
+      "input_tokens": 399,
+      "mode": "f16",
+      "centered": false,
+      "output_tokens": 164,
+      "same_tokens_as_fp16": true,
+      "exact_file_match": true,
+      "matched_git_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+      "git_mode": "100644",
+      "native_binary_sha256": "45449769e39e6b44d9d115dbdaf0dfcb3ff44e91ec3ba5a42a3c29aa2d433945",
+      "raw_sha256": "1bedc93f64ffe1e9476e6c5a1ce9a6a990161ca3bbdffa4412114f1d24f784d8",
+      "response_sha256": "33d56c1a04acce5a23f97b67cfbbc6a0640a78c626c13e667ac00e275bbae68b"
+    },
+    {
+      "input_tokens": 399,
+      "mode": "paged-f16",
+      "centered": false,
+      "output_tokens": 164,
+      "same_tokens_as_fp16": true,
+      "exact_file_match": true,
+      "matched_git_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+      "git_mode": "100644",
+      "native_binary_sha256": "45449769e39e6b44d9d115dbdaf0dfcb3ff44e91ec3ba5a42a3c29aa2d433945",
+      "raw_sha256": "43b7355f5e33c34df863612409c2728868e5f8a86ffcd203f99554970faa21cb",
+      "response_sha256": "33d56c1a04acce5a23f97b67cfbbc6a0640a78c626c13e667ac00e275bbae68b"
+    },
+    {
+      "input_tokens": 399,
+      "mode": "tq3_5",
+      "centered": true,
+      "output_tokens": 169,
+      "same_tokens_as_fp16": false,
+      "exact_file_match": true,
+      "matched_git_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+      "git_mode": "100644",
+      "native_binary_sha256": "45449769e39e6b44d9d115dbdaf0dfcb3ff44e91ec3ba5a42a3c29aa2d433945",
+      "raw_sha256": "745c1afc1394156321ed0f620aca0f68458181b6f27d6235b0a8f11f6f7acb53",
+      "response_sha256": "8af57daa7d1d37af3b5aac50e3e5d3bb6626820763d61e63f7d64e8807c84cdc"
+    },
+    {
+      "input_tokens": 399,
+      "mode": "tq2_5",
+      "centered": true,
+      "output_tokens": 164,
+      "same_tokens_as_fp16": true,
+      "exact_file_match": true,
+      "matched_git_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+      "git_mode": "100644",
+      "native_binary_sha256": "45449769e39e6b44d9d115dbdaf0dfcb3ff44e91ec3ba5a42a3c29aa2d433945",
+      "raw_sha256": "116afcfc53e9731d46bc5b031e6155c7756fe2f5bcc11d60846ea369edd211b5",
+      "response_sha256": "33d56c1a04acce5a23f97b67cfbbc6a0640a78c626c13e667ac00e275bbae68b"
+    },
+    {
+      "input_tokens": 16384,
+      "mode": "f16",
+      "centered": false,
+      "output_tokens": 171,
+      "same_tokens_as_fp16": true,
+      "exact_file_match": true,
+      "matched_git_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+      "git_mode": "100644",
+      "native_binary_sha256": "1f7686f34b9f609f9efa84f4518862d468d71cfc795e6c3dc57583d2acd7752a",
+      "raw_sha256": "3a4f3de617d65fe3ca103c4b7069a896988929b5d66ea008846d82cc6f4dc8a2",
+      "response_sha256": "c6ef7192c8e99efa7fd3dbc18eb11267a70c7f0d21dc4ad2359df676417f771a"
+    },
+    {
+      "input_tokens": 16384,
+      "mode": "tq3_5",
+      "centered": true,
+      "output_tokens": 171,
+      "same_tokens_as_fp16": true,
+      "exact_file_match": true,
+      "matched_git_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+      "git_mode": "100644",
+      "native_binary_sha256": "1f7686f34b9f609f9efa84f4518862d468d71cfc795e6c3dc57583d2acd7752a",
+      "raw_sha256": "e0781f075544f765d774a1be3f640da548a9427aae2abdfba6e0f5ff7f71df18",
+      "response_sha256": "c6ef7192c8e99efa7fd3dbc18eb11267a70c7f0d21dc4ad2359df676417f771a"
+    },
+    {
+      "input_tokens": 16384,
+      "mode": "tq2_5",
+      "centered": true,
+      "output_tokens": 166,
+      "same_tokens_as_fp16": false,
+      "exact_file_match": true,
+      "matched_git_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+      "git_mode": "100644",
+      "native_binary_sha256": "1f7686f34b9f609f9efa84f4518862d468d71cfc795e6c3dc57583d2acd7752a",
+      "raw_sha256": "abe77f6809e7e31e431a61e05078a0567d07e8dbd70cfc1cf0b25bde4dd7ca12",
+      "response_sha256": "37cef8f5e9328219c603340bbe4ced5b7f4b013297fc497f5653f9f10adada8b"
+    }
+  ],
+  "scope": "399 and 16,384 tokens have real model generations. The 131,072-token row validates prompt construction only."
+}

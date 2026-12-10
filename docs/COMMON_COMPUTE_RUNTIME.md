@@ -297,7 +297,7 @@ which token step joins which batch.
 ## Model compatibility and specialization
 
 The catalog-to-engine contract and architecture-family matrix are canonical in
-[`MODEL_ADAPTIVE_ARCHITECTURE.md`](MODEL_ADAPTIVE_ARCHITECTURE.md). Common
+[`MODEL_ADAPTIVE_ARCHITECTURE.md`](architecture/MODEL_ADAPTIVE_ARCHITECTURE.md). Common
 Compute catalog status remains separate from Lōkahi compatibility and local
 hardware qualification.
 

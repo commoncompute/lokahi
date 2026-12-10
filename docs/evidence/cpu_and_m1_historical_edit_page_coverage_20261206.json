@@ -1,0 +1,375 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "Historical checkpoint correctness rescore and generated CPU correctness checks",
+  "target": {
+    "target": "native/engine/src/metal/metal_vision.mm",
+    "fix": "0fd8aaec5f0d1b024f7d57d55c570c98ea6e8ab0",
+    "parent": "3360d86cc4e755cf4e49297f31fa376d6167b28d"
+  },
+  "archived_m1": {
+    "model_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+    "model_weights_sha256": "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db",
+    "tokenizer_sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+    "rows": [
+      {
+        "prompt_tokens": 399,
+        "joined_text_reencoded_tokens": 399,
+        "verified_separately_tokenized_segments": 1,
+        "mode_from_manifest": "paged-f16",
+        "kv_page_layout": "standard",
+        "binary_reported_cache": null,
+        "output_tokens": 164,
+        "response_sha256": "33d56c1a04acce5a23f97b67cfbbc6a0640a78c626c13e667ac00e275bbae68b",
+        "raw_sha256": "2f896f62894a994c8b9643bc565f6e5afc33a8f57c0d28e22d614ba914170afc",
+        "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8",
+        "runner_sha256": "1a2ec75b5259beccda17d84cae1d18681c8377b57761b15409410ac6c0627322",
+        "trace_sha256": "439c248919322a8df4c62ab1ab23f4a47523dc7368969b6e5bf016a278cc0c54",
+        "hunk_context_token_range": [
+          155,
+          245
+        ],
+        "last_prefill_packed_token_range": [
+          0,
+          0
+        ],
+        "hunk_context_tokens_on_packed_pages": 0,
+        "resident_corrected_value_bytes": 0,
+        "new_line_verbatim_occurrences_in_prompt": 0,
+        "exact_patch_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+        "same_tokens_as_archived_fp16": true,
+        "same_binary_as_archived_fp16": true,
+        "git_file_mode": "100644"
+      },
+      {
+        "prompt_tokens": 131072,
+        "joined_text_reencoded_tokens": 131060,
+        "verified_separately_tokenized_segments": 15,
+        "mode_from_manifest": "paged-f16",
+        "kv_page_layout": "standard",
+        "binary_reported_cache": null,
+        "output_tokens": 164,
+        "response_sha256": "33d56c1a04acce5a23f97b67cfbbc6a0640a78c626c13e667ac00e275bbae68b",
+        "raw_sha256": "fae0824fd9df9fba51da6e46e3784e479b87c58ee862d288f911492f634cb6e0",
+        "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4",
+        "runner_sha256": "1a2ec75b5259beccda17d84cae1d18681c8377b57761b15409410ac6c0627322",
+        "trace_sha256": "fb3ed5ab5d67cb8fae88a07dc5b8da5f9640225f84b36d865779b600f97bfb40",
+        "hunk_context_token_range": [
+          155,
+          245
+        ],
+        "last_prefill_packed_token_range": [
+          0,
+          0
+        ],
+        "hunk_context_tokens_on_packed_pages": 0,
+        "resident_corrected_value_bytes": 0,
+        "new_line_verbatim_occurrences_in_prompt": 0,
+        "exact_patch_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+        "same_tokens_as_archived_fp16": true,
+        "same_binary_as_archived_fp16": true,
+        "git_file_mode": "100644"
+      },
+      {
+        "prompt_tokens": 399,
+        "joined_text_reencoded_tokens": 399,
+        "verified_separately_tokenized_segments": 1,
+        "mode_from_manifest": "tq2_5",
+        "kv_page_layout": "channel-keys-corrected-values",
+        "binary_reported_cache": null,
+        "output_tokens": 164,
+        "response_sha256": "33d56c1a04acce5a23f97b67cfbbc6a0640a78c626c13e667ac00e275bbae68b",
+        "raw_sha256": "7a28d85f75bb00926cbcfa948ba9e80868c2c4ae69a5e788a183ec2bb79355b6",
+        "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8",
+        "runner_sha256": "0b96a585aafeb3c93779b3425605d07bdc276864e6176b3ab8890ad18e70fab6",
+        "trace_sha256": "cf9808782bcfe56936a469f22a78ddd1e8358e1c55723b1a11410aa9a11a8e91",
+        "hunk_context_token_range": [
+          155,
+          245
+        ],
+        "last_prefill_packed_token_range": [
+          4,
+          260
+        ],
+        "hunk_context_tokens_on_packed_pages": 90,
+        "resident_corrected_value_bytes": 98304,
+        "new_line_verbatim_occurrences_in_prompt": 0,
+        "exact_patch_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+        "same_tokens_as_archived_fp16": true,
+        "same_binary_as_archived_fp16": false,
+        "git_file_mode": "100644"
+      },
+      {
+        "prompt_tokens": 399,
+        "joined_text_reencoded_tokens": 399,
+        "verified_separately_tokenized_segments": 1,
+        "mode_from_manifest": "tq3_5",
+        "kv_page_layout": "channel-keys-corrected-values",
+        "binary_reported_cache": null,
+        "output_tokens": 164,
+        "response_sha256": "33d56c1a04acce5a23f97b67cfbbc6a0640a78c626c13e667ac00e275bbae68b",
+        "raw_sha256": "6e8d4e211fbb06d0cb6978f0ea0333848fe17a05691692b1bbfa3a97b25b37d0",
+        "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8",
+        "runner_sha256": "0b96a585aafeb3c93779b3425605d07bdc276864e6176b3ab8890ad18e70fab6",
+        "trace_sha256": "464222d6966473e846dc7359f25a9c78e57b0cd4fc7e198d5a2707f4d03c0c64",
+        "hunk_context_token_range": [
+          155,
+          245
+        ],
+        "last_prefill_packed_token_range": [
+          4,
+          260
+        ],
+        "hunk_context_tokens_on_packed_pages": 90,
+        "resident_corrected_value_bytes": 98304,
+        "new_line_verbatim_occurrences_in_prompt": 0,
+        "exact_patch_blob": "f5d044920d454632ded6257ee06422f0b3235a85",
+        "same_tokens_as_archived_fp16": true,
+        "same_binary_as_archived_fp16": false,
+        "git_file_mode": "100644"
+      }
+    ]
+  },
+  "generated_cpu": {
+    "fixture": {
+      "old_rows": 248320,
+      "new_rows": 248077,
+      "trimmed": {
+        "lm_head.weight": [
+          248320,
+          4
+        ],
+        "model.embed_tokens.weight": [
+          248320,
+          4
+        ],
+        "lm_head.biases": [
+          248320,
+          1
+        ],
+        "lm_head.scales": [
+          248320,
+          1
+        ],
+        "model.embed_tokens.biases": [
+          248320,
+          1
+        ],
+        "model.embed_tokens.scales": [
+          248320,
+          1
+        ]
+      },
+      "original_weights_sha256": "56b526f4458322e24b44a5061dab0ff3d63917b9e2453793f8b084967a4cc698",
+      "weights_sha256": "2ebc9af7966983cb91b9947b386408404e4acce0be8775b3957385ae5892dcf8",
+      "tokenizer_sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4"
+    },
+    "prefill_chunk": 128,
+    "threads": 1,
+    "answer_budget": 512,
+    "repetitions": 1,
+    "runs": [
+      {
+        "prompt_sha256": "d750c28e8eed5b063b2ad9c9cf01cbb4754cafc10a8558bdaed862d3b65f82c8",
+        "prompt_tokens": 399,
+        "hunk_context_token_range": [
+          155,
+          245
+        ],
+        "model_revision": "tiny",
+        "runner_sha256": "3cc2a1eafc12cb7d15890bb159160188ad317e2670c802a222216c4cac37b382",
+        "tokenizer_sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+        "reference_kv_cache": "paged-f16",
+        "reference_raw_sha256": "448e5f4f982a23e569db1a6e2f06d2cc50e6913c95fb5cf197949ee4038b4ed6",
+        "reference_reported_kv_cache": "paged-f16",
+        "reference_exact_file_match": false,
+        "verified_decoded_responses": true,
+        "rows": [
+          {
+            "mode": "tq2_5",
+            "max_draft": 0,
+            "kv_page_layout": "channel-keys-corrected-values",
+            "reported_kv_cache": "tq2_5",
+            "last_prefill_packed_token_range": [
+              4,
+              260
+            ],
+            "hunk_context_tokens_on_packed_pages": 90,
+            "kv_center_keys": false,
+            "raw_sha256": "984e76d05d54e72e2494d0051e7dd08e8859804cafbae71f221360d350f168e9",
+            "exact_file_match": false,
+            "exact_tokens_with_reference": false
+          },
+          {
+            "mode": "tq3_5",
+            "max_draft": 0,
+            "kv_page_layout": "channel-keys-corrected-values",
+            "reported_kv_cache": "tq3_5",
+            "last_prefill_packed_token_range": [
+              4,
+              260
+            ],
+            "hunk_context_tokens_on_packed_pages": 90,
+            "kv_center_keys": false,
+            "raw_sha256": "1cd0e94bd3d7dfa3caea330fc36147ca914f9ab11ca9bc876bd2a8dd9e782992",
+            "exact_file_match": false,
+            "exact_tokens_with_reference": false
+          }
+        ],
+        "numpy_first_divergence": [
+          {
+            "prompt_tokens": 399,
+            "packed_mode": "tq2_5",
+            "first_different_output_index": 6,
+            "mode": "paged-f16",
+            "generated_top": 131879,
+            "numpy_top": 131879,
+            "other_mode_top": 126685,
+            "numpy_gap_over_other": 0.622314453125
+          },
+          {
+            "prompt_tokens": 399,
+            "packed_mode": "tq2_5",
+            "first_different_output_index": 6,
+            "mode": "tq2_5",
+            "generated_top": 126685,
+            "numpy_top": 126685,
+            "other_mode_top": 131879,
+            "numpy_gap_over_other": 0.597686767578125
+          },
+          {
+            "prompt_tokens": 399,
+            "packed_mode": "tq3_5",
+            "first_different_output_index": 6,
+            "mode": "paged-f16",
+            "generated_top": 131879,
+            "numpy_top": 131879,
+            "other_mode_top": 209829,
+            "numpy_gap_over_other": 0.33788108825683594
+          },
+          {
+            "prompt_tokens": 399,
+            "packed_mode": "tq3_5",
+            "first_different_output_index": 6,
+            "mode": "tq3_5",
+            "generated_top": 209829,
+            "numpy_top": 209829,
+            "other_mode_top": 131879,
+            "numpy_gap_over_other": 0.13945388793945312
+          }
+        ],
+        "generated_token_counts": {
+          "paged-f16": 512,
+          "tq2_5": 512,
+          "tq3_5": 512
+        }
+      },
+      {
+        "prompt_sha256": "9e46d7dd145c7835116d39d91d5543f5ae2df0160a019b669fb5383daef72fe4",
+        "prompt_tokens": 131072,
+        "hunk_context_token_range": [
+          155,
+          245
+        ],
+        "model_revision": "tiny",
+        "runner_sha256": "3cc2a1eafc12cb7d15890bb159160188ad317e2670c802a222216c4cac37b382",
+        "tokenizer_sha256": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+        "reference_kv_cache": "paged-f16",
+        "reference_raw_sha256": "a8a44fa408b004635a10145b5042f4d8439e16ad6f34cee75b72cde0221c06f6",
+        "reference_reported_kv_cache": "paged-f16",
+        "reference_exact_file_match": false,
+        "verified_decoded_responses": true,
+        "rows": [
+          {
+            "mode": "tq2_5",
+            "max_draft": 0,
+            "kv_page_layout": "channel-keys-corrected-values",
+            "reported_kv_cache": "tq2_5",
+            "last_prefill_packed_token_range": [
+              4,
+              130884
+            ],
+            "hunk_context_tokens_on_packed_pages": 90,
+            "kv_center_keys": false,
+            "raw_sha256": "0fbb85f5c13f0e8c2023a11ec8b1c26d5856860d198b110a7101eecd5e45b4c1",
+            "exact_file_match": false,
+            "exact_tokens_with_reference": false
+          },
+          {
+            "mode": "tq3_5",
+            "max_draft": 0,
+            "kv_page_layout": "channel-keys-corrected-values",
+            "reported_kv_cache": "tq3_5",
+            "last_prefill_packed_token_range": [
+              4,
+              130884
+            ],
+            "hunk_context_tokens_on_packed_pages": 90,
+            "kv_center_keys": false,
+            "raw_sha256": "b74f7a7a1bf9e8db78df870c726c942c2bfbdee04226804a03c0d070752cf6db",
+            "exact_file_match": false,
+            "exact_tokens_with_reference": false
+          }
+        ],
+        "numpy_first_divergence": [
+          {
+            "prompt_tokens": 131072,
+            "packed_mode": "tq2_5",
+            "first_different_output_index": 8,
+            "mode": "paged-f16",
+            "generated_top": 198063,
+            "numpy_top": 198063,
+            "other_mode_top": 201049,
+            "numpy_gap_over_other": 0.07163047790527344
+          },
+          {
+            "prompt_tokens": 131072,
+            "packed_mode": "tq2_5",
+            "first_different_output_index": 8,
+            "mode": "tq2_5",
+            "generated_top": 201049,
+            "numpy_top": 201049,
+            "other_mode_top": 198063,
+            "numpy_gap_over_other": 0.11824226379394531
+          },
+          {
+            "prompt_tokens": 131072,
+            "packed_mode": "tq3_5",
+            "first_different_output_index": 23,
+            "mode": "paged-f16",
+            "generated_top": 29837,
+            "numpy_top": 29837,
+            "other_mode_top": 16679,
+            "numpy_gap_over_other": 0.10529899597167969
+          },
+          {
+            "prompt_tokens": 131072,
+            "packed_mode": "tq3_5",
+            "first_different_output_index": 23,
+            "mode": "tq3_5",
+            "generated_top": 16679,
+            "numpy_top": 16679,
+            "other_mode_top": 29837,
+            "numpy_gap_over_other": 0.12255096435546875
+          }
+        ],
+        "generated_token_counts": {
+          "paged-f16": 512,
+          "tq2_5": 512,
+          "tq3_5": 512
+        }
+      }
+    ]
+  },
+  "sources_sha256": {
+    "benchmarks/compare_native_edit.py": "927771f6ad37c8520bae1b66d73be3e28f9955f548701350c7c2cc5568501ffa",
+    "benchmarks/benchmark_native_edit.py": "3a9a3d3ad76ca5e7772856daa9e30c818112d844640ba1cc79ca91828b88a7ce",
+    "native/engine/tools/lokahi_cli.cpp": "502e19e4af20ebdcdc936dc3c9f88158166db51c1e2259a0da6b706ac1e10c78",
+    "src/lokahi/oracles/turboquant.py": "20113e9593b91339fd34d48e28f8265f66879d5a0099014c36a15f1c42c31300"
+  },
+  "limitations": [
+    "Archived short Metal controls used different executable hashes for FP16 and packed. Their native generation records predate the cache-mode field.",
+    "The 128K archived checkpoint edit used paged FP16 only.",
+    "All three generated CPU modes failed the historical patch score. NumPy checks the first divergence on a shared prefix, one token per comparison.",
+    "The initial synthetic fixture emitted three output IDs outside the tokenizer vocabulary. The rerun used generated embedding and output matrices trimmed to the pinned vocabulary."
+  ]
+}

@@ -167,12 +167,12 @@ See [docs/COMMON_COMPUTE_RUNTIME.md](docs/COMMON_COMPUTE_RUNTIME.md) for the
 canonical ownership map, XPC protocol, adaptation loop, migration waves, and
 acceptance gates.
 
-See [docs/LOKAHI_ENGINE_ARCHITECTURE.md](docs/LOKAHI_ENGINE_ARCHITECTURE.md)
+See [docs/architecture/LOKAHI_ENGINE_ARCHITECTURE.md](docs/architecture/LOKAHI_ENGINE_ARCHITECTURE.md)
 for the high-detail internal engine design: modules and ownership, request and
 model state machines, continuous batching, KV and weight memory accounting,
 backend handoffs, failure recovery, evidence, and implementation order.
 
-See [docs/MODEL_ADAPTIVE_ARCHITECTURE.md](docs/MODEL_ADAPTIVE_ARCHITECTURE.md)
+See [docs/architecture/MODEL_ADAPTIVE_ARCHITECTURE.md](docs/architecture/MODEL_ADAPTIVE_ARCHITECTURE.md)
 for the capability-driven model manifest, Common Compute catalog bridge,
 architecture-family lowering, SoC placement policy, and first-class GPT-OSS
 20B/120B plan.
@@ -204,10 +204,10 @@ state machine, hardware profile, and explicit limitations.
 | Path | Purpose |
 |---|---|
 | `src/lokahi/backends/mlx_ops.py` | Chunked grouped-query attention and causal masking |
-| `src/lokahi/llama_mlx.py` | Custom Llama-family MLX adapter |
-| `src/lokahi/deepseek_mlx.py` | Custom DeepSeek-family MLX adapter scaffold |
-| `src/lokahi/mlx_kvcache.py` | In-memory and SSD-backed MLX KV cache |
-| `src/lokahi/generation.py` | Shared prefill and incremental decode loop |
+| `src/lokahi/legacy_mlx/llama_mlx.py` | Custom Llama-family MLX adapter |
+| `src/lokahi/legacy_mlx/deepseek_mlx.py` | Custom DeepSeek-family MLX adapter scaffold |
+| `src/lokahi/legacy_mlx/mlx_kvcache.py` | In-memory and SSD-backed MLX KV cache |
+| `src/lokahi/legacy_mlx/generation.py` | Shared prefill and incremental decode loop |
 | `src/lokahi/tracing.py` | Runtime-neutral tensor and operation trace records |
 | `src/lokahi/core/` | Runtime-neutral tensor, group, capability, and plan contracts |
 | `src/lokahi/core/model_manifest.py` | Versioned architecture, tokenizer, artifact, and model identity contracts |
@@ -229,15 +229,15 @@ state machine, hardware profile, and explicit limitations.
 | `docs/DYNAMIC_SSD_RESIDENCY.md` | Auto/full/paged weight policy, native Metal I/O path, and safe resizing |
 | `docs/AGENTIC_ENGINEERING.md` | Agent roles, evidence ladder, and integration gates |
 | `docs/COMMON_COMPUTE_RUNTIME.md` | Common Compute boundary, adaptive objective, and native-runtime roadmap |
-| `docs/LOKAHI_ENGINE_ARCHITECTURE.md` | Detailed Lōkahi engine modules, state machines, hot path, and build order |
-| `docs/MODEL_ADAPTIVE_ARCHITECTURE.md` | Dynamic model manifest, catalog bridge, family lowerings, and GPT-OSS design |
+| `docs/architecture/LOKAHI_ENGINE_ARCHITECTURE.md` | Detailed Lōkahi engine modules, state machines, hot path, and build order |
+| `docs/architecture/MODEL_ADAPTIVE_ARCHITECTURE.md` | Dynamic model manifest, catalog bridge, family lowerings, and GPT-OSS design |
 | `docs/COMMON_COMPUTE_MODEL_BENCHMARKS.md` | Pinned M1 model ladder, MLX-LM runner, and Darkbloom comparison boundary |
 | `integrations/commoncompute/lokahi-xpc/` | Swift XPC service wrapping the native engine's wire v1 service (`LokahiComputeServiceV1`) |
 | `integrations/commoncompute/lokahi-wire-v1/` | Portable v1 request/control/event/receipt contract, Swift reference types, golden fixtures, verifier, and integration gates |
-| `docs/WAVE1_EVIDENCE.md` | Local M1 CPU, Metal, and ANE evidence and limitations |
-| `docs/WAVE2_EVIDENCE.md` | Adaptive planner, weight pack, and direct-ANE projection proof |
-| `docs/WAVE3_EVIDENCE.md` | Callable ANE segment and pack-backed residency evidence |
-| `docs/WAVE4_EVIDENCE.md` | Strict model manifests, logical GPT-OSS KV planning, and Metal phase-program evidence |
+| `docs/evidence/WAVE1_EVIDENCE.md` | Local M1 CPU, Metal, and ANE evidence and limitations |
+| `docs/evidence/WAVE2_EVIDENCE.md` | Adaptive planner, weight pack, and direct-ANE projection proof |
+| `docs/evidence/WAVE3_EVIDENCE.md` | Callable ANE segment and pack-backed residency evidence |
+| `docs/evidence/WAVE4_EVIDENCE.md` | Strict model manifests, logical GPT-OSS KV planning, and Metal phase-program evidence |
 | `native/ane/` | Isolated private-runtime discovery and opt-in projection worker |
 | `native/metal/linear_projection_bench.mm` | Generated-fixture native CPU/direct-Metal projection benchmark |
 | `src/lokahi/backends/ane_executor.py` | Bounded fixed-shape ANE request client |

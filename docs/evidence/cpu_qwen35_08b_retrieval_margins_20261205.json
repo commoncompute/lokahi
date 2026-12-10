@@ -1,0 +1,419 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "CPU answer correctness on a real checkpoint and a matched 256-token prompt pair",
+  "model": "mlx-community/Qwen3.5-0.8B-OptiQ-4bit",
+  "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+  "model_sha256": {
+    "chat_template.jinja": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80",
+    "config.json": "b3427c819dd8a53bc9099afb52ec51c0907862770ca7d5ba02c0ae0bc1f31a72",
+    "generation_config.json": "f2130efdf66df1834aa4f7a6e48752e88a8dff41965739c6ffb2bb26c841615e",
+    "model.safetensors": "9bd244c6ab7154c2bca10f982e1bdcd32cb7b362985284de257f03effe411678",
+    "tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+    "tokenizer_config.json": "b2bed5e033438f09f22b0ce9522115b4807d9bbcc3b82bf23372cb74d93ed081"
+  },
+  "native_binary_sha256": "31dfbdd3fa6e4c89c6bdcdaa44cadb3ccd3926b2610d7b570f23c135a2debdd4",
+  "retrieval_runner_sha256": "7f79594023107e31619667f362e7f0baedc981eb65e6f2cf801b56e32e7e85f1",
+  "mlx_reference_sha256": "2deb2d09dcc5b508cce86ff5ae5bff6a95e348e68cb6323a9f543a45bf97d534",
+  "hardware": {
+    "chip": "Apple M1",
+    "macos_build": "25G83",
+    "native_threads": 2
+  },
+  "protocol": {
+    "context_tokens": 256,
+    "depth_percent": 10,
+    "prefill_chunk": 128,
+    "output_budget": 16,
+    "decoding": "greedy",
+    "template_flags": {
+      "enable_thinking": false
+    },
+    "fp16_tail_tokens": 128,
+    "retained_fp16_layers": 0,
+    "code_first_token_id": 16,
+    "unknown_first_token_id": 49649,
+    "metric": "log probability of first code token minus log probability of first UNKNOWN token, in nats",
+    "scoring": "whole decoded answer after trimming, with an independent check of IDs through the stop token"
+  },
+  "cases": [
+    {
+      "target_present": true,
+      "expected": "1883",
+      "prompt_sha256": "758d4b71e31c0f370ef9d45a7ee1ead5b0db5a81ccc67f2c6728aaf57d23a6fd",
+      "record_interval": [
+        29,
+        48
+      ],
+      "rows": [
+        {
+          "mode": "f16",
+          "key_centering": false,
+          "response": "1883",
+          "correct": true,
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 16,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.2944177789607856
+            },
+            {
+              "id": 49649,
+              "logit_gap_to_best": 9.15646743774414,
+              "log_probability": -9.450885216704926
+            }
+          ],
+          "log_odds_code_over_unknown": 9.15646743774414,
+          "raw_sha256": "b61380276c2a03587209d3416089c11397244fe289101cf22748ebac6ee4d3b9"
+        },
+        {
+          "mode": "mlx-fp16",
+          "key_centering": false,
+          "response": "1883",
+          "correct": true,
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 16,
+              "logit_gap_to_best": 0.0,
+              "log_probability": -0.2940504382012489
+            },
+            {
+              "id": 49649,
+              "logit_gap_to_best": 9.15625,
+              "log_probability": -9.450300438201248
+            }
+          ],
+          "log_odds_code_over_unknown": 9.15625,
+          "raw_sha256": "3b13ed2a5956437e69a28d90c5f1bf42b1ff409a24f51d15e27482c80f5c28cd",
+          "mlx_lm": "0.32.2",
+          "mlx": "0.32.4",
+          "attention_kv_dtype": "float16"
+        },
+        {
+          "mode": "tq2_5",
+          "key_centering": false,
+          "response": "5194",
+          "correct": false,
+          "tokens": [
+            20,
+            16,
+            24,
+            19,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": false,
+          "first_token_scores": [
+            {
+              "id": 20,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.4525424675089266
+            },
+            {
+              "id": 16,
+              "logit_gap_to_best": 1.1787528991699219,
+              "log_probability": -1.6312953666788486
+            },
+            {
+              "id": 49649,
+              "logit_gap_to_best": 8.545753479003906,
+              "log_probability": -8.998295946512833
+            }
+          ],
+          "log_odds_code_over_unknown": 7.367000579833984,
+          "raw_sha256": "4513e27e3e52a71eef6be481a140b6c90cd9fb1ff60b54a8d00e422eff8b2fc0",
+          "register_depots_with_returned_code": [
+            "00000"
+          ],
+          "quantized_layers": 6,
+          "record_tokens_on_packed_pages": 19,
+          "center_bytes": 0
+        },
+        {
+          "mode": "tq2_5",
+          "key_centering": true,
+          "response": "1883",
+          "correct": true,
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 16,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.4700553063643712
+            },
+            {
+              "id": 49649,
+              "logit_gap_to_best": 8.236495971679688,
+              "log_probability": -8.706551278044058
+            }
+          ],
+          "log_odds_code_over_unknown": 8.236495971679688,
+          "raw_sha256": "a8541e48990c5153220b0472215d96e2e2d780708e72e1740364219dff6b726c",
+          "quantized_layers": 6,
+          "record_tokens_on_packed_pages": 19,
+          "center_bytes": 12288
+        },
+        {
+          "mode": "tq3_5",
+          "key_centering": false,
+          "response": "1883",
+          "correct": true,
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 16,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.5621583275003458
+            },
+            {
+              "id": 49649,
+              "logit_gap_to_best": 10.445845603942871,
+              "log_probability": -11.008003931443216
+            }
+          ],
+          "log_odds_code_over_unknown": 10.445845603942871,
+          "raw_sha256": "3bfcfffda9a198949435d7ca9024a57aae7118410edf9b9a5f2286e650ef8838",
+          "quantized_layers": 6,
+          "record_tokens_on_packed_pages": 19,
+          "center_bytes": 0
+        },
+        {
+          "mode": "tq3_5",
+          "key_centering": true,
+          "response": "1883",
+          "correct": true,
+          "tokens": [
+            16,
+            23,
+            23,
+            18,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 16,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.31029428426149536
+            },
+            {
+              "id": 49649,
+              "logit_gap_to_best": 9.894099235534668,
+              "log_probability": -10.204393519796163
+            }
+          ],
+          "log_odds_code_over_unknown": 9.894099235534668,
+          "raw_sha256": "eb9f6a6d9192e6c5fad0c3caaaa71d2005aca48a708e46ede31c4b909d1e9b58",
+          "quantized_layers": 6,
+          "record_tokens_on_packed_pages": 19,
+          "center_bytes": 12288
+        }
+      ]
+    },
+    {
+      "target_present": false,
+      "expected": "UNKNOWN",
+      "prompt_sha256": "cc2d66591fac235a672db5b127d76cef67b0b043f99b08faa88214bf9e01705a",
+      "record_interval": [
+        29,
+        48
+      ],
+      "rows": [
+        {
+          "mode": "f16",
+          "key_centering": false,
+          "response": "UNKNOWN",
+          "correct": true,
+          "tokens": [
+            49649,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 49649,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.47276721302548225
+            },
+            {
+              "id": 16,
+              "logit_gap_to_best": 3.229310989379883,
+              "log_probability": -3.702078202405365
+            }
+          ],
+          "log_odds_code_over_unknown": -3.229310989379883,
+          "raw_sha256": "2ba1036a09b1c7041932d9a9ce7770c82c7708d6257565efa8a7c333b7164893"
+        },
+        {
+          "mode": "mlx-fp16",
+          "key_centering": false,
+          "response": "UNKNOWN",
+          "correct": true,
+          "tokens": [
+            49649,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 49649,
+              "logit_gap_to_best": 0.0,
+              "log_probability": -0.47024194194524027
+            },
+            {
+              "id": 16,
+              "logit_gap_to_best": 3.25,
+              "log_probability": -3.72024194194524
+            }
+          ],
+          "log_odds_code_over_unknown": -3.25,
+          "raw_sha256": "636e5f79aac1b98a6f3caf2f9c307313fee06751b89eb009d7cf003a62f15e4c",
+          "mlx_lm": "0.32.2",
+          "mlx": "0.32.4",
+          "attention_kv_dtype": "float16"
+        },
+        {
+          "mode": "tq2_5",
+          "key_centering": false,
+          "response": "UNKNOWN",
+          "correct": true,
+          "tokens": [
+            49649,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 49649,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.472132504955535
+            },
+            {
+              "id": 16,
+              "logit_gap_to_best": 3.6681175231933594,
+              "log_probability": -4.140250028148895
+            }
+          ],
+          "log_odds_code_over_unknown": -3.6681175231933594,
+          "raw_sha256": "da84d962403c778b2e7c1197d164118fae7bce4e1e6ef7df851b0a2c52cfa089",
+          "quantized_layers": 6,
+          "record_tokens_on_packed_pages": 19,
+          "center_bytes": 0
+        },
+        {
+          "mode": "tq2_5",
+          "key_centering": true,
+          "response": "UNKNOWN",
+          "correct": true,
+          "tokens": [
+            49649,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 49649,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.48271034223859705
+            },
+            {
+              "id": 16,
+              "logit_gap_to_best": 3.1945533752441406,
+              "log_probability": -3.6772637174827376
+            }
+          ],
+          "log_odds_code_over_unknown": -3.1945533752441406,
+          "raw_sha256": "2a144f8cfc8ed0f71e19628a1f8452c9a4b98ce3b2b4abc620e1db6246bf1398",
+          "quantized_layers": 6,
+          "record_tokens_on_packed_pages": 19,
+          "center_bytes": 6144
+        },
+        {
+          "mode": "tq3_5",
+          "key_centering": false,
+          "response": "UNKNOWN",
+          "correct": true,
+          "tokens": [
+            49649,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 49649,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.48302574112143826
+            },
+            {
+              "id": 16,
+              "logit_gap_to_best": 3.7160873413085938,
+              "log_probability": -4.199113082430032
+            }
+          ],
+          "log_odds_code_over_unknown": -3.7160873413085938,
+          "raw_sha256": "64f6c1395300154ac3ed6bda6738f7c9615943e9a13257e883965598a02691a9",
+          "quantized_layers": 6,
+          "record_tokens_on_packed_pages": 19,
+          "center_bytes": 0
+        },
+        {
+          "mode": "tq3_5",
+          "key_centering": true,
+          "response": "UNKNOWN",
+          "correct": true,
+          "tokens": [
+            49649,
+            248046
+          ],
+          "exact_tokens_with_archived_fp16": true,
+          "first_token_scores": [
+            {
+              "id": 49649,
+              "logit_gap_to_best": 0,
+              "log_probability": -0.4675892810745759
+            },
+            {
+              "id": 16,
+              "logit_gap_to_best": 3.0520381927490234,
+              "log_probability": -3.5196274738235993
+            }
+          ],
+          "log_odds_code_over_unknown": -3.0520381927490234,
+          "raw_sha256": "13335b9adac864783395696a204a3fb538127e935681fddf9d3f367583dae4a4",
+          "quantized_layers": 6,
+          "record_tokens_on_packed_pages": 19,
+          "center_bytes": 6144
+        }
+      ]
+    }
+  ],
+  "scope": "One register and renamed-record control. First-token log odds compare two candidates. Exact whole-answer scoring and token agreement are reported separately. Timing and long-context performance are outside this comparison."
+}

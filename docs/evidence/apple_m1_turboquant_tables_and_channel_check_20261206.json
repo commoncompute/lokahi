@@ -1,0 +1,211 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "Generated-fixture correctness on physical Apple Silicon and separate CPU emulation",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83"
+  },
+  "hardware_repetitions": 1,
+  "warmups": 0,
+  "measurement": "GPU attention output readback compared with the existing CPU and NumPy fixture expectations",
+  "file_hashes": {
+    "lokahi_kv_paged_metal_tests": "af6051be9a8d49566a2cc4b8075c5423ff17af24320fa4d7a8a30b513efde714",
+    "metal-pages": "37cd6639b34724aa75205ff752cad59513324e9525b2da7e9603639425898a05",
+    "cpu-golden.json": "e14d7d3f3da5de26a7cbc9912448436b7c22ee069e235705123fc8fb93394dd5",
+    "test_turboquant.py": "f87b37523ed7db33c4909897a56f968e67e8f570a3940f55131d00a2eb3f2e36",
+    "turboquant.py": "2b2d395dfa6e663702d67e18cbdf433332fd56479fb71c6e4cde667daa098f17",
+    "host-new.txt": "53427cbc0cba84e1a181b75a25b3b27f28c84072d2d70b905b162d38c4e8c9b5"
+  },
+  "existing_layout": {
+    "status": "passed",
+    "cases": {
+      "attention-fixture": {
+        "rows": 9,
+        "sha256": "7edb5e11bf5425dbd57ba70f429ee93397b6a2102a3dd2cfcfde63ec290c13e6",
+        "packed_shapes": [
+          [
+            64,
+            2
+          ],
+          [
+            64,
+            3
+          ],
+          [
+            128,
+            2
+          ],
+          [
+            128,
+            3
+          ],
+          [
+            256,
+            2
+          ],
+          [
+            256,
+            3
+          ],
+          [
+            512,
+            2
+          ],
+          [
+            512,
+            3
+          ]
+        ]
+      },
+      "centered-fixture": {
+        "rows": 13,
+        "sha256": "b8667de161254ff52cfcbd561dc8c785bd4a00bf55ca08e3568fc91eb0ba7f75",
+        "packed_shapes": [
+          [
+            64,
+            2
+          ],
+          [
+            64,
+            3
+          ],
+          [
+            64,
+            4
+          ],
+          [
+            128,
+            2
+          ],
+          [
+            128,
+            3
+          ],
+          [
+            128,
+            4
+          ],
+          [
+            256,
+            2
+          ],
+          [
+            256,
+            3
+          ],
+          [
+            256,
+            4
+          ],
+          [
+            512,
+            2
+          ],
+          [
+            512,
+            3
+          ],
+          [
+            512,
+            4
+          ]
+        ]
+      },
+      "orthogonal-fixture": {
+        "rows": 13,
+        "sha256": "25e889e1e0292aef05baaa0c3e56060ce5b7c49b8ee5678fc47c8650b3818a35",
+        "packed_shapes": [
+          [
+            64,
+            2
+          ],
+          [
+            64,
+            3
+          ],
+          [
+            64,
+            4
+          ],
+          [
+            128,
+            2
+          ],
+          [
+            128,
+            3
+          ],
+          [
+            128,
+            4
+          ],
+          [
+            256,
+            2
+          ],
+          [
+            256,
+            3
+          ],
+          [
+            256,
+            4
+          ],
+          [
+            512,
+            2
+          ],
+          [
+            512,
+            3
+          ],
+          [
+            512,
+            4
+          ]
+        ]
+      }
+    }
+  },
+  "experimental_channel_keys": {
+    "status": "failed",
+    "reason": {
+      "reason": "RuntimeError('native exit 1')"
+    },
+    "stderr": "attention outside CPU tolerance\n"
+  },
+  "cpu_emulation": {
+    "original_heads": 192,
+    "original_heads_outside_tolerance": 4,
+    "original_max_absolute_error": 0.00021193803970212532,
+    "attention_absolute_tolerance": 1e-05,
+    "proposed_repair": {
+      "integer_comparisons": 41161,
+      "shapes_checked": 12,
+      "refinements": 1328,
+      "original_misclassified_values": 4,
+      "corrected_misclassified_values": 0,
+      "worst_attention_error": 1.0585697112208692e-06,
+      "head_outputs": 192
+    },
+    "extreme_value_checks": {
+      "tested": 9568,
+      "widths": [
+        64,
+        128,
+        256,
+        512
+      ],
+      "bits": [
+        2,
+        3,
+        4
+      ],
+      "seed": 473901,
+      "cases": "Finite random FP16 binary patterns, zeros, minimum subnormals, maximum finite values and cancellation against arbitrary-precision integers."
+    }
+  },
+  "interpretation": "The initial GPU probe stopped at its first attention mismatch. The CPU replay identified a value-code boundary at width 512. The repaired implementation still requires GPU readback before running checkpoint comparisons."
+}

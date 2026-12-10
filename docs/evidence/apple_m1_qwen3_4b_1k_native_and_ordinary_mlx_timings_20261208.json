@@ -1,0 +1,106 @@
+{
+  "classification": "Descriptive timings from completed retrieval correctness runs, one generation per arm and prompt.",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "macos_build": "25G83"
+  },
+  "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "model_files_sha256": {
+    "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+    "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+    "generation_config.json": "835fffe355c9438e7a25be099b3fccaa98350b83451f9fd2d99512e74f1ade48",
+    "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+  },
+  "shape": {
+    "batch": 1,
+    "prompt_tokens": 1024,
+    "max_new_tokens": 16,
+    "weights": "4-bit Qwen3 4B Instruct 2507"
+  },
+  "protocol": {
+    "mlx_prefill_chunk": 128,
+    "native_prefill_chunk": 512,
+    "mlx_draft_tokens": 0,
+    "mlx_warmups": 0,
+    "native_warmups": "No warmup recorded for these scored rows.",
+    "mlx_boundary": "After model load through the final greedy token; includes progress logging.",
+    "native_boundary": "Native prompt prefill to the first token plus decode to the final token, excluding model load.",
+    "interpretation": "Separate runs, different chunk sizes, one timing per arm. A replicated interleaved speed comparison remains open."
+  },
+  "reference_files": {
+    "apple_m1_qwen3_4b_corrected_retrieval_pair_1k_20261207.json": "53f84cc5c38972025d82b510263c5c16671325cb8f1943413d771510a7065ba2",
+    "apple_m1_qwen3_4b_32k_layerwise_mlx_retrieval_20261207.json": "bc71216356c18503c73bda85365ba63c4d69a5a154ea6bc66035ed3a03f4bfaf"
+  },
+  "rows": {
+    "present": {
+      "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+      "response": "1883",
+      "tokens": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "mlx_ordinary_fp16": {
+        "generation_seconds": 4.438027125026565,
+        "raw_sha256": "4a6c7841a85da0ccb203005be59960257c17face2b95345030503134f718c108"
+      },
+      "native_metal": {
+        "f16": {
+          "prefill_seconds": 4.663060208,
+          "decode_seconds": 0.177332375,
+          "generation_seconds": 4.840392583,
+          "raw_sha256": "e47b722242d1b45c315e479153d19c85a7460045e96682c6e8347a4947bf2877"
+        },
+        "tq2_5": {
+          "prefill_seconds": 14.9914,
+          "decode_seconds": 0.27680925,
+          "generation_seconds": 15.26820925,
+          "raw_sha256": "780f7a3a6d4ba7d14bd4405051415a3a6e3f8ca834baa582099d69da9d7ab9eb"
+        },
+        "tq3_5": {
+          "prefill_seconds": 14.979546709,
+          "decode_seconds": 0.280796166,
+          "generation_seconds": 15.260342875,
+          "raw_sha256": "4aec39e2be5e9d750595a2fbd581bb9c195fd434f7f1b6a8085df4f69fb00e69"
+        }
+      }
+    },
+    "absent": {
+      "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+      "response": "UNKNOWN",
+      "tokens": [
+        51378,
+        151645
+      ],
+      "mlx_ordinary_fp16": {
+        "generation_seconds": 4.2145623749820516,
+        "raw_sha256": "5d0230a89893716e77d8cc157537b4e8e9db9ad4ff0927e8a0cbb89450de45c2"
+      },
+      "native_metal": {
+        "f16": {
+          "prefill_seconds": 4.545247333,
+          "decode_seconds": 0.04431675,
+          "generation_seconds": 4.589564083,
+          "raw_sha256": "8651fdfb27e981bdea474cc0195cb1ebacabb1ff18561825fe098c360acce42d"
+        },
+        "tq2_5": {
+          "prefill_seconds": 14.89687075,
+          "decode_seconds": 0.070319209,
+          "generation_seconds": 14.967189958999999,
+          "raw_sha256": "39ec238244182e1a0c698774b04cf9524b9a813da8c44365cf9c1e2c31d624ee"
+        },
+        "tq3_5": {
+          "prefill_seconds": 14.863673917,
+          "decode_seconds": 0.0678975,
+          "generation_seconds": 14.931571417,
+          "raw_sha256": "fc1085842b56d96573c2f3411f483eed7bd41b24fcf9f1ea4256678f9e74f6b4"
+        }
+      }
+    }
+  }
+}

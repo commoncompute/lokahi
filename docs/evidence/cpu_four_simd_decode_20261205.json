@@ -1,0 +1,85 @@
+{
+  "date": "2026-12-05",
+  "evidence_class": "correctness",
+  "candidate": "Four SIMD groups split each compressed page into quarters for a single decode query. Partial softmax sums combine before the standard value rotation.",
+  "shader_built": true,
+  "source_sha256": {
+    "cold.metal": "88ee6b1f9a371aa0f346641b4c945b7892353594bd10d3b1bbbe347ac401fad3",
+    "host.cpp": "491f30d6faf722177b8c9614312e004d8e49aaf0fb573ad81c8ef0f76ba87125",
+    "kernel.inc": "3eb7ff6322b58ffcd0d22ab4baa9b096d52406963d90f05028d5e1507039dd5f",
+    "real-check.py": "c18e2fdc566edb70bf3b16aa702052b6b5dc8de5d424d4a9bcabe3830eec5cd6",
+    "fixture.mm": "3b8273c760a4a37b2269395975370832ee6971b94e9518390b6f7701071b1cac",
+    "reference.py": "b4d691d8f929afb5bd4ece5301ae66946c50faff0b757e5d4ecb01dc8153e6c1",
+    "check-host.py": "ab1fe21d8844a3b9b8b729e18607729dda9f1abec79d35f02adb90304e37c81c",
+    "hardware.py": "3efeabaf1d16853e5ed5ddf4fcd89999875b97e07a94bf61bf8478bb19a79171"
+  },
+  "generated_kernel_replay": {
+    "cases": 672,
+    "method": "Host replay of the candidate shader with 32-lane tree sums, explicit scratch barriers and byte-packed pages against float64 NumPy.",
+    "widths": [
+      64,
+      128,
+      256
+    ],
+    "query_heads_per_kv_head": [
+      1,
+      3,
+      4,
+      8
+    ],
+    "precision_modes": [
+      2.5,
+      3.5
+    ],
+    "max_absolute_normalized_value_error": 1.6472791575239398e-07,
+    "negative_control": "Dropping the last token in each page quarter failed the oracle check."
+  },
+  "generated_native_cpu": {
+    "cases": 180,
+    "reference": "Independent end-to-end NumPy attention, including generated FP16 and packed pages, GQA, windowing, a learned sink, softcap and key centering.",
+    "absolute_tolerance": 3e-06,
+    "max_absolute_error": 7.400932280354766e-07
+  },
+  "first_layer_query_cpu_replay": {
+    "model": "Qwen3-4B-Instruct-2507-4bit",
+    "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+    "projection_sha256": "aca7aad40207ece4dc640750c458fb10e29f6e2c1ad77dfa49869a79fa59bb9d",
+    "position": 32767,
+    "query_heads": 32,
+    "kv_heads": 8,
+    "width": 128,
+    "centered_pages_per_kv_head": 509,
+    "rows": [
+      {
+        "bits": 2,
+        "max_abs_output_error": 1.475851134635775e-07,
+        "max_abs_individual_split_error": 2.5860353425333216e-07,
+        "reference_relative_l2_to_fp16": 0.6912773272001755,
+        "archived_relative_l2_to_fp16": 0.6912773272001755
+      },
+      {
+        "bits": 3,
+        "max_abs_output_error": 5.8628131877069833e-08,
+        "max_abs_individual_split_error": 3.5453072820545994e-07,
+        "reference_relative_l2_to_fp16": 0.2983134558480064,
+        "archived_relative_l2_to_fp16": 0.2983134558480064
+      }
+    ]
+  },
+  "hardware_protocol": {
+    "shapes": [
+      32768
+    ],
+    "steps_per_block": 8,
+    "interleaved_pairs": 10,
+    "warmup_blocks": 3,
+    "fresh_process_replicas": 2,
+    "arms": [
+      "contiguous FP16",
+      "centered TurboQuant with original kernel",
+      "centered TurboQuant with four SIMD groups"
+    ],
+    "order": "Generated Metal fixtures, then full 32K decode at each precision with each kernel. Both kernel arms include their own interleaved contiguous FP16 control.",
+    "status": "queued"
+  }
+}

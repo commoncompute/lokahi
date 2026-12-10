@@ -1,0 +1,47 @@
+{
+  "evidence_kind": "generated CPU correctness and Metal compiler checks",
+  "date": "2026-12-06",
+  "tuning": {
+    "paged_channel_words": 1
+  },
+  "scope": "Single-row Metal split attention with channel-key pages, two- and three-bit values, and tier-2 argument buffers.",
+  "oracle": "NumPy unpackbits with little-endian bit order. Compare integer indices at every coordinate.",
+  "fixture": "Host-compiled Metal extraction function with a simulated 32-lane shuffle. One-hot and one-cold packed records across all bit positions, every constant code, and 4096 seeded random blocks per bit width.",
+  "source_sha256": "418cafdb6e51fe0d225371e05abdf95eeda11cf55bb999add57b2eecfe7a5361",
+  "extraction_sha256": "251675e58082e97a9324aa8916c7f044d664ade385ed628de692dcf0cf0dacb9",
+  "seed": 857149,
+  "checks": [
+    {
+      "bits": 2,
+      "coordinates": 135296,
+      "packed_sha256": "838032d4522f80c3c5d608f485a551bdc87c860f675894d70512a75875907e1d",
+      "mismatches": 0
+    },
+    {
+      "bits": 3,
+      "coordinates": 137472,
+      "packed_sha256": "d9fb6c7d4fa5de6c092e951533fb772e1e51325ced53408d628f99c885b809e8",
+      "mismatches": 0
+    },
+    {
+      "bits": 4,
+      "coordinates": 139776,
+      "packed_sha256": "72738f47934d65caebabbab8e64dd990aab8e3fbf87815fa50225d810d38332a",
+      "mismatches": 0
+    }
+  ],
+  "compiler": {
+    "command": "xcrun -sdk macosx metal -std=metal3.0 -Werror -c",
+    "shader_variants": [
+      "default",
+      "matrix",
+      "plain-256",
+      "plain-512",
+      "corrected-256",
+      "corrected-512"
+    ],
+    "channel_flags": "LOKAHI_CHANNEL_KEYS=1 and LOKAHI_CHANNEL_WORDS=1, with maximum head width 256 or 512",
+    "corrected_flags": "LOKAHI_VALUE_CORRECTION=1 and -fno-fast-math"
+  },
+  "limits": "The host test covers integer extraction. GPU dispatch, full attention and decoder equivalence, and 32K throughput require separate physical runs."
+}

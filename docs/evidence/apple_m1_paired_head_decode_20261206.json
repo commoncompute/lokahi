@@ -1,0 +1,517 @@
+{
+  "evidence_kind": "Rescored generated Metal fixture correctness and physical M1 full-decoder timings of the isolated paired-head kernel",
+  "date": "2026-12-06",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "cpu_cores": 8,
+    "performance_cores": 4,
+    "efficiency_cores": 4,
+    "os_version": "26.6.2",
+    "os_build": "25G83",
+    "machine": "arm64",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)",
+    "xcode": [
+      "Xcode 26.3",
+      "Build version 17C529"
+    ],
+    "python_version": "3.13.11",
+    "software": {
+      "mlx": "0.32.4",
+      "mlx-lm": "0.32.2",
+      "numpy": "2.5.4",
+      "transformers": "5.20.0",
+      "tokenizers": "0.23.3",
+      "safetensors": "0.8.0"
+    },
+    "gpu": {
+      "device_name": "Apple M1",
+      "architecture": "applegpu_g13g",
+      "memory_size": 17179869184,
+      "max_recommended_working_set_size": 12713115648,
+      "max_buffer_length": 9534832640
+    },
+    "evidence_kind": "physical_hardware_class",
+    "class_fingerprint": "149ae1aa43e62317dd7bfcba252b849b3f6b3db79dd6facc03f7cd9b80dd5483"
+  },
+  "model_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+  "fixture": {
+    "total": 180,
+    "paired_cases": 54,
+    "paired_coordinates": 118272,
+    "max_abs_error_vs_numpy": 4.173643735061461e-07,
+    "raw_digest": "98cb4d677fbc186bfe82419e84bf4b2d7ce53e6c6a8b4698bb37087d8c5c920e"
+  },
+  "generated_decoder": [
+    {
+      "mode": "f16",
+      "pair": false,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.00276121380738914,
+      "paired_vs_scalar": null,
+      "dispatch": {}
+    },
+    {
+      "mode": "tq2_5",
+      "pair": false,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.004886898212134838,
+      "paired_vs_scalar": null,
+      "dispatch": {}
+    },
+    {
+      "mode": "tq2_5",
+      "pair": true,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.004886898212134838,
+      "paired_vs_scalar": 6.090797342039878e-07,
+      "dispatch": {
+        "single_row": 8,
+        "multi_row": 0
+      }
+    },
+    {
+      "mode": "tq3_5",
+      "pair": false,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.0038688466884195805,
+      "paired_vs_scalar": null,
+      "dispatch": {}
+    },
+    {
+      "mode": "tq3_5",
+      "pair": true,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.0038688466884195805,
+      "paired_vs_scalar": 5.121794401929947e-07,
+      "dispatch": {
+        "single_row": 8,
+        "multi_row": 0
+      }
+    }
+  ],
+  "layout": "standard TurboQuant with centered keys, FP32 inputs during prefill",
+  "protocol": "3 warmups and 10 interleaved blocks of 8 fixed decode steps per arm in each process. Two independent replicas reverse FP16/packed and paired/scalar execution order.",
+  "cases": [
+    {
+      "prefix": 8192,
+      "mode": "tq2_5",
+      "replica": 0,
+      "arms": [
+        {
+          "enabled": false,
+          "raw_sha256": "eeb35f3a7b35dd5d2277e9c34a9ac47f5308e8b6a5e6c8b937026c035132b033",
+          "median_tok_s": {
+            "f16": 19.067334933573427,
+            "tq2_5": 15.336861547369082
+          },
+          "matches_of_80": 70,
+          "ratio_vs_fp16": 0.834268871269543,
+          "interval": [
+            0.7920670850179862,
+            0.884159414084145
+          ],
+          "dispatches": 0
+        },
+        {
+          "enabled": true,
+          "raw_sha256": "d3cee680382342e0a7ee7c71aa0022d4a0186febb522ef12cccefe730939b86a",
+          "median_tok_s": {
+            "f16": 19.86726680949005,
+            "tq2_5": 17.195032647636793
+          },
+          "matches_of_80": 70,
+          "ratio_vs_fp16": 0.8647969436994248,
+          "interval": [
+            0.8596988559440848,
+            0.8699145406965437
+          ],
+          "dispatches": 640
+        }
+      ],
+      "comparison": {
+        "median_packed_gain": 1.1211571933754898,
+        "paired_fp16_ratio_gain": 1.036592606390103,
+        "same_disagreements": true,
+        "rmse_increase": -9.580220000637851e-07,
+        "passed": true
+      }
+    },
+    {
+      "prefix": 8192,
+      "mode": "tq2_5",
+      "replica": 1,
+      "arms": [
+        {
+          "enabled": false,
+          "raw_sha256": "c7991265287a830dafa01c5005da8f79e89adbed38b87ef3f0608a0d4d7ca705",
+          "median_tok_s": {
+            "f16": 17.82194795352199,
+            "tq2_5": 15.292955789855789
+          },
+          "matches_of_80": 70,
+          "ratio_vs_fp16": 0.8573740944698475,
+          "interval": [
+            0.8101595583199669,
+            0.9088035425568487
+          ],
+          "dispatches": 0
+        },
+        {
+          "enabled": true,
+          "raw_sha256": "1585228fb31f026aa8935550a41fd7e72c850d6cf999282045320afd6b42d2fe",
+          "median_tok_s": {
+            "f16": 19.78041487554886,
+            "tq2_5": 17.125239298915993
+          },
+          "matches_of_80": 70,
+          "ratio_vs_fp16": 0.865441034817094,
+          "interval": [
+            0.8604678038213668,
+            0.8698003512175873
+          ],
+          "dispatches": 640
+        }
+      ],
+      "comparison": {
+        "median_packed_gain": 1.1198122543632543,
+        "paired_fp16_ratio_gain": 1.009408892103551,
+        "same_disagreements": true,
+        "rmse_increase": -9.580220000637851e-07,
+        "passed": true
+      }
+    },
+    {
+      "prefix": 8192,
+      "mode": "tq3_5",
+      "replica": 0,
+      "arms": [
+        {
+          "enabled": false,
+          "raw_sha256": "b217aa723f2ffcb1dd201a5eea395daeec15bc42ad3ae9d83b9388fc3556d200",
+          "median_tok_s": {
+            "f16": 19.834077810574705,
+            "tq3_5": 15.423369843653344
+          },
+          "matches_of_80": 72,
+          "ratio_vs_fp16": 0.8257967854616727,
+          "interval": [
+            0.7771013105282049,
+            0.8816992763584984
+          ],
+          "dispatches": 0
+        },
+        {
+          "enabled": true,
+          "raw_sha256": "26d27ac0cbb90dcfba6f26e336bdc50a5808c64cda8513970a05df9c707c272a",
+          "median_tok_s": {
+            "f16": 19.88574928576286,
+            "tq3_5": 17.125069056337058
+          },
+          "matches_of_80": 72,
+          "ratio_vs_fp16": 0.8603605654148273,
+          "interval": [
+            0.8555522794837316,
+            0.8655389846237324
+          ],
+          "dispatches": 640
+        }
+      ],
+      "comparison": {
+        "median_packed_gain": 1.1103325168192058,
+        "paired_fp16_ratio_gain": 1.0418550672049798,
+        "same_disagreements": true,
+        "rmse_increase": 2.5735899999990153e-06,
+        "passed": true
+      }
+    },
+    {
+      "prefix": 8192,
+      "mode": "tq3_5",
+      "replica": 1,
+      "arms": [
+        {
+          "enabled": false,
+          "raw_sha256": "d8eabebaafc5bb8031c652d573d8634ba1bccff577fe33479a95cadc590ec1f8",
+          "median_tok_s": {
+            "f16": 18.267835732591443,
+            "tq3_5": 15.424592941831046
+          },
+          "matches_of_80": 72,
+          "ratio_vs_fp16": 0.8639393698402246,
+          "interval": [
+            0.8043104312830982,
+            0.9292799370111215
+          ],
+          "dispatches": 0
+        },
+        {
+          "enabled": true,
+          "raw_sha256": "0e52c7a2929b79dca641b05412609a81db87ebe5c814463fb9d8b1f58e437347",
+          "median_tok_s": {
+            "f16": 19.91795548801703,
+            "tq3_5": 17.140498389987705
+          },
+          "matches_of_80": 72,
+          "ratio_vs_fp16": 0.8600867325542887,
+          "interval": [
+            0.8567335553428019,
+            0.8636853097313016
+          ],
+          "dispatches": 640
+        }
+      ],
+      "comparison": {
+        "median_packed_gain": 1.111244779983994,
+        "paired_fp16_ratio_gain": 0.9955406161353101,
+        "same_disagreements": true,
+        "rmse_increase": 2.5735899999990153e-06,
+        "passed": false
+      }
+    },
+    {
+      "prefix": 32768,
+      "mode": "tq2_5",
+      "replica": 0,
+      "arms": [
+        {
+          "enabled": false,
+          "raw_sha256": "23a9b016d2a314a64f43a3f38daff0cb88cad74f1e3516eac5d83afa2463eb18",
+          "median_tok_s": {
+            "f16": 13.951775530257112,
+            "tq2_5": 8.239713373288035
+          },
+          "matches_of_80": 72,
+          "ratio_vs_fp16": 0.5827394937332582,
+          "interval": [
+            0.5430210549694174,
+            0.6235669301380041
+          ],
+          "dispatches": 0
+        },
+        {
+          "enabled": true,
+          "raw_sha256": "afd490dfacdddc521f9f0336e5ce344b1222acb38ed9a528cd57b156c8c09513",
+          "median_tok_s": {
+            "f16": 14.040139002463462,
+            "tq2_5": 10.742068337859504
+          },
+          "matches_of_80": 72,
+          "ratio_vs_fp16": 0.7437865622643277,
+          "interval": [
+            0.6887684327823874,
+            0.8023637759827125
+          ],
+          "dispatches": 640
+        }
+      ],
+      "comparison": {
+        "median_packed_gain": 1.303694418871868,
+        "paired_fp16_ratio_gain": 1.2763620284242942,
+        "same_disagreements": true,
+        "rmse_increase": 5.18916000002978e-07,
+        "passed": true
+      }
+    },
+    {
+      "prefix": 32768,
+      "mode": "tq2_5",
+      "replica": 1,
+      "arms": [
+        {
+          "enabled": false,
+          "raw_sha256": "f3159fe7784dae5bd10c33427ed2da5d15690a6ed94fff72a7fd448e3ebe03ac",
+          "median_tok_s": {
+            "f16": 13.173514533801459,
+            "tq2_5": 8.13954744846302
+          },
+          "matches_of_80": 72,
+          "ratio_vs_fp16": 0.5699778834295426,
+          "interval": [
+            0.5042853788466355,
+            0.6354814074747603
+          ],
+          "dispatches": 0
+        },
+        {
+          "enabled": true,
+          "raw_sha256": "2fcd697b3c018b8106caddb065876714ce7233dba4b8818a277df23879d969e5",
+          "median_tok_s": {
+            "f16": 12.901309082302962,
+            "tq2_5": 10.369663310386589
+          },
+          "matches_of_80": 72,
+          "ratio_vs_fp16": 0.7738453839025614,
+          "interval": [
+            0.7074115840558886,
+            0.843688068373719
+          ],
+          "dispatches": 640
+        }
+      ],
+      "comparison": {
+        "median_packed_gain": 1.2739852400939906,
+        "paired_fp16_ratio_gain": 1.3576761597245726,
+        "same_disagreements": true,
+        "rmse_increase": 5.18916000002978e-07,
+        "passed": true
+      }
+    }
+  ],
+  "worker_sha256": "629735dea505e134f9fe100a75bda15c38e4a5ed39e612d018faeba89f32e565",
+  "kernel_sha256": "33dee3d9d7204e6b010093ead7b453b01361b4fa9bb7f9f0cc9ed18e0621146b",
+  "protocol_sha256": "d835477aca0390836857b63b0ef72aa9e626ea5ac031ccfe4cc3166fff2b8c57",
+  "advance_32k": [
+    "tq2_5"
+  ],
+  "model": "mlx-community/Qwen3.5-4B-MLX-4bit",
+  "measurement": {
+    "boundary": "Full fixed-input native decode step through readable logits, excluding prefill and warmups",
+    "units": "tokens per second",
+    "uncertainty": "95% paired throughput ratio intervals per fresh process",
+    "selection": "advance a precision if both fresh processes improve median packed throughput and its ratio to FP16, with identical 80-token disagreement positions and IDs and normalized RMSE increase at most 0.00002",
+    "input_sha256": {
+      "8192": "78cfb2470841e4762dad375c618a17bd94c7be8ec6ed7a115ee50f0aea9c9110",
+      "32768": "533c42354cfbbcc748543d306eb52056ff78b28f4a53692bdf2074201bffdfae"
+    },
+    "accuracy": "FP16 versus packed top tokens on a fixed continuation. Long-context answer quality is evaluated separately."
+  },
+  "integrated_decoder": {
+    "tuning": {
+      "paged_paired_heads": 1
+    },
+    "default": 0,
+    "source_sha256": {
+      "native/engine/src/metal/turboquant_attention.metal": "f1c12606b29033e540f7666eb0179c0aef8fd1a5cc7349a9a392e2fc35688ed2",
+      "native/engine/src/metal/metal_paged_kv.mm": "1a4d2a485acf8c9447bed2b2b75afe355c8fcd7103020db2a8f891087685696f",
+      "native/engine/tools/kv_decode_bench.mm": "b22713c7606fe1e828c84fdca745f32e0c58c7f5d729df06ce1263c2dba24b7a"
+    },
+    "binary_sha256": {
+      "lokahi": "d4ef8e8d6c197b356f8f343e19c13c63966b8d41e7b5dfe7553011fedaca5341",
+      "lokahi_kv_decode_bench": "42873d7410ab4dab53453738eabf1350bb506589ed6df53d4e3d7ea90b3b0b65"
+    },
+    "paired_shader_identical_to_measured_prototype": true,
+    "host_shader_cases": 360,
+    "max_abs_error_in_normalized_values_vs_numpy": 2.0180971055383523e-07,
+    "strict_metal_shader_compile": "passed",
+    "cpu_native_suites_passed": 3,
+    "focused_python_cpu_configuration": {
+      "passed": 28,
+      "skipped": 8
+    },
+    "hardware_status": "Pending Metal fixture readback with this integrated binary. All physical measurements in cases belong to the isolated prototype.",
+    "native_cpu_generated_decoder": {
+      "settings": 8,
+      "logit_rows_vs_numpy": 232,
+      "all_top_tokens_matched": true,
+      "max_abs_logit_error_divided_by_max_abs_reference_logit": 0.004502195864915848,
+      "on_off_logits_bit_identical": true,
+      "cases": [
+        {
+          "case": 0,
+          "mode": "tq2_5",
+          "enabled": 0,
+          "layout": "standard",
+          "layer_major": false,
+          "rows": 29,
+          "max_relative_error": 6.542438313772436e-06,
+          "paired_vs_scalar": 0.0,
+          "dispatches": 0
+        },
+        {
+          "case": 0,
+          "mode": "tq2_5",
+          "enabled": 1,
+          "layout": "standard",
+          "layer_major": false,
+          "rows": 29,
+          "max_relative_error": 6.542438313772436e-06,
+          "paired_vs_scalar": 0.0,
+          "dispatches": 0
+        },
+        {
+          "case": 1,
+          "mode": "tq3_5",
+          "enabled": 0,
+          "layout": "standard",
+          "layer_major": true,
+          "rows": 29,
+          "max_relative_error": 0.0020385796669870615,
+          "paired_vs_scalar": 0.0,
+          "dispatches": 0
+        },
+        {
+          "case": 1,
+          "mode": "tq3_5",
+          "enabled": 1,
+          "layout": "standard",
+          "layer_major": true,
+          "rows": 29,
+          "max_relative_error": 0.0020385796669870615,
+          "paired_vs_scalar": 0.0,
+          "dispatches": 0
+        },
+        {
+          "case": 2,
+          "mode": "tq2_5",
+          "enabled": 0,
+          "layout": "standard",
+          "layer_major": false,
+          "rows": 29,
+          "max_relative_error": 0.004502195864915848,
+          "paired_vs_scalar": 0.0,
+          "dispatches": 0
+        },
+        {
+          "case": 2,
+          "mode": "tq2_5",
+          "enabled": 1,
+          "layout": "standard",
+          "layer_major": false,
+          "rows": 29,
+          "max_relative_error": 0.004502195864915848,
+          "paired_vs_scalar": 0.0,
+          "dispatches": 0
+        },
+        {
+          "case": 3,
+          "mode": "tq2_5",
+          "enabled": 0,
+          "layout": "channel-keys-corrected-values",
+          "layer_major": false,
+          "rows": 29,
+          "max_relative_error": 1.4272275620896835e-05,
+          "paired_vs_scalar": 0.0,
+          "dispatches": 0
+        },
+        {
+          "case": 3,
+          "mode": "tq2_5",
+          "enabled": 1,
+          "layout": "channel-keys-corrected-values",
+          "layer_major": false,
+          "rows": 29,
+          "max_relative_error": 1.4272275620896835e-05,
+          "paired_vs_scalar": 0.0,
+          "dispatches": 0
+        }
+      ]
+    },
+    "phase2_python_cpu_configuration": {
+      "suites": [
+        "paged_decoder",
+        "turboquant",
+        "page_values",
+        "native_kv_decode_benchmark",
+        "lab_tune"
+      ],
+      "passed": 106,
+      "skipped": 58
+    }
+  }
+}

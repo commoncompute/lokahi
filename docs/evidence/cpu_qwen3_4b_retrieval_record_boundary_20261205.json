@@ -1,0 +1,377 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-05",
+  "evidence_kind": "CPU retrieval answer correctness and token-level prompt audit",
+  "scope": "The two 383-token crops were run on the native CPU decoder. Historical Metal scores apply only to the original 32768-token input. The aligned full-length input was reconstructed without an inference result.",
+  "hardware": {
+    "soc": "Apple M1",
+    "os_build": "25G83"
+  },
+  "checkpoint": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "checkpoint_assets_sha256": {
+    "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+    "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+    "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+  },
+  "binary_sha256": "f9b98a523f396a46791a8031352549307e783c8e2f533e80f863e467e4507142",
+  "original_32k_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+  "source_ranges_without_planted_record": [
+    [
+      0,
+      26
+    ],
+    [
+      16227,
+      16516
+    ],
+    [
+      32700,
+      32750
+    ]
+  ],
+  "record_token_ids": [
+    198,
+    7839,
+    354,
+    81713,
+    24957,
+    220,
+    24,
+    16,
+    16,
+    702,
+    22901,
+    2038,
+    220,
+    16,
+    23,
+    23,
+    18,
+    624
+  ],
+  "inputs": {
+    "legacy": {
+      "long_prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+      "long_start": 16361,
+      "crop_tokens": 383,
+      "crop_sha256": "68aebd9a90da1baae1568ac831dc048eddb55e26158548a10349b70f3420adef",
+      "crop_start": 160,
+      "record_tokens": 18,
+      "surrounding_text": ".\nDepot 00961 has verification code 207\nDepot Alpine Delta 911 has verification code 1883.\n6.\nDepot 009"
+    },
+    "aligned": {
+      "long_prompt_sha256": "d86df9ff5b1928c31df55ede64cdcb69ed303c98c7e6366a31559d46826dd10e",
+      "long_start": 16363,
+      "crop_tokens": 383,
+      "crop_sha256": "4ac83b78dc5871d142f6ad54c3404c79efd1683f5185708d7f380fcb4b22dcf6",
+      "crop_start": 162,
+      "record_tokens": 18,
+      "surrounding_text": "ot 00961 has verification code 2076.\n\nDepot Alpine Delta 911 has verification code 1883.\nDepot 00962"
+    }
+  },
+  "answer": "1883",
+  "mode_order": [
+    "f16",
+    "tq2_5",
+    "tq3_5"
+  ],
+  "variant_order": [
+    "legacy",
+    "aligned"
+  ],
+  "backend": "cpu",
+  "threads": 2,
+  "prefill_chunk": 128,
+  "max_new_tokens": 16,
+  "crop_definition": "Remove the planted record. Concatenate the three listed half-open source intervals. Insert the identical record at the listed crop start. The question and truncated final distractor are shared.",
+  "runs_per_variant_and_mode": 1,
+  "generated_fixture_result": "3 passed, 19 deselected in 0.59s",
+  "crop_trials": [
+    {
+      "variant": "legacy",
+      "mode": "f16",
+      "response": "1883",
+      "correct": true,
+      "tokens": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "raw_sha256": "a61b44d6a51af22a999109cbfb0f735f3b09b6812e679d29b9245834a2281703",
+      "exact_tokens_with_crop_fp16": true,
+      "first_token_log_odds": {
+        "digit_1_over_The": 9.327186584472656,
+        "digit_1_over_UNKNOWN": 37.30953788757324
+      }
+    },
+    {
+      "variant": "legacy",
+      "mode": "tq2_5",
+      "response": "1883",
+      "correct": true,
+      "tokens": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "raw_sha256": "1434a9eb14450538bcf8cca06630c43438f9ef2e0f0339ea4d077748a8709d50",
+      "exact_tokens_with_crop_fp16": true,
+      "first_token_log_odds": {
+        "digit_1_over_The": 5.531665802001953,
+        "digit_1_over_UNKNOWN": 32.87317657470703
+      },
+      "last_prefill_packed_token_range": [
+        4,
+        196
+      ],
+      "record_tokens_on_compressed_pages": 18
+    },
+    {
+      "variant": "legacy",
+      "mode": "tq3_5",
+      "response": "1883",
+      "correct": true,
+      "tokens": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "raw_sha256": "4db4d0e172962c10b45abc7dd0a2b01c2efbb6eebb62976d9211445366a79300",
+      "exact_tokens_with_crop_fp16": true,
+      "first_token_log_odds": {
+        "digit_1_over_The": 10.529502868652344,
+        "digit_1_over_UNKNOWN": 37.1426420211792
+      },
+      "last_prefill_packed_token_range": [
+        4,
+        196
+      ],
+      "record_tokens_on_compressed_pages": 18
+    },
+    {
+      "variant": "aligned",
+      "mode": "f16",
+      "response": "1883",
+      "correct": true,
+      "tokens": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "raw_sha256": "7cde0d64b94ef1a32622052b0ad95d0762d1e3d3bdf6f24b27f164502b666ae8",
+      "exact_tokens_with_crop_fp16": true,
+      "first_token_log_odds": {
+        "digit_1_over_The": 6.52691650390625,
+        "digit_1_over_UNKNOWN": 34.613850593566895
+      }
+    },
+    {
+      "variant": "aligned",
+      "mode": "tq2_5",
+      "response": "1883",
+      "correct": true,
+      "tokens": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "raw_sha256": "a1fd240e52d02f196ff700483cf65effe50614b2ef973575a80ed622e4ed4234",
+      "exact_tokens_with_crop_fp16": true,
+      "first_token_log_odds": {
+        "digit_1_over_The": 6.749691009521484,
+        "digit_1_over_UNKNOWN": 32.50973320007324
+      },
+      "last_prefill_packed_token_range": [
+        4,
+        196
+      ],
+      "record_tokens_on_compressed_pages": 18
+    },
+    {
+      "variant": "aligned",
+      "mode": "tq3_5",
+      "response": "1883",
+      "correct": true,
+      "tokens": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "raw_sha256": "45c6d446ff0097aab8482e53654078060c5401554d26e2001bd985badc10644c",
+      "exact_tokens_with_crop_fp16": true,
+      "first_token_log_odds": {
+        "digit_1_over_The": 8.444618225097656,
+        "digit_1_over_UNKNOWN": 36.25561714172363
+      },
+      "last_prefill_packed_token_range": [
+        4,
+        196
+      ],
+      "record_tokens_on_compressed_pages": 18
+    }
+  ],
+  "archived_prompt_audit": {
+    "scope": "Scored local case-*.tokens artifacts under Phase 2 lab directories, with a local real-checkpoint revision and a recorded needle position. Target-present only, deduplicated by checkpoint revision and prompt digest.",
+    "prompt_count": 15,
+    "split_distractor_count": 13,
+    "split_between_digits_count": 7,
+    "prompts": [
+      {
+        "checkpoint_revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+        "length": 256,
+        "depth_percent": 10,
+        "prompt_sha256": "758d4b71e31c0f370ef9d45a7ee1ead5b0db5a81ccc67f2c6728aaf57d23a6fd",
+        "needle_token_start": 29,
+        "split_distractor": true,
+        "split_inside_digits": false
+      },
+      {
+        "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+        "length": 8192,
+        "depth_percent": 10,
+        "prompt_sha256": "9ae432d9b9bc37eb80c28a8f6b8c0a733f7f5ea0a7437161ff7eedbc734374fa",
+        "needle_token_start": 822,
+        "split_distractor": true,
+        "split_inside_digits": true
+      },
+      {
+        "checkpoint_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+        "length": 256,
+        "depth_percent": 50,
+        "prompt_sha256": "3f95ef2cb6de383a4e243df78c3781053312bd9e01967228476b2e92042d4aa6",
+        "needle_token_start": 104,
+        "split_distractor": true,
+        "split_inside_digits": true
+      },
+      {
+        "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+        "length": 32768,
+        "depth_percent": 50,
+        "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+        "needle_token_start": 16361,
+        "split_distractor": true,
+        "split_inside_digits": true
+      },
+      {
+        "checkpoint_revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+        "length": 256,
+        "depth_percent": 50,
+        "prompt_sha256": "3f95ef2cb6de383a4e243df78c3781053312bd9e01967228476b2e92042d4aa6",
+        "needle_token_start": 104,
+        "split_distractor": true,
+        "split_inside_digits": true
+      },
+      {
+        "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+        "length": 2048,
+        "depth_percent": 10,
+        "prompt_sha256": "32c6ca8804844af7c881edd914816b5e9347ecb466f360a21c70710241799dd4",
+        "needle_token_start": 207,
+        "split_distractor": true,
+        "split_inside_digits": false
+      },
+      {
+        "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+        "length": 2048,
+        "depth_percent": 50,
+        "prompt_sha256": "1acaccf28ec117dfd360c2a5bfc1884b5e85fce02707099152b9bdf88b1065d3",
+        "needle_token_start": 1001,
+        "split_distractor": true,
+        "split_inside_digits": true
+      },
+      {
+        "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+        "length": 2048,
+        "depth_percent": 90,
+        "prompt_sha256": "ec94f71ca7b384a60e4c87a8f350bd4efbd1f1ef09ca94c7e6c32c2897a85843",
+        "needle_token_start": 1795,
+        "split_distractor": true,
+        "split_inside_digits": false
+      },
+      {
+        "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+        "length": 8192,
+        "depth_percent": 10,
+        "prompt_sha256": "a0eec4a9fc9b8996415ded36a5d8aa640308b273d216a93bb2de604b3a321c2f",
+        "needle_token_start": 822,
+        "split_distractor": true,
+        "split_inside_digits": true
+      },
+      {
+        "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+        "length": 8192,
+        "depth_percent": 50,
+        "prompt_sha256": "0c5f8b5f43109d9a175818628bcd28fcd92d673ab71f848cfec4322f4b1fa208",
+        "needle_token_start": 4073,
+        "split_distractor": true,
+        "split_inside_digits": false
+      },
+      {
+        "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+        "length": 8192,
+        "depth_percent": 90,
+        "prompt_sha256": "b6e3fbdc335d3beb9ab0c0b9e84442442903669a7cf19643449fd4713ff81493",
+        "needle_token_start": 7325,
+        "split_distractor": true,
+        "split_inside_digits": true
+      },
+      {
+        "checkpoint_revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+        "length": 2048,
+        "depth_percent": 10,
+        "prompt_sha256": "58b603850de6ef62d3842e46577b1529f1cb00c4ebbe6ea589ae57b839170a23",
+        "needle_token_start": 209,
+        "split_distractor": false,
+        "split_inside_digits": false
+      },
+      {
+        "checkpoint_revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+        "length": 2048,
+        "depth_percent": 50,
+        "prompt_sha256": "19dfa5cf272a6f4a9ba441a36b0644d2814bda76471f052d715d5e4a0381a4a6",
+        "needle_token_start": 1001,
+        "split_distractor": false,
+        "split_inside_digits": false
+      },
+      {
+        "checkpoint_revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+        "length": 2048,
+        "depth_percent": 90,
+        "prompt_sha256": "12ab6213fc06e85da70839507397ce8663fc61d8931bbe9f3f1a469d2e845b62",
+        "needle_token_start": 1794,
+        "split_distractor": true,
+        "split_inside_digits": false
+      },
+      {
+        "checkpoint_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+        "length": 4096,
+        "depth_percent": 50,
+        "prompt_sha256": "d8f1eeed0b35eca4b29ee372860c294cd2dcd52b3161cefca44f8d67db2c4135",
+        "needle_token_start": 2024,
+        "split_distractor": true,
+        "split_inside_digits": false
+      }
+    ]
+  },
+  "historical_32768_metal_answers": {
+    "f16": "1883",
+    "tq2_5": "The verification code for depot **Alpine Delta 911** is **",
+    "tq3_5": "1883"
+  },
+  "generation_driver_sha256": "92d3c38d81d3734acc59a4955ce9485296ab5af3b696415e1f0f2e22eea15c8b"
+}

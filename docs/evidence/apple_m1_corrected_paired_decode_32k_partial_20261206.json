@@ -1,0 +1,53 @@
+{
+  "date": "2026-12-06",
+  "classification": "Incomplete physical M1 run",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)"
+  },
+  "model": "Qwen3.5 4B",
+  "revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+  "protocol": {
+    "type": "protocol",
+    "backend": "metal",
+    "replica": 0,
+    "packed_mode": "tq2_5",
+    "prefill_tokens": 32768,
+    "warmup_blocks": 3,
+    "blocks": 10,
+    "steps_per_block": 8,
+    "center_packed_keys": false,
+    "kv_page_layout": "channel-keys-corrected-values",
+    "paged_paired_heads": true,
+    "prefill_f32_inputs": true
+  },
+  "generated_fixture_results": {
+    "decoder_cases": 3,
+    "worker_cases": 2,
+    "fixture_sha256": "e4e0db7185253423e96cb64515adc83a52ce55639a46d5a52178218f475d45ae",
+    "worker_sha256": "590f93b764a19a776fc8011945364aa7ce47b574590198201de1c4bbf0dc7945"
+  },
+  "completed_prefill_progress": {
+    "f16": {
+      "completed_prompt_tokens": 32768,
+      "prefill_seconds": 240.28
+    },
+    "tq2_5": {
+      "completed_prompt_tokens": 32768,
+      "prefill_seconds": 2022.79
+    }
+  },
+  "complete_matched_pairs": 0,
+  "partial_only_median_tokens_per_second": {},
+  "timed_blocks_recorded": 0,
+  "stop": {
+    "at": 1796599557.965324,
+    "error": "ValueError('current memory pressure is unsafe: 19% free, below the 20% threshold')"
+  },
+  "event_log_sha256": "393151bd5dff951c2f7b5b7c2c9a594f26d8ebc0373c3d0e6d57633580a6a615",
+  "prefill_log_sha256": "d2ba4851b73a3e9391e11cda6f5454db8cb8374da5c4becf6f9a37b3c43eec4a",
+  "outcome": "The run stopped before producing a scored throughput comparison."
+}

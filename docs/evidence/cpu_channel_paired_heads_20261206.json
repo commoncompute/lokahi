@@ -1,0 +1,169 @@
+{
+  "evidence_kind": "CPU correctness of a Metal shader replay, independent NumPy attention and offline Metal compilation",
+  "date": "2026-12-06",
+  "tuning": {
+    "paged_paired_heads": 1
+  },
+  "default": 0,
+  "source_sha256": {
+    "native/engine/src/metal/turboquant_attention.metal": "126c6281b576012d7d5bfc177594b8ee52f2626bb4c776e5b4ce0de5bd1fead1",
+    "native/engine/src/metal/metal_paged_kv.mm": "cd86d37716c999ded3e2c6e4d6b35b1e7c247e0b9644f67fceaab412a362affd",
+    "native/engine/src/metal/metal_paged_kv.h": "e9473c13873acceb5a9610b7b82f7f2b00993772a7cfc55ad63870cdb749ccad",
+    "native/engine/tests/kv_paged_metal_tests.mm": "e2a89ee7cc8355eb73497d2b770dd37ba69ab9f9fe48f9a0860b1d2e386b6e2d",
+    "native/engine/tools/kv_decode_bench.mm": "149c13119123892f298b49fc0273c53a1fd3b377fe06b9a64a50944ac9b31b19"
+  },
+  "integrated_executable_sha256": {
+    "lokahi": "4b6f9de5bec5599db67abdf544b3cd0f4052a29fd3646a10551311bf3d04a024",
+    "lokahi_kv_decode_bench": "590f93b764a19a776fc8011945364aa7ce47b574590198201de1c4bbf0dc7945",
+    "lokahi_kv_paged_metal_tests": "a0ad9464022e072c3d83b93c1ea0b757244fe64ac0798920f5ff27f80f5aa5da"
+  },
+  "generated": {
+    "method": "Compile the channel kernel body and its packed-byte, softmax and signed Walsh helpers for the CPU. Replay 32 lanes with a tree reduction and five dependent XOR shuffles. Compare the split maximum, denominator and decoded normalized value with explicit float64 NumPy attention. Check untouched output slots.",
+    "cases": 240,
+    "per_layout_width": [
+      {
+        "width": 64,
+        "correct_page_values": false,
+        "cases": 30,
+        "max_abs_error": 2.0627686325713768e-07
+      },
+      {
+        "width": 64,
+        "correct_page_values": true,
+        "cases": 30,
+        "max_abs_error": 1.5920740953356827e-07
+      },
+      {
+        "width": 128,
+        "correct_page_values": false,
+        "cases": 30,
+        "max_abs_error": 1.4755724606074772e-07
+      },
+      {
+        "width": 128,
+        "correct_page_values": true,
+        "cases": 30,
+        "max_abs_error": 1.538514685373027e-07
+      },
+      {
+        "width": 256,
+        "correct_page_values": false,
+        "cases": 30,
+        "max_abs_error": 4.621591345177478e-07
+      },
+      {
+        "width": 256,
+        "correct_page_values": true,
+        "cases": 30,
+        "max_abs_error": 2.411392789336553e-07
+      },
+      {
+        "width": 512,
+        "correct_page_values": false,
+        "cases": 30,
+        "max_abs_error": 2.4864843874150555e-07
+      },
+      {
+        "width": 512,
+        "correct_page_values": true,
+        "cases": 30,
+        "max_abs_error": 2.4319713576304025e-07
+      }
+    ],
+    "group_ratios": [
+      2,
+      4,
+      8
+    ],
+    "scalar_bits": [
+      2,
+      3
+    ],
+    "record_orders": [
+      "token",
+      "layer"
+    ],
+    "input_pages": 3,
+    "nonzero_value_counts_per_page": [
+      32,
+      1,
+      0
+    ],
+    "conditions": [
+      "constant key coordinates",
+      "partially visible pages",
+      "empty split",
+      "sink with no visible keys",
+      "two separate KV heads",
+      "clipped scores",
+      "a missing sink in a later split"
+    ],
+    "source_fixture_sha256": "8fb77fce67f3dea32847c9b35a094e271e6eafdda7074276609a416a9bd155f9",
+    "host_extraction_sha256": "c71ed288f001d53152ce28424fd685fc42af238097afd63d2d7cc8d19cd5cb0e",
+    "host_emulator_sha256": "73093c8ac244ed03b07f8c1d98e9d1acfdeb953991e403713504f3a2f02d8090",
+    "raw_results_sha256": "24a00d242f916c49a8a6b5975a1d14f8fa4f4f481e25f1fe60c15bb8a5e89185",
+    "max_abs_normalized_value_error": 4.621591345177478e-07,
+    "failure_control": {
+      "change": "add every attention weight to the page correction, including weights on zero-norm values",
+      "observed_abs_error": 1.5546491786019394,
+      "fixed_limit": 2e-05
+    }
+  },
+  "real_first_layer": {
+    "method": "Use the saved Qwen3 4B final query and first-layer projections of the 32K prompt. Quantize its 509 cold pages per KV head. Run the candidate host shader on groups of up to four packed pages and combine with explicit FP16 sink and tail contributions. Compare against one dense float64 softmax over the independently decoded cache.",
+    "rows": [
+      {
+        "bits": 2,
+        "heads": 32,
+        "query_position": 32767,
+        "cold_token_range": [
+          4,
+          32580
+        ],
+        "packed_pages_per_kv_head": 509,
+        "partial_results": 4096,
+        "output_coordinates": 4096,
+        "max_abs_error": 3.107659690693154e-08
+      },
+      {
+        "bits": 3,
+        "heads": 32,
+        "query_position": 32767,
+        "cold_token_range": [
+          4,
+          32580
+        ],
+        "packed_pages_per_kv_head": 509,
+        "partial_results": 4096,
+        "output_coordinates": 4096,
+        "max_abs_error": 3.1286098989280475e-08
+      }
+    ],
+    "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+    "projection_sha256": "aca7aad40207ece4dc640750c458fb10e29f6e2c1ad77dfa49869a79fa59bb9d",
+    "verifier_sha256": "1949ecf9a3564a9627cb7bac31f79e15168540a61de9dc7710211d67971a581b"
+  },
+  "validation": {
+    "cpu_native_suites_passed": 3,
+    "python_cpu_regression_passed": 108,
+    "python_cpu_regression_skipped": 62,
+    "metal_compilation": "Metal 3.0 compiled using warnings as errors, including corrected 512-wide paired attention with safe math and the plain channel-key variant."
+  },
+  "pending_physical_measurement": {
+    "generated_first": [
+      "sparse value page readback and attention against native CPU at head widths 64, 128, 256 and 512",
+      "decoder logits against NumPy, including odd head counts",
+      "both precisions, 160 timed paired dispatches per generated two-layer worker"
+    ],
+    "model": "mlx-community/Qwen3.5-4B-MLX-4bit",
+    "revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+    "prompt_sha256": "b65392908220c2e3a32b7386956daad5f16c84226be8bb48fbcb1174e8d0de98",
+    "native_worker_sha256": "590f93b764a19a776fc8011945364aa7ce47b574590198201de1c4bbf0dc7945",
+    "prefill_tokens": 32768,
+    "fp32_prefill_inputs": true,
+    "packed_layout": "channel-keys-corrected-values",
+    "steps": "Three warmup blocks, ten interleaved pairs of eight fixed decode steps against contiguous FP16. Stop a precision if the upper 95% throughput-ratio bound is at or below one. Otherwise compare the same scalar build and repeat in reversed order after checking all 80 token predictions.",
+    "physical_results": "Pending. This receipt contains no device timings or generated retrieval answer."
+  }
+}

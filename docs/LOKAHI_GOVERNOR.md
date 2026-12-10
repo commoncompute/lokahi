@@ -12,6 +12,19 @@ so the physical path remains:
 SSD -> host/unified-memory allocation -> MLX array -> Metal execution
 ```
 
+The native text service reserves tracked allocations against a shared RAM
+budget from model load through decode. It includes mapped weights, CPU and
+Metal buffers, recurrent state and KV. A wire request can tighten the limit,
+and requests with different effective limits run separately. File-backed
+FP16 KV counts against both the RAM limit and the service's live SSD
+scratch limit. Durable packed-prefix stores enforce persistent directory
+limits across cooperating writers.
+
+The native C ABI also supports per-model ceilings for aligned sealed KV
+pages, staged and partial rows, and live FP16 mappings. Reductions below
+live reservations are refused. The standalone CLI reports the tracked peaks
+and the measured process RSS separately. [Native controls](../native/engine/README.md)
+
 ## Architecture
 
 ```mermaid
@@ -150,8 +163,8 @@ These values are machine-specific and are detected at runtime through
 | Background exact prefetch | `src/lokahi/scheduling/prefetch_scheduler.py` |
 | Dense execution pipeline | `src/lokahi/scheduling/dense_pipeline.py` |
 | MLX profile and pipeline builder | `src/lokahi/backends/mlx_governor.py` |
-| Llama integration | `src/lokahi/llama_mlx.py` |
-| DeepSeek integration | `src/lokahi/deepseek_mlx.py` |
+| Llama integration | `src/lokahi/legacy_mlx/llama_mlx.py` |
+| DeepSeek integration | `src/lokahi/legacy_mlx/deepseek_mlx.py` |
 
 ## Usage
 
@@ -161,7 +174,7 @@ from lokahi.backends.mlx_governor import (
     detect_mlx_hardware,
     suggested_residency_budget,
 )
-from lokahi.llama_mlx import MLXLlamaForCausalLM
+from lokahi.legacy_mlx.llama_mlx import MLXLlamaForCausalLM
 
 profile = detect_mlx_hardware()
 budget = suggested_residency_budget(profile)

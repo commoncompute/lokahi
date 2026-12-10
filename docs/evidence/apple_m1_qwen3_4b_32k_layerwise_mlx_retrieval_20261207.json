@@ -1,0 +1,269 @@
+{
+  "classification": "Task correctness on one physical Apple M1 using the independent MLX-LM FP16 retrieval reference.",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83"
+  },
+  "source_revision": "c5099743fea211d41d19b1b0707945d1cf84454f",
+  "dirty_worktree": true,
+  "snapshot": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "model_files_sha256": {
+    "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+    "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+    "generation_config.json": "835fffe355c9438e7a25be099b3fccaa98350b83451f9fd2d99512e74f1ade48",
+    "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+  },
+  "versions": {
+    "mlx": "0.32.4",
+    "mlx-lm": "0.32.2",
+    "numpy": "2.5.4",
+    "transformers": "5.20.0",
+    "tokenizers": "0.23.3"
+  },
+  "source_sha256": "03630ecb775d6022d97289a8dc0012334c5e6cb157eea2a3c3da0f9febee43cb",
+  "frozen_fixture_manifest_sha256": "cc64c891cc7011ddac41ed3cf29cf9d8ddf55060b975d36724523b5d23b1e371",
+  "changed_prompt_positions": [
+    16369
+  ],
+  "protocol": {
+    "backend": "MLX Metal",
+    "prefill_chunk": 128,
+    "max_new": 16,
+    "warmups": 0,
+    "generations_per_arm": 1,
+    "checkpoint": "4-bit checkpoint weights; floating layers and live KV in FP16",
+    "cache_limit_bytes": 134217728,
+    "timing": "After model load through final greedy token; progress logging included. Peak bytes as reported by the MLX allocator. No throughput qualification.",
+    "draft": "Each layerwise arm uses its corresponding earlier 1K native output as a proposal. Every token including EOS is verified by full-vocabulary argmax, with replay after a mismatch."
+  },
+  "generated_checks": "2 passed, 23 deselected in 1.59s",
+  "uncapped_32k_attempt": {
+    "completed_layers": 0,
+    "stop": "Internal SSD dropped below the 40 GiB reserve during first layer. No answer.",
+    "free_internal_bytes_at_stop": 41778384896
+  },
+  "matched_1k": {
+    "present": {
+      "ordinary": {
+        "tokens": [
+          16,
+          23,
+          23,
+          18,
+          151645
+        ],
+        "kv_layers": 36,
+        "kv_dtype": "float16",
+        "first_token_scores": [
+          {
+            "id": 16,
+            "logit_gap_to_best": 0.0,
+            "log_probability": -0.0021179483376854206
+          },
+          {
+            "id": 51378,
+            "logit_gap_to_best": 33.2890625,
+            "log_probability": -33.291180448337684
+          }
+        ],
+        "generation_seconds": 4.438027125026565,
+        "mlx_peak_bytes": 2748218592,
+        "text": "1883",
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "draft_ids": [],
+        "trace_sha256": "09d014a39622da717a34b3ad8c1e2e696edb1d56f93c5608e965800fd029b619",
+        "code_minus_unknown_log_odds": 33.2890625,
+        "lowest_sampled_memory_free_percent": 70,
+        "lowest_sampled_internal_free_bytes": 47150809088
+      },
+      "layerwise": {
+        "tokens": [
+          16,
+          23,
+          23,
+          18,
+          151645
+        ],
+        "kv_layers": 36,
+        "kv_dtype": "float16",
+        "first_token_scores": [
+          {
+            "id": 16,
+            "logit_gap_to_best": 0.0,
+            "log_probability": -0.0021179483376854206
+          },
+          {
+            "id": 51378,
+            "logit_gap_to_best": 33.2890625,
+            "log_probability": -33.291180448337684
+          }
+        ],
+        "layerwise_passes": 1,
+        "generation_seconds": 4.746588875015732,
+        "mlx_peak_bytes": 2310140936,
+        "text": "1883",
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "draft_ids": [
+          16,
+          23,
+          23,
+          18,
+          151645
+        ],
+        "trace_sha256": "0faa8a299ac7c9559b1dc00d5ebfc40ff5f30a3504eeaf2691a1cb087298749b",
+        "code_minus_unknown_log_odds": 33.2890625,
+        "lowest_sampled_memory_free_percent": 70,
+        "lowest_sampled_internal_free_bytes": 47150575616
+      }
+    },
+    "absent": {
+      "ordinary": {
+        "tokens": [
+          51378,
+          151645
+        ],
+        "kv_layers": 36,
+        "kv_dtype": "float16",
+        "first_token_scores": [
+          {
+            "id": 51378,
+            "logit_gap_to_best": 0.0,
+            "log_probability": -0.12431408081614666
+          },
+          {
+            "id": 16,
+            "logit_gap_to_best": 19.03125,
+            "log_probability": -19.155564080816145
+          }
+        ],
+        "generation_seconds": 4.2145623749820516,
+        "mlx_peak_bytes": 2748218592,
+        "text": "UNKNOWN",
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "draft_ids": [],
+        "trace_sha256": "8fda74a0e8de181c7f75c1ee59f7ee624e5132de58a3163e5ab31fc9416fba8b",
+        "code_minus_unknown_log_odds": -19.03125,
+        "lowest_sampled_memory_free_percent": 69,
+        "lowest_sampled_internal_free_bytes": 47153254400
+      },
+      "layerwise": {
+        "tokens": [
+          51378,
+          151645
+        ],
+        "kv_layers": 36,
+        "kv_dtype": "float16",
+        "first_token_scores": [
+          {
+            "id": 51378,
+            "logit_gap_to_best": 0.0,
+            "log_probability": -0.12431408081614666
+          },
+          {
+            "id": 16,
+            "logit_gap_to_best": 19.03125,
+            "log_probability": -19.155564080816145
+          }
+        ],
+        "layerwise_passes": 1,
+        "generation_seconds": 4.738201707950793,
+        "mlx_peak_bytes": 2310125576,
+        "text": "UNKNOWN",
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "draft_ids": [
+          51378,
+          151645
+        ],
+        "trace_sha256": "15ca6efc2fe567d21b4a4ad635778ef23ba749ef4f6edb3e2b2fb5ea0345f659",
+        "code_minus_unknown_log_odds": -19.03125,
+        "lowest_sampled_memory_free_percent": 80,
+        "lowest_sampled_internal_free_bytes": 47151632384
+      }
+    }
+  },
+  "rows_32k": {
+    "present": {
+      "tokens": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "kv_layers": 36,
+      "kv_dtype": "float16",
+      "first_token_scores": [
+        {
+          "id": 16,
+          "logit_gap_to_best": 0.0,
+          "log_probability": -0.00044527043459763
+        },
+        {
+          "id": 51378,
+          "logit_gap_to_best": 33.7890625,
+          "log_probability": -33.7895077704346
+        }
+      ],
+      "layerwise_passes": 1,
+      "generation_seconds": 332.7783754579723,
+      "mlx_peak_bytes": 2716660756,
+      "text": "1883",
+      "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+      "draft_ids": [
+        16,
+        23,
+        23,
+        18,
+        151645
+      ],
+      "trace_sha256": "b054cd00f54d434411126307051eb300767e5bcf70dccabab9019dff421ed677",
+      "code_minus_unknown_log_odds": 33.7890625,
+      "lowest_sampled_memory_free_percent": 67,
+      "lowest_sampled_internal_free_bytes": 49259704320,
+      "expected": "1883",
+      "correct": true,
+      "matches_archived_corrected_2_5_bit_tokens": true
+    },
+    "absent": {
+      "tokens": [
+        51378,
+        151645
+      ],
+      "kv_layers": 36,
+      "kv_dtype": "float16",
+      "first_token_scores": [
+        {
+          "id": 51378,
+          "logit_gap_to_best": 0.0,
+          "log_probability": -0.0352170527804415
+        },
+        {
+          "id": 16,
+          "logit_gap_to_best": 12.4375,
+          "log_probability": -12.47271705278044
+        }
+      ],
+      "layerwise_passes": 1,
+      "generation_seconds": 332.18740320799407,
+      "mlx_peak_bytes": 2718349328,
+      "text": "UNKNOWN",
+      "prompt_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+      "draft_ids": [
+        51378,
+        151645
+      ],
+      "trace_sha256": "9a8e0bc7ef0bb6e040cdac684dfdd1896365a515678fb9ac1a92466559b9787b",
+      "code_minus_unknown_log_odds": -12.4375,
+      "lowest_sampled_memory_free_percent": 76,
+      "lowest_sampled_internal_free_bytes": 47136931840,
+      "expected": "UNKNOWN",
+      "correct": true
+    }
+  },
+  "limits": "Separate MLX reference. A single positive historical corrected 2.5-bit row is available for comparison. Matched native contiguous and corrected packed negative rows require independent measurement.",
+  "task_score": 2
+}

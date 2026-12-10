@@ -1,0 +1,49 @@
+{
+  "classification": "Reverification of two archived signed staging canaries on 2026-12-09",
+  "scope": "Two GLM-OCR requests on provider 1.7.70. The current governor and corrected TurboQuant changes postdate this binary.",
+  "software": {
+    "provider_version": "1.7.70",
+    "provider_commit": "14812c4061cdba3a5c3c0c64dee5b3c908b52c5b",
+    "library_sha256": "68da3599ef0114c49024514966bfc8b8939e9a1c79af698158a2f79122fb7623",
+    "router_and_api_commit": "947a3f1b91f0242b8900a3bbf84978cce52d4090",
+    "ocr_scorer_git_blob": "385d22641cb2514496cfc696863c00546a5eaa37"
+  },
+  "checks": [
+    "Reran the hosted verifier against the saved API, Router, signed app, database and result packets",
+    "Verified SHA-256 manifests for both fixture packets and staging scope cleanup",
+    "Checked both OCR scores and reference token usage"
+  ],
+  "rows": [
+    {
+      "fixture": "full-page",
+      "engine": "mlx_vlm:lokahi_xpc_no_network",
+      "model": "glm-ocr",
+      "model_revision": "97f587506984cc92fa69b2694b4128e53db6b081",
+      "status": "completed",
+      "usage": {
+        "tokens_in": 541,
+        "tokens_out": 45,
+        "images": 1
+      },
+      "ocr_score": 1,
+      "result_sha256": "236a6b82969da063b8fb6a76c18021798027d47e29dda1be46a6eb1679e80586",
+      "task_result_digest_verified": true
+    },
+    {
+      "fixture": "outside-native-geometry",
+      "engine": "mlx_vlm:xpc_no_network",
+      "model": "glm-ocr",
+      "model_revision": "97f587506984cc92fa69b2694b4128e53db6b081",
+      "status": "completed",
+      "usage": {
+        "tokens_in": 816,
+        "images": 1,
+        "tokens_out": 10
+      },
+      "ocr_score": 1,
+      "result_sha256": "e56bf10a02fcb6be5ee058efe6404743109c4ae104fa81aea98ffcbf7e151105",
+      "task_result_digest_verified": true
+    }
+  ],
+  "temporary_staging_scope_removed": true
+}

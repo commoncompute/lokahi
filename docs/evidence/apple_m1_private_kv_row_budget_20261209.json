@@ -1,0 +1,236 @@
+{
+  "date": "2026-12-09",
+  "classification": "Generated-fixture and real-checkpoint correctness on physical Apple Silicon",
+  "tested_configuration": {
+    "base_commit": "c5099743fea211d41d19b1b0707945d1cf84454f",
+    "working_tree": "modified",
+    "native_source_manifest_sha256": "1cff4f67f46cfdd6c87940b877df024a5bc912291ef35442a17d5774700f5c56",
+    "native_cli_sha256": "74012a5f1ba2fc39d1237145aa9e7500caa24477f2b97583cf97906914865e3d",
+    "native_library_sha256": "060935b500b9a78ebd689dce433c7f787646260491a9a8f4b184be97b52404d4"
+  },
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "cpu_cores": 8,
+    "performance_cores": 4,
+    "efficiency_cores": 4,
+    "os_version": "26.6.2",
+    "os_build": "25G83",
+    "machine": "arm64",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)",
+    "xcode": [
+      "Xcode 26.3",
+      "Build version 17C529"
+    ],
+    "python_version": "3.13.11",
+    "software": {
+      "mlx": "0.32.4",
+      "mlx-lm": "0.32.2",
+      "numpy": "2.5.4",
+      "transformers": "5.20.0",
+      "tokenizers": "0.23.3",
+      "safetensors": "0.8.0"
+    },
+    "gpu": {
+      "device_name": "Apple M1",
+      "architecture": "applegpu_g13g",
+      "memory_size": 17179869184,
+      "max_recommended_working_set_size": 12713115648,
+      "max_buffer_length": 9534832640
+    },
+    "evidence_kind": "physical_hardware_class",
+    "class_fingerprint": "149ae1aa43e62317dd7bfcba252b849b3f6b3db79dd6facc03f7cd9b80dd5483"
+  },
+  "test_suites": {
+    "native_passed": 4,
+    "focused_passed": 4,
+    "python_passed": 3030,
+    "python_skipped": 123,
+    "python_subtests_passed": 29,
+    "swift_xpc_passed": 6,
+    "xpc_private_row_cap_bytes": 67108864,
+    "xpc_context_cap": 4600
+  },
+  "cpu_hybrid_page_publication_retry": {
+    "before": {
+      "logits": 512,
+      "different": 512,
+      "max_error": 15.668899536132812
+    },
+    "after": {
+      "logits": 512,
+      "different": 0,
+      "max_error": 0.0
+    },
+    "fixture_input_tokens": 3,
+    "fixture_revision": "Generated Qwen3.5 hybrid",
+    "fixture_model_sha256": "46c55169565987d41fc9ca16d1a0f9238dcb5ea37bc560e1464fe6a470ad6b94"
+  },
+  "exact_row_limit": {
+    "check": "Generated model KV resource correctness",
+    "fixture_sha256": {
+      "model.safetensors": "7a6abefb58bb213058f61a890c99e44f53d694474eee49f177cf353459b4e09b",
+      "config.json": "cedf77ab6b71806626620c799672c9cac4774c73a45e2d03bf286c9cd47e47cb"
+    },
+    "prompt_tokens": 117,
+    "prompt_sha256": "53e471235c248535484b257b68c234fa0bff242592fa404a98c7427ba79a29fb",
+    "prefill_chunk": 32,
+    "context_cap": 192,
+    "packed_fp16_tail": 32,
+    "cases": [
+      {
+        "backend": "cpu",
+        "kv_cache": "paged-f16",
+        "final_live_row_bytes": 100352,
+        "exact_budget_bytes": 188416,
+        "below_budget_refused": true,
+        "logit_values": 2560,
+        "capped_and_unlimited_exact": true,
+        "logit_sha256": "89035eb32f3f97746923079d13a1ad2e7514a29cc469eda088008e6df3c9a00a"
+      },
+      {
+        "backend": "cpu",
+        "kv_cache": "tq2_5",
+        "final_live_row_bytes": 100352,
+        "exact_budget_bytes": 188416,
+        "below_budget_refused": true,
+        "logit_values": 2560,
+        "capped_and_unlimited_exact": true,
+        "logit_sha256": "daa317727e2b6311d382d55a4ae9a451ac667d21a41b232a3f6a07039cc9f7af"
+      },
+      {
+        "backend": "cpu",
+        "kv_cache": "tq3_5",
+        "final_live_row_bytes": 100352,
+        "exact_budget_bytes": 188416,
+        "below_budget_refused": true,
+        "logit_values": 2560,
+        "capped_and_unlimited_exact": true,
+        "logit_sha256": "2fa72faabba6f0877be53bc884c7c00a157046f8c118360ea8e1c85b83351742"
+      },
+      {
+        "backend": "metal",
+        "kv_cache": "paged-f16",
+        "final_live_row_bytes": 100352,
+        "exact_budget_bytes": 180224,
+        "below_budget_refused": true,
+        "logit_values": 2560,
+        "capped_and_unlimited_exact": true,
+        "logit_sha256": "6a29e9a2897e75b87a5d3db7c0cbe3edc144b213bbf01acaf27f5246f99ae834"
+      },
+      {
+        "backend": "metal",
+        "kv_cache": "tq2_5",
+        "final_live_row_bytes": 100352,
+        "exact_budget_bytes": 180224,
+        "below_budget_refused": true,
+        "logit_values": 2560,
+        "capped_and_unlimited_exact": true,
+        "logit_sha256": "9dc52d06cfe7290574574843d35935f703c6aa7f8ba695ad5bd59d45ed587589"
+      },
+      {
+        "backend": "metal",
+        "kv_cache": "tq3_5",
+        "final_live_row_bytes": 100352,
+        "exact_budget_bytes": 180224,
+        "below_budget_refused": true,
+        "logit_values": 2560,
+        "capped_and_unlimited_exact": true,
+        "logit_sha256": "b57010bb1889f099fef6b5f7866515fe68982ec6b04211c833c0279f1688f52f"
+      }
+    ]
+  },
+  "real_checkpoint": {
+    "classification": "Local real-checkpoint correctness",
+    "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "model_files_sha256": {
+      "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+      "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+      "generation_config.json": "835fffe355c9438e7a25be099b3fccaa98350b83451f9fd2d99512e74f1ade48",
+      "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+      "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+      "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+    },
+    "rows": [
+      {
+        "case": "present",
+        "mode": "tq2_5",
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "prompt_tokens": 1024,
+        "output_tokens": [
+          16,
+          23,
+          23,
+          18,
+          151645
+        ],
+        "output_text": "1883",
+        "matched_mlx_fp16": true,
+        "private_row_cap": 9289728,
+        "unlimited_sha256": "70c30459c6fa877e01673db45eed192b717665f0da5a67949c4c2b6f6e55f6a0",
+        "capped_sha256": "4271153baf771a22f0388ac767027e95e029f883868eca058c50e9ffb3f9401e"
+      },
+      {
+        "case": "present",
+        "mode": "tq3_5",
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "prompt_tokens": 1024,
+        "output_tokens": [
+          16,
+          23,
+          23,
+          18,
+          151645
+        ],
+        "output_text": "1883",
+        "matched_mlx_fp16": true,
+        "private_row_cap": 9289728,
+        "unlimited_sha256": "a119b037c59261eeb0794ebd4e213139ed27d05ddd7bdca9c898684c51fdd596",
+        "capped_sha256": "5295c68b9cd37714232e4b1314e40fee91595aefdb730bcaa6b7362289a2c2f1"
+      },
+      {
+        "case": "absent",
+        "mode": "tq2_5",
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "prompt_tokens": 1024,
+        "output_tokens": [
+          51378,
+          151645
+        ],
+        "output_text": "UNKNOWN",
+        "matched_mlx_fp16": true,
+        "private_row_cap": 8994816,
+        "unlimited_sha256": "f897e0cc4f15a6f77150f35c25d6c10cd03b40291f74304e15515cd7afa133f8",
+        "capped_sha256": "8248da5c0b34d95c04bc165c99874c5b9d489aee3a5d35c3fd156d59820315a5"
+      },
+      {
+        "case": "absent",
+        "mode": "tq3_5",
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "prompt_tokens": 1024,
+        "output_tokens": [
+          51378,
+          151645
+        ],
+        "output_text": "UNKNOWN",
+        "matched_mlx_fp16": true,
+        "private_row_cap": 8994816,
+        "unlimited_sha256": "4df0140ed4a7eb7d57e95f7afa7323a1ae6f407c9af51be87a29dd4d0ca522b5",
+        "capped_sha256": "cf77589d6ca58cd7e2626f361bf3d14ce0f72a22243f3efe0c5d59a4cd0bf2bb"
+      }
+    ]
+  },
+  "swift_fixture_setup": "An initial 2,048-token service config rejected the cancellation test before generation. The complete rerun raised the fixture context cap to 4,600 and passed all six tests.",
+  "raw_sha256": {
+    "ctest.log": "698e812f99c647e272d45bb98c3f0cc52e4c6dedf9bf711f9de1b79d873d306b",
+    "target.log": "16f2a19e15aaf98f93c97c18501c0bb17ea3d3759bb33ab2eb9e06147ad50eb1",
+    "full.log": "fb3cfda0aceadf78ad99c4d5c23145069455c8c580d5a6307abc59d88ff5cc9a",
+    "swift-capped.log": "d716c271c37f3e2b79ea1155e3bbb1765ada1465148aee5edcbf2f30c4904ce5",
+    "swift-capped-full-suite.log": "d6f771848654ff439565524710b2dd76d96cf2edc649795513166ddc201c1a0a",
+    "hybrid-before.json": "bc744539ce9f764de9698e31884a3522e83c195dba25f0b373841732ce73e74f",
+    "hybrid-after.log": "5086fdb354d2488f159cac84bfb64c1ae9b528751ee767cbe7a8e7a32ff8b3ba",
+    "budget-fixture-receipt.json": "d80c4651a1548e1e6575297aecdc8e8b053b2e02a8d527b555b5a982853d0aba",
+    "real-corrected-caps.json": "1925aa7a82983239859836602dfd59ec400ef5d147c09442b468b98670e6194a"
+  },
+  "scope": "Each arm was a single correctness replay with zero warmups. Private-row limits cover staged and partial KV payload, including shared committed row lifetimes. Whole-process RSS and decode speed were not qualification targets."
+}

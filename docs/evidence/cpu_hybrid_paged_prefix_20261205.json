@@ -1,0 +1,365 @@
+{
+  "date": "2026-12-05",
+  "evidence_class": "correctness",
+  "backend": "native CPU",
+  "opt_in": "reuse_paged_prefix",
+  "method": "Capture committed KV, convolution history and DeltaNet state at the natural start of the final prefill pass of a multi-pass text prompt. Reuse one checkpoint only when every saved token matches and at least one query remains.",
+  "generated_profile_results": [
+    {
+      "family": "qwen3_5",
+      "mode": "paged-f16",
+      "length": 245,
+      "reused": 217,
+      "tokens": [
+        407,
+        393,
+        321,
+        281,
+        446,
+        40,
+        169
+      ]
+    },
+    {
+      "family": "qwen3_5",
+      "mode": "tq3_5",
+      "length": 245,
+      "reused": 227,
+      "tokens": [
+        407,
+        393,
+        321,
+        281,
+        446,
+        40,
+        169
+      ]
+    },
+    {
+      "family": "qwen3_5",
+      "mode": "tq2_5",
+      "length": 245,
+      "reused": 227,
+      "tokens": [
+        407,
+        393,
+        321,
+        281,
+        446,
+        40,
+        169
+      ]
+    },
+    {
+      "family": "qwen3_5_moe",
+      "mode": "paged-f16",
+      "length": 245,
+      "reused": 217,
+      "tokens": [
+        330,
+        315,
+        491,
+        367,
+        70,
+        374,
+        262
+      ]
+    },
+    {
+      "family": "qwen3_5_moe",
+      "mode": "tq3_5",
+      "length": 245,
+      "reused": 227,
+      "tokens": [
+        330,
+        315,
+        491,
+        367,
+        70,
+        201,
+        352
+      ]
+    },
+    {
+      "family": "qwen3_5_moe",
+      "mode": "tq2_5",
+      "length": 245,
+      "reused": 227,
+      "tokens": [
+        330,
+        315,
+        491,
+        367,
+        70,
+        201,
+        352
+      ]
+    },
+    {
+      "family": "qwen3_next",
+      "mode": "paged-f16",
+      "length": 245,
+      "reused": 217,
+      "tokens": [
+        56,
+        393,
+        301,
+        493,
+        371,
+        349,
+        331
+      ]
+    },
+    {
+      "family": "qwen3_next",
+      "mode": "tq3_5",
+      "length": 245,
+      "reused": 227,
+      "tokens": [
+        56,
+        268,
+        24,
+        307,
+        347,
+        285,
+        419
+      ]
+    },
+    {
+      "family": "qwen3_next",
+      "mode": "tq2_5",
+      "length": 245,
+      "reused": 227,
+      "tokens": [
+        56,
+        268,
+        24,
+        307,
+        347,
+        299,
+        378
+      ]
+    }
+  ],
+  "generated_long_changed_suffix": [
+    {
+      "length": 260,
+      "mode": "paged-f16",
+      "reused": 256,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    },
+    {
+      "length": 260,
+      "mode": "tq3_5",
+      "reused": 196,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    },
+    {
+      "length": 260,
+      "mode": "tq2_5",
+      "reused": 196,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    },
+    {
+      "length": 16384,
+      "mode": "paged-f16",
+      "reused": 16256,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    },
+    {
+      "length": 16384,
+      "mode": "tq3_5",
+      "reused": 16324,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    },
+    {
+      "length": 16384,
+      "mode": "tq2_5",
+      "reused": 16324,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    },
+    {
+      "length": 131072,
+      "mode": "paged-f16",
+      "reused": 130944,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    },
+    {
+      "length": 131072,
+      "mode": "tq3_5",
+      "reused": 131012,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    },
+    {
+      "length": 131072,
+      "mode": "tq2_5",
+      "reused": 131012,
+      "fresh_logits_matched": 4,
+      "vocab": 128
+    }
+  ],
+  "long_fixture": {
+    "model": "generated Qwen3.5, one recurrent layer and one terminal full-attention layer",
+    "checkpoint_sha256": "30faaa8ed43769d4d3a745efb6a3719f073837062e2db2eae0363705b7a6ec71",
+    "reference": "A fresh decoder evaluated the changed prompt with prefix reuse disabled. The check compares all logits after the final prompt token and three continuation tokens."
+  },
+  "negative_control": "Skipping DeltaNet state restoration failed the full-logit comparison on a generated checkpoint.",
+  "tests": {
+    "paged_decoder": "31 passed, 35 skipped in 26.03s",
+    "native": "CPU engine and paged KV CTest suites",
+    "scoped_cpu_run": "63 passed, 40 skipped in 41.19s",
+    "final_build_long_fixture_rerun": {
+      "comparisons": 9,
+      "all_match": true
+    }
+  },
+  "source_sha256": {
+    "native/engine/src/decoder.cpp": "55cd342e31d2fc65d9dc498f2584c4f40166b50562d7432ca36ebcc64c8533ec",
+    "native/engine/src/kv_paged.cpp": "ab2ae71bd4d7a9c55e87a8048dbe7aaec2d888831e09cc096b49273354ce3ba4",
+    "native/engine/src/kv_paged.h": "83a5c6351ddc95fb88197fb41ead41ff1f3743f234a2160df022395f7a1b9bad",
+    "native/engine/tests/kv_paged_tests.cpp": "b83ef97fd5ae891bd2029755291356875ff73e203afdb6d3d2053fa97cfad276",
+    "native/engine/tools/paged_memory_report.h": "79567f23662fabaf8ce346e249218395e47eac0cf284f2985ccf30f263e6e2dc",
+    "tests/test_paged_decoder.py": "319a37c1e3130b2c09eb977bed8a226b7b5c3acfb52e71688d0edbc573da9031"
+  },
+  "build_artifacts_sha256": {
+    "final_128k_fixture_worker": "11d7c19297dd5a2645c75e22706069a68daeffaf42ba71cbb634f1124a8cd0b2",
+    "final_native_cli": "afe02c2e33da32bdfc83a66f4ee25becff5a76b4b941425d92a5ea78a4f99e91",
+    "real_checkpoint_cold_vs_warm_worker": "eb1ef9fd6b5bee59074e485011cfe62beb5c16acbb6ddb124d9d87547b5450a9",
+    "generated_missing_delta_control": "427d614c0334adeba8df2440387c26f6d27e438ed1ec1c2e451f0e3dca736618"
+  },
+  "real_checkpoint_memory_probe": {
+    "model_revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+    "prompt_tokens": 2,
+    "linear_layers": 18,
+    "checkpoint_recurrent_bytes": 20201472,
+    "checkpoint_token_bytes": 4,
+    "checkpoint_private_row_bytes": 12288
+  },
+  "metal_candidate": {
+    "compiled": true,
+    "fixture_dispatch_verified": false,
+    "generated_fixture_protocol_sha256": "76379fe1d9d22e17f6e04d152467427bc50849f4675aa058991393f55b180e8e"
+  },
+  "real_checkpoint_replay": {
+    "model_revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+    "rows": [
+      {
+        "mode": "paged-f16",
+        "reused": 128,
+        "identical_logit_rows": 5,
+        "vocab": 248320,
+        "tokens": [
+          16,
+          23,
+          23,
+          18,
+          248046
+        ],
+        "answer": "1883",
+        "expected": "1883",
+        "correct": true,
+        "target_present": true,
+        "prompt_sha256": "3f95ef2cb6de383a4e243df78c3781053312bd9e01967228476b2e92042d4aa6",
+        "exact_tokens_with_archived_metal_fp16": true
+      },
+      {
+        "mode": "tq3_5",
+        "reused": 196,
+        "identical_logit_rows": 5,
+        "vocab": 248320,
+        "tokens": [
+          16,
+          23,
+          23,
+          18,
+          248046
+        ],
+        "answer": "1883",
+        "expected": "1883",
+        "correct": true,
+        "target_present": true,
+        "prompt_sha256": "3f95ef2cb6de383a4e243df78c3781053312bd9e01967228476b2e92042d4aa6",
+        "exact_tokens_with_archived_metal_fp16": true
+      },
+      {
+        "mode": "tq2_5",
+        "reused": 196,
+        "identical_logit_rows": 5,
+        "vocab": 248320,
+        "tokens": [
+          16,
+          23,
+          23,
+          18,
+          248046
+        ],
+        "answer": "1883",
+        "expected": "1883",
+        "correct": true,
+        "target_present": true,
+        "prompt_sha256": "3f95ef2cb6de383a4e243df78c3781053312bd9e01967228476b2e92042d4aa6",
+        "exact_tokens_with_archived_metal_fp16": true
+      },
+      {
+        "mode": "paged-f16",
+        "reused": 128,
+        "identical_logit_rows": 2,
+        "vocab": 248320,
+        "tokens": [
+          49649,
+          248046
+        ],
+        "answer": "UNKNOWN",
+        "expected": "UNKNOWN",
+        "correct": true,
+        "target_present": false,
+        "prompt_sha256": "234c58431a864f53ff3aae31f220bf86c5c1bfbd37813f70d76d2d203e63df7f",
+        "exact_tokens_with_archived_metal_fp16": true
+      },
+      {
+        "mode": "tq3_5",
+        "reused": 196,
+        "identical_logit_rows": 2,
+        "vocab": 248320,
+        "tokens": [
+          49649,
+          248046
+        ],
+        "answer": "UNKNOWN",
+        "expected": "UNKNOWN",
+        "correct": true,
+        "target_present": false,
+        "prompt_sha256": "234c58431a864f53ff3aae31f220bf86c5c1bfbd37813f70d76d2d203e63df7f",
+        "exact_tokens_with_archived_metal_fp16": true
+      },
+      {
+        "mode": "tq2_5",
+        "reused": 196,
+        "identical_logit_rows": 2,
+        "vocab": 248320,
+        "tokens": [
+          49649,
+          248046
+        ],
+        "answer": "UNKNOWN",
+        "expected": "UNKNOWN",
+        "correct": true,
+        "target_present": false,
+        "prompt_sha256": "234c58431a864f53ff3aae31f220bf86c5c1bfbd37813f70d76d2d203e63df7f",
+        "exact_tokens_with_archived_metal_fp16": true
+      }
+    ],
+    "prompt_length": 256,
+    "cold_comparison": "Replay in the same decoder after reset, with a checkpoint captured on the first request. Every returned float logit was compared byte-for-byte.",
+    "checkpoint": "mlx-community/Qwen3.5-0.8B-OptiQ-4bit",
+    "worker_sha256": "eb1ef9fd6b5bee59074e485011cfe62beb5c16acbb6ddb124d9d87547b5450a9"
+  }
+}

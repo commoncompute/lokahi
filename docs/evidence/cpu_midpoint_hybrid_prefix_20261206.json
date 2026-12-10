@@ -1,0 +1,93 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "Generated native CPU decoder correctness",
+  "model": "Synthetic hybrid Qwen3.5 checkpoint with a terminal full-attention layer",
+  "procedure": "Two requests of the same length differ only at the reported index. Split the first prefill after the pass that contains the changed index. The second request restores the preceding natural pass boundary. Compare the intermediate row with a fresh split prefill, the final row with a fresh whole prefill, and three forced decode steps in each branch. Require changing the one token to change the intermediate logits.",
+  "comparison": "bit-for-bit across the vocabulary, both branches",
+  "native_sha256": "7066765f0f374d6fc302aad9d77760378febae6bb527fa9de71e74e7ea7f33c2",
+  "probe_sha256": "0fa0ea679b32f0d8e4edc19d6fabed2bb20769a07a86cf207e39d9ef182b4633",
+  "results": [
+    {
+      "mode": "paged-f16",
+      "length": 536,
+      "changed": 252,
+      "first_request_split": 256,
+      "second_request_reused": 128,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    },
+    {
+      "mode": "tq2_5",
+      "length": 536,
+      "changed": 252,
+      "first_request_split": 260,
+      "second_request_reused": 196,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    },
+    {
+      "mode": "tq3_5",
+      "length": 536,
+      "changed": 252,
+      "first_request_split": 260,
+      "second_request_reused": 196,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    },
+    {
+      "mode": "paged-f16",
+      "length": 32768,
+      "changed": 16368,
+      "first_request_split": 16384,
+      "second_request_reused": 16256,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    },
+    {
+      "mode": "tq2_5",
+      "length": 32768,
+      "changed": 16368,
+      "first_request_split": 16388,
+      "second_request_reused": 16324,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    },
+    {
+      "mode": "tq3_5",
+      "length": 32768,
+      "changed": 16368,
+      "first_request_split": 16388,
+      "second_request_reused": 16324,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    },
+    {
+      "mode": "paged-f16",
+      "length": 131072,
+      "changed": 65520,
+      "first_request_split": 65536,
+      "second_request_reused": 65408,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    },
+    {
+      "mode": "tq2_5",
+      "length": 131072,
+      "changed": 65520,
+      "first_request_split": 65540,
+      "second_request_reused": 65476,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    },
+    {
+      "mode": "tq3_5",
+      "length": 131072,
+      "changed": 65520,
+      "first_request_split": 65540,
+      "second_request_reused": 65476,
+      "matching_logit_rows": 10,
+      "vocab": 128
+    }
+  ],
+  "limits": "Generated CPU results. The 128K checkpoint performance and answer checks use independent fresh requests."
+}

@@ -1,0 +1,322 @@
+{
+  "date": "2026-12-09",
+  "classification": "Full-model retrieval correctness on one physical Apple M1.",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_build": "25G83"
+  },
+  "protocol": {
+    "warmups": 0,
+    "independent_generations": 1,
+    "prompt_tokens": 32768,
+    "max_new_tokens": 16,
+    "prefill_chunk": 512,
+    "fp16_tail_tokens": 128,
+    "backend": "metal",
+    "cache_mode": "tq2_5",
+    "kv_page_layout": "channel-keys-corrected-values",
+    "weights": "4-bit local MLX checkpoint",
+    "reference_kv_dtype": "float16",
+    "segmentation": "Resumed from a saved 2,052-token prefix on December 8 and from 27,652 tokens on December 9. Each completed interval persisted a content-addressed checkpoint.",
+    "comparison": "Greedy token IDs through the stop token and exact trimmed answer. No throughput measurement."
+  },
+  "absent_score": {
+    "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "worker_sha256": "95d0a6e51956f530832e59f3a6eb6bc28abe846686dde26af8c9e77ff05d0a9d",
+    "backend": "metal",
+    "cache": "tq2_5",
+    "layout": "channel-keys-corrected-values",
+    "prompt_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+    "prompt_tokens": 32768,
+    "input_change": [
+      16369
+    ],
+    "packed_record_tokens": 18,
+    "packed_range": [
+      4,
+      32580
+    ],
+    "text": "UNKNOWN",
+    "tokens": [
+      51378,
+      151645
+    ],
+    "expected": "UNKNOWN",
+    "correct": true,
+    "reference_tokens": [
+      51378,
+      151645
+    ],
+    "exact_mlx_token_parity": true,
+    "result_sha256": "6220ebc7bc0f7aa0a7ba835729dee9e63eefdff4cc45741d247c658f195befa5",
+    "first_logits_sha256": "6f69faad2209cf1ee1ddb43266bfe65ae1bc5b1bf0d5756cec28945f65baea4a"
+  },
+  "saved_checkpoints": [
+    {
+      "start": 0,
+      "end": 196,
+      "descriptor_sha256": "d62006548cee82ad024e655424fabc2cf004672525ac04692e187495b36b2d50",
+      "record_sha256": "dd17c4ae5d42fcab8566c58a5d17b44e2ade07aa8f2df87810d99648d5799828"
+    },
+    {
+      "start": 196,
+      "end": 1028,
+      "descriptor_sha256": "e9601f32813f3d84d1d4a5379282e96e6c658ee3b3229a4e43e357b30c8cf80b",
+      "record_sha256": "2b6092b857bc14f1bb71551b9c599d6ffe38589b20a75bd86f1154e6b0aee16d"
+    },
+    {
+      "start": 1028,
+      "end": 2052,
+      "descriptor_sha256": "15c9ab7bcceb0e81a2da6a4180704e8be3a9221e1ac62a982836882cb5c99782",
+      "record_sha256": "24c8bc51785055080a8bf0ef9db6ea1b56565955dbf9a2a18a1a95a185c27605"
+    },
+    {
+      "start": 2052,
+      "end": 3076,
+      "descriptor_sha256": "2a86608a9bd6d8240205fad379beaeb62176150627dcfc8894f67c9509ab508f",
+      "record_sha256": "ecc69344c3af77f6a6377ec18e517c1fa6b4ac7848fd5cff7e682f5a62f55dca"
+    },
+    {
+      "start": 3076,
+      "end": 4100,
+      "descriptor_sha256": "81c959599acf897d6cc8b71cf85b33a77a9124307f52da44495d847c08785487",
+      "record_sha256": "082de91aff988916c0d1afae1112a62903d99225dad0647f0e0ffe15d930d79d"
+    },
+    {
+      "start": 4100,
+      "end": 5124,
+      "descriptor_sha256": "c11e1c3259190636e6da6cab4e7b6cc1af1e911d15b43fb99c2e939d7adbf304",
+      "record_sha256": "b62c458ff72f4f721cafa3ea55d17dab32a1f7d368a4bb660be44e8fd2748c16"
+    },
+    {
+      "start": 5124,
+      "end": 6148,
+      "descriptor_sha256": "73ac2c1782d4831d8667a0563ce95970a84a400a8ea7a3de07e0165dc15a09cb",
+      "record_sha256": "3a3b1c1d6afba8b8bddd84c56a8b95280f505f5fe221f7e12b4dec9e5186b8b4"
+    },
+    {
+      "start": 6148,
+      "end": 7172,
+      "descriptor_sha256": "4b18177f0290ea202820e70e070ac4f0405111ca704849295c4c370d6ac782ee",
+      "record_sha256": "810ca3d7b4f4eeb1dd1a39610a29956ddfbbc52f1a4cb0ae600a6316b4d01919"
+    },
+    {
+      "start": 7172,
+      "end": 8196,
+      "descriptor_sha256": "a24987855cc12e63db339d018cdfbf972dc3755b4cb89f080418047645aa24fe",
+      "record_sha256": "1c1f3b986d00186f7dafe2d16ee261f09de289a94c949539ff73ea1177b9a0c7"
+    },
+    {
+      "start": 8196,
+      "end": 9220,
+      "descriptor_sha256": "5e2c0aca0d8574b53ebf33935522b0532fbd8497ed94f9f9144504d741c9fae7",
+      "record_sha256": "aaa1bd7f4763e7359ee87f38e738b845905d5c6c33015b7f7c9d889c7ace22cf"
+    },
+    {
+      "start": 9220,
+      "end": 10244,
+      "descriptor_sha256": "0292ee06dc48917428e4eeec68b7616ad27025b70bc580359b7a75209dacfb2e",
+      "record_sha256": "b8956e151e777d64a7f10045eb00b9ee56ba1ebf136db70aa4d157c5aa5c0bda"
+    },
+    {
+      "start": 10244,
+      "end": 11268,
+      "descriptor_sha256": "1f004f2c9fb8745901368f284499f9bc0e6565a815a4e0d18290aaab5fef0392",
+      "record_sha256": "467b2d9426e5a75343c8294161b0acd112162c43165251d2d8b13fec5112ddc6"
+    },
+    {
+      "start": 11268,
+      "end": 12292,
+      "descriptor_sha256": "2180260724c5a0180a420491dfd048effd10a6bdd75292cd8f5edb42abf398d9",
+      "record_sha256": "3345a424ab19e5dc8a2749517a0426c976b0faeafe1f1d92abc25a2d1c7d62c2"
+    },
+    {
+      "start": 12292,
+      "end": 13316,
+      "descriptor_sha256": "838b3a66f6a9df73cdeb94370ccc926cbe8d90c950f43360d957bd9e46f64f2a",
+      "record_sha256": "f3d052c15c2f71bbabf8afeda99306f18ad7d6bd5beec602cb678b9cb03856a3"
+    },
+    {
+      "start": 13316,
+      "end": 14340,
+      "descriptor_sha256": "bf7ac166d61d468798415926a350ca7b4264cf0c3c09dd4a87aa8c702a4e9404",
+      "record_sha256": "8217d0fc377ed1ca64dccad6c8d8ee4f1f41d9ff6c72848fd89aab937d663441"
+    },
+    {
+      "start": 14340,
+      "end": 15364,
+      "descriptor_sha256": "1578f6e8b1280a54e6ff548f6e16e14c2ce2ea34fa43e7e60805c1be3f3059e1",
+      "record_sha256": "bd36582968c72b386f5b725a83cc0498dad3006e3c4752dc01989a6bb63fe2ce"
+    },
+    {
+      "start": 15364,
+      "end": 16388,
+      "descriptor_sha256": "b6a7e856887a846b3292e56b7c4b1e7dc441e41f1237d4933ef785b9567b7a17",
+      "record_sha256": "defa9b4a7f51692cbc5fd7c0689552dffc23038f2c6d95c8efb093b7e54e2acd"
+    },
+    {
+      "start": 16388,
+      "end": 17412,
+      "descriptor_sha256": "e36729c115dbe2a245a4530d6fd8401b2ee0d6ada131b87cf91fa1a0bfb15e06",
+      "record_sha256": "c399b3fc7fb421a07211ed077f72b34b8066c475e4d7f50c6ac13b26995b39a9"
+    },
+    {
+      "start": 17412,
+      "end": 18436,
+      "descriptor_sha256": "4a4493d7612a66afc82bc37d79944f74a2ed48e82dba0142aaf8cb5f0134bd9f",
+      "record_sha256": "3d0f4c0b510076fa9693306f9a67028883b5d6f3c244328e30c761c9b8acfec9"
+    },
+    {
+      "start": 18436,
+      "end": 19460,
+      "descriptor_sha256": "b7c7975686818c51241ef4de9cde2f02c69a472bfce1a4be475725b9c5867d97",
+      "record_sha256": "b2a9ba2ff3922f0ff314358d1c93170eea536a82988dd77a90ea71ad7bc3fa8b"
+    },
+    {
+      "start": 19460,
+      "end": 20484,
+      "descriptor_sha256": "8e029e681a99d3515671b795bfd94eb66bb6293fabc8e44d5bfb234671d54384",
+      "record_sha256": "a2b547b5da7fdbd41023801d01f8a4c1c3c268b40cfe92ce96512f115af7f5e7"
+    },
+    {
+      "start": 20484,
+      "end": 21508,
+      "descriptor_sha256": "ca82351a2c4db4edb6232b6ca5a999bdc1684375c548758b8d93f64ff369272a",
+      "record_sha256": "286eaea25d782f101eb8e01dd7bca7529ade67925bcd691b83e1c52f3c7aedc3"
+    },
+    {
+      "start": 21508,
+      "end": 22532,
+      "descriptor_sha256": "7941584a60e7b3f3bcb20b631092534141f58cf1427628b063dae56c6fe179c8",
+      "record_sha256": "e418004f4a80d407bcde4e3577e1f61aac2dbdc0724322ea69f38402f48a6bfc"
+    },
+    {
+      "start": 22532,
+      "end": 23556,
+      "descriptor_sha256": "056e7cfe1352e0513852d1fc8c88ad0b364c0bf30c8cff7a471b5e7314c29eaa",
+      "record_sha256": "1b893c51e57b9d2c1e282ef38faad568c1b92f0a36c022e17cb7461a3bc2cd5b"
+    },
+    {
+      "start": 23556,
+      "end": 24580,
+      "descriptor_sha256": "e06cdb4ea2778103a9580f6a230619096f82e26ed4c7c00f7f5a27be2f747022",
+      "record_sha256": "5922662f9966707ee376dac3f0b35fdf7b89b68f83eb40f13ef0d0e17fef97fb"
+    },
+    {
+      "start": 24580,
+      "end": 25604,
+      "descriptor_sha256": "4e767f55e7db4ff276d1309f42a1a5a26e60b5dec40234a270a70347a64b2f34",
+      "record_sha256": "196566ad3634542381bf648bc79149e9ca726e632fe1e720d305a63b48e8247e"
+    },
+    {
+      "start": 25604,
+      "end": 26628,
+      "descriptor_sha256": "779aa5ccb15ff055f56bd64e69e88ca636d11d59e3e2636550a8090d51066bbc",
+      "record_sha256": "89358d98d123a980166b13f1141b3a62ec6fd086ae5bcf91b86d7b0f6b1beb9a"
+    },
+    {
+      "start": 26628,
+      "end": 27652,
+      "descriptor_sha256": "ec9d312605a8456ec925980f481570b6ef640d3832b2d46b6e3e80f1513eadce",
+      "record_sha256": "201df9f867287d5a6c6fa067672813bae019396f31f8d85b165f052c4f198289"
+    },
+    {
+      "start": 27652,
+      "end": 28676,
+      "descriptor_sha256": "e75e33483f8a12287281d88168cb821348d9484c14ad2f614316e0b7f81630b2",
+      "record_sha256": "b9929d00191afa1331ea1524ac6d62a3e6c7d3acda632d196c0f73c25974a77b"
+    },
+    {
+      "start": 28676,
+      "end": 29700,
+      "descriptor_sha256": "a446f85a4d3c27ff49ffecb2d9faff9ea0c1f3cf610e7098a300b74555002bb6",
+      "record_sha256": "0af31b8b499f69c89e6b1f4dfd4bd8b708dba3ff363466429113eb4cfbb3bc08"
+    },
+    {
+      "start": 29700,
+      "end": 30724,
+      "descriptor_sha256": "d55b16ec6addbca31ac608b53ff62c18a48b2317f87f7e50ea4054598c2ddfa2",
+      "record_sha256": "cffe47054322ab1afe2fc9c87a460be37941f4c0228995c9d1b779d3638a0ece"
+    },
+    {
+      "start": 30724,
+      "end": 31748,
+      "descriptor_sha256": "0c2393d51f41f5e2cb392c697014a0eca6d4615ef31540de3ea1854414660766",
+      "record_sha256": "aef2158ed28ca983a8816dd067310da564bd6dc651717bb63c7aa71d87620871"
+    }
+  ],
+  "checkpoint_execution_identity": "7fb8c1c083de3013375434efb8e7fc5d949bc6a7b3896a62ca4809ebdbb91f11",
+  "worker_manifest_sha256": "da5caeb7da31e81a0b863f942f218abd41cbd6ebb5548fc1df4ed27646aed216",
+  "model_files_sha256": {
+    "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+    "generation_config.json": "835fffe355c9438e7a25be099b3fccaa98350b83451f9fd2d99512e74f1ade48",
+    "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+    "model.safetensors.index.json": "388d811b8b7c2608dd04cce1bcb04a8bf715d19b42790894e6d3427ff429a777",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+  },
+  "reference": {
+    "file": "apple_m1_qwen3_4b_32k_layerwise_mlx_retrieval_20261207.json",
+    "sha256": "bc71216356c18503c73bda85365ba63c4d69a5a154ea6bc66035ed3a03f4bfaf"
+  },
+  "present_control": {
+    "file": "apple_m1_corrected_32k_retrieval_2_5_20261206.json",
+    "sha256": "1ebfe0ff824c932362e3969bdf61113eb987c982785592569bcf14a3ccda867f",
+    "tokens": [
+      16,
+      23,
+      23,
+      18,
+      151645
+    ],
+    "text": "1883",
+    "worker_sha256": "0b96a585aafeb3c93779b3425605d07bdc276864e6176b3ab8890ad18e70fab6",
+    "scope": "Earlier uninterrupted positive used a different native binary."
+  },
+  "earlier_absent_attempt": {
+    "file": "apple_m1_qwen3_4b_32k_corrected_absent_window_20261207.json",
+    "sha256": "99f62f213e6491f3c307e39b84e31d58ce5ae1844149d96be4fa2cd8bf26d877"
+  },
+  "prior_ssd_guard": {
+    "file": "apple_m1_qwen3_4b_32k_absent_checkpoint_guard_20261208.json",
+    "sha256": "6af13f6ab50efd94f51318755ab923092818089eb08225d0f73c30db3fbe9206"
+  },
+  "verified_distinct_saved_page_payloads": 559,
+  "paged_kv_memory": {
+    "fp16_equivalent_bytes": 4831985664,
+    "quantized_kv_layers": 36,
+    "fp16_kv_layers": 0,
+    "resident_page_payload_bytes": 920125440,
+    "resident_page_allocation_bytes": 920125440,
+    "mapped_fp16_page_bytes": 0,
+    "resident_code_bytes": 750551040,
+    "resident_norm_bytes": 37527552,
+    "resident_key_center_bytes": 75055104,
+    "resident_fp16_row_bytes": 19464192,
+    "private_row_allocation_bytes": 8994816,
+    "spilled_payload_bytes": 0,
+    "cache_live_page_bytes": 920125440,
+    "cache_peak_page_bytes": 929562624,
+    "resident_value_correction_bytes": 37527552
+  },
+  "resource_observations": {
+    "first": {
+      "at": "2026-12-08T14:19:36-07:00",
+      "committed_tokens": 7172,
+      "free_internal_bytes": 51723358208,
+      "system_memory_free_percent": 35
+    },
+    "last": {
+      "at": "2026-12-08T16:34:38-07:00",
+      "committed_tokens": 27652,
+      "free_internal_bytes": 43433574400,
+      "system_memory_free_percent": 41
+    },
+    "count": 136,
+    "sha256": "2477923908b06ea348caf9f7ab8f5e03db0e5a373fb104b57496f851bef72ed4",
+    "minimum_observed_free_internal_bytes": 43100798976,
+    "minimum_observed_system_memory_free_percent": 26,
+    "sampling": "December 8 samples beginning after checkpoint 7,172 and ending before the SSD guard. Minima cover those observations only."
+  }
+}

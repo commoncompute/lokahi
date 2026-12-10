@@ -1,0 +1,60 @@
+{
+  "date": "2026-12-07",
+  "classification": "Observed full-model native Metal prefill on a physical Apple M1, one frozen negative-control row.",
+  "as_of": "2026-12-08T05:31:49+00:00",
+  "status": "worker_stopped",
+  "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "model_files_sha256": {
+    "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+    "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+    "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9",
+    "generation_config.json": "835fffe355c9438e7a25be099b3fccaa98350b83451f9fd2d99512e74f1ade48"
+  },
+  "reference_mlx_fp16": {
+    "prompt_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+    "tokens": [
+      51378,
+      151645
+    ],
+    "text": "UNKNOWN"
+  },
+  "expected_text": "UNKNOWN",
+  "frozen_present_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+  "frozen_absent_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+  "changed_token_positions": [
+    16369
+  ],
+  "changed_record_range": [
+    16361,
+    16379
+  ],
+  "backend": "metal",
+  "cache": "tq2_5",
+  "page_layout": "channel-keys-corrected-values",
+  "prefill_chunk": 512,
+  "prefill_passes_per_buffer": 1,
+  "worker_sha256": "0b96a585aafeb3c93779b3425605d07bdc276864e6176b3ab8890ad18e70fab6",
+  "tuning_sha256": "2f7b1702bf50812398e8ea47a2ec20584042a127bdf17d70141b27ad086e7501",
+  "native_protocol_sha256": "12536463d788093950ae86dd93bd360dc73e337a198bdbabedb2d1c54b82c061",
+  "os_build": "25G83",
+  "observations": 287,
+  "prompt_tokens": 32768,
+  "last_prefill_observation": {
+    "completed_prompt_tokens": 18500,
+    "elapsed_seconds": 3673.82,
+    "process_footprint_bytes": 2416535936,
+    "process_resident_bytes": 803176448
+  },
+  "captured_trace_prefix_sha256": "ae940846ae102e33aab31fa0e6e542a49dfc34eab4e4b4fcfaa2c62922c83478",
+  "captured_trace_prefix_bytes": 37820,
+  "original_worker_timeout_seconds": 14400,
+  "native_answer_available": false,
+  "scope": "A prefill count measures progress only. The packed answer and its agreement with MLX are scored after generation.",
+  "concurrent_work": "Auxiliary CPU correctness checks ran during prefill, including an MLX FP16 control that stopped at its memory guard. The observed stop was system-wide and cannot be attributed to one process.",
+  "stop_class": "ValueError",
+  "stop_detail": "current memory pressure is unsafe: 19% free, below the 20% threshold",
+  "stop_receipt_sha256": "3b360a444d399fd1af684c771ac26f7e4c35a2343b6743c3df20ac969357405f",
+  "archived_worker_resumable": false
+}

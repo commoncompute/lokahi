@@ -1,0 +1,377 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "Host correctness, compiler intermediate representation and CPU fixture controls",
+  "experiment": "Use one exponential to compute the two rescaling terms in online softmax on corrected-value packed Metal pages.",
+  "change": "Choose the new maximum, exponentiate the lower score minus that maximum, and use a unit weight for the upper score. The unit expression keeps the behavior of infinity minus infinity. FP16 and other packed layouts retain their original loop.",
+  "host": {
+    "edge_states": 1125,
+    "generated_steps": 291600,
+    "float64_final_results": 900,
+    "max_abs_error_vs_float64": 4.48199084124e-07
+  },
+  "negative_control": "weight or state differed",
+  "generated_cpu_controls": [
+    {
+      "family": "qwen3_5",
+      "mode": "f16",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 4.002636705990881e-05
+    },
+    {
+      "family": "qwen3_5",
+      "mode": "tq3_5",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 5.3976650633558165e-06
+    },
+    {
+      "family": "qwen3_5",
+      "mode": "tq2_5",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 0.0006410927744582295
+    },
+    {
+      "family": "qwen3_5_moe",
+      "mode": "f16",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 7.461680070264265e-05
+    },
+    {
+      "family": "qwen3_5_moe",
+      "mode": "tq3_5",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 0.0005436675273813307
+    },
+    {
+      "family": "qwen3_5_moe",
+      "mode": "tq2_5",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 8.258699381258339e-06
+    },
+    {
+      "family": "qwen3_next",
+      "mode": "f16",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 0.00015208643162623048
+    },
+    {
+      "family": "qwen3_next",
+      "mode": "tq3_5",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 3.81631834898144e-05
+    },
+    {
+      "family": "qwen3_next",
+      "mode": "tq2_5",
+      "top_tokens": 58,
+      "identical_logits": 29696,
+      "relative_error": 0.0009067417704500258
+    }
+  ],
+  "compiled_shader_functions": [
+    {
+      "width": 256,
+      "layout": "plain",
+      "variants": [
+        {
+          "variant": "control",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        {
+          "variant": "candidate",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "width": 256,
+      "layout": "channel",
+      "variants": [
+        {
+          "variant": "control",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        {
+          "variant": "candidate",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "width": 256,
+      "layout": "corrected",
+      "variants": [
+        {
+          "variant": "control",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        {
+          "variant": "candidate",
+          "packed_function_exp_calls": [
+            1
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "width": 256,
+      "layout": "corrected-words",
+      "variants": [
+        {
+          "variant": "control",
+          "packed_function_exp_calls": [
+            2,
+            2,
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        {
+          "variant": "candidate",
+          "packed_function_exp_calls": [
+            1,
+            1,
+            1
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "width": 512,
+      "layout": "plain",
+      "variants": [
+        {
+          "variant": "control",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        {
+          "variant": "candidate",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "width": 512,
+      "layout": "channel",
+      "variants": [
+        {
+          "variant": "control",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        {
+          "variant": "candidate",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "width": 512,
+      "layout": "corrected",
+      "variants": [
+        {
+          "variant": "control",
+          "packed_function_exp_calls": [
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        {
+          "variant": "candidate",
+          "packed_function_exp_calls": [
+            1
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        }
+      ]
+    },
+    {
+      "width": 512,
+      "layout": "corrected-words",
+      "variants": [
+        {
+          "variant": "control",
+          "packed_function_exp_calls": [
+            2,
+            2,
+            2
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        },
+        {
+          "variant": "candidate",
+          "packed_function_exp_calls": [
+            1,
+            1,
+            1
+          ],
+          "fp16_function_exp_calls": [
+            2,
+            2,
+            2,
+            2
+          ]
+        }
+      ]
+    }
+  ],
+  "real_first_layer_replay": {
+    "rows": [
+      {
+        "bits": 2,
+        "query_position": 32767,
+        "heads": 32,
+        "channel_value_layout": "corrected",
+        "cold_token_range": [
+          4,
+          32580
+        ],
+        "packed_updates_checked": 1042432,
+        "matched_partial_states": 3296,
+        "final_output_coordinates": 4096,
+        "maximum_absolute_error_vs_numpy": 2.8775560406701928e-08
+      },
+      {
+        "bits": 3,
+        "query_position": 32767,
+        "heads": 32,
+        "channel_value_layout": "corrected",
+        "cold_token_range": [
+          4,
+          32580
+        ],
+        "packed_updates_checked": 1042432,
+        "matched_partial_states": 3296,
+        "final_output_coordinates": 4096,
+        "maximum_absolute_error_vs_numpy": 5.7352817356415287e-08
+      }
+    ],
+    "projection_sha256": "aca7aad40207ece4dc640750c458fb10e29f6e2c1ad77dfa49869a79fa59bb9d",
+    "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+    "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b"
+  },
+  "replay_method": "Reconstruct the keys and values of the last query of the 32K Qwen3 4B retrieval case. Compare both float32 recurrences on the same packed and FP16 scores. Combine partials spanning up to five pages and compare all 32 heads with direct float64 NumPy softmax. This is one layer and one query.",
+  "source_sha256": {
+    "control.metal": "148462b5434faa6fd07ef071c0ff4a744f4e3030e84aad3e2b2934c952505e1a",
+    "candidate.metal": "1bf847e47a21c26ac0a058ea22b260b407c54e470aba7ac9e18b322e90518601",
+    "steps.inc": "bbdc6c615c5f1daa6789a7254ba45cefeb8ba9093937b50d497dd7d3fbd20cfd",
+    "check.cpp": "3d536a35357b66b023ef6f8bdfd40c667070651529a7b4818b8afa137e075d87",
+    "partial.cpp": "0e7daa3d2606e2f45191e052eb00aa19a8213bf06a7e06322a79e1367609c362",
+    "real.py": "59fd17c1c3f151124b245990ce714a8f293c3626baab3e326d6c7928b3cb981a",
+    "air.py": "c84104de0f33a9ae487c14094ce0a83cf4bc83c2eacc8733eb3fedab7b481ed4",
+    "device.py": "d683beb552aca09c34152ac98a106902942ea2aa09114e682cb35ef7743d3601",
+    "inputs.json": "8159d6dd35c0910494aafd57c4475eabb74be873c82e6f0b6fcdd7d9b6f60b60"
+  },
+  "protocol": "Run generated Metal logits against NumPy and both isolated builds first. At 32K, compare the candidate to contiguous Metal FP16 in three warmups and ten interleaved pairs per mode. Stop a precision after its first replica if the upper throughput confidence bound is below one. Require an independent second replica for a speedup and compare all winners with the original packed shader.",
+  "status": "The candidate is in an isolated experimental build. On-device parity and end-to-end throughput remain pending."
+}

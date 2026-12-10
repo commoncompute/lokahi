@@ -3,7 +3,7 @@
 This document is the shared design and learning context for Lōkahi. Future work should use it as the project reference.
 
 The canonical detailed internal engine design is
-[`docs/LOKAHI_ENGINE_ARCHITECTURE.md`](LOKAHI_ENGINE_ARCHITECTURE.md).
+[`docs/architecture/LOKAHI_ENGINE_ARCHITECTURE.md`](architecture/LOKAHI_ENGINE_ARCHITECTURE.md).
 The canonical Common Compute/Lōkahi ownership and native service boundary is
 [`docs/COMMON_COMPUTE_RUNTIME.md`](COMMON_COMPUTE_RUNTIME.md). This context
 document retains the teaching-oriented explanation and historical roadmap.
@@ -669,7 +669,7 @@ worker generates an fp16 MIL 1.0/ios16 projection with shape
 through IOSurface, and compares readback with a deterministic CPU reference.
 On macOS 26.5.2 build 25F84 the maximum absolute error was `0.0`. This qualifies
 the local ANE runtime but does not yet authorize arbitrary linear shapes or a
-full transformer segment. See `docs/WAVE2_EVIDENCE.md`.
+full transformer segment. See `docs/evidence/WAVE2_EVIDENCE.md`.
 
 ### 10.2 Phase-adaptive heterogeneous execution
 

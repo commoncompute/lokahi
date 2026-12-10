@@ -1,0 +1,104 @@
+{
+  "date": "2026-12-09",
+  "classification": "One short full-model correctness diagnostic on one physical Apple M1.",
+  "os_build": "25G83",
+  "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "model_files_sha256": {
+    "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+    "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+    "model.safetensors.index.json": "388d811b8b7c2608dd04cce1bcb04a8bf715d19b42790894e6d3427ff429a777",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+    "generation_config.json": "835fffe355c9438e7a25be099b3fccaa98350b83451f9fd2d99512e74f1ade48",
+    "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+  },
+  "prompt_sha256": "59df3f1f69befb29eba3f809b935c936a9debdd8af486d3de4025ba493f84d33",
+  "expected": "UNKNOWN",
+  "prompt_tokens": 256,
+  "max_new_tokens": 16,
+  "independent_generations_per_reference": 1,
+  "record_start": 105,
+  "record_length": 18,
+  "archived_corrected_cpu": {
+    "tokens": [
+      785,
+      44619,
+      330,
+      2101,
+      38038,
+      24957,
+      220,
+      19,
+      20,
+      22,
+      1,
+      374,
+      537,
+      10007,
+      304,
+      279
+    ],
+    "text": "The depot \"Alpine Delta 457\" is not listed in the",
+    "exact_gold": false,
+    "packed_range": [
+      4,
+      68
+    ],
+    "raw_sha256": "8398c05064e5c8729ccd57791179f54efa76ce6634fa4955ee6badce741ea511"
+  },
+  "controls": {
+    "native_metal_fp16": {
+      "tokens": [
+        785,
+        44619,
+        330,
+        2101,
+        38038,
+        24957,
+        220,
+        19,
+        20,
+        22,
+        1,
+        374,
+        537,
+        10007,
+        304,
+        279
+      ],
+      "text": "The depot \"Alpine Delta 457\" is not listed in the",
+      "exact_gold": false,
+      "matches_corrected_cpu_tokens": true,
+      "raw_sha256": "0ed7e955c06530b8dbfe16ba576f305abe36a7a4df6642d7a321354dabfcd33e"
+    },
+    "ordinary_mlx_fp16": {
+      "tokens": [
+        785,
+        44619,
+        330,
+        2101,
+        38038,
+        24957,
+        220,
+        19,
+        20,
+        22,
+        1,
+        374,
+        537,
+        10007,
+        304,
+        279
+      ],
+      "text": "The depot \"Alpine Delta 457\" is not listed in the",
+      "exact_gold": false,
+      "matches_corrected_cpu_tokens": true,
+      "raw_sha256": "bc298263001fbf9a75e0a943f97b14479ca8d185bc58023efed2b9ac0061143f"
+    }
+  },
+  "native_cli_sha256": "016e91f8d4ecfa884862aec67e473750ca837f794a68d0d38b1d1875de1bdace",
+  "mlx_worker_source_sha256": "03630ecb775d6022d97289a8dc0012334c5e6cb157eea2a3c3da0f9febee43cb",
+  "native_fixture_raw_sha256": "b3964a2b4419761868e77df038de8ed97ee2ed904d0c36cbadc6a0dbb878f37b",
+  "mlx_fixture_log_sha256": "1161586cb0467adb7796a8fdde52b10a2cda6bbf6aa44e71acd5de1b20a7f2bd",
+  "scope": "The depot record lay outside the packed prefix in the original 256-token corrected CPU run. Full-model 32K has its own evidence."
+}

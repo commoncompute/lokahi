@@ -1,0 +1,77 @@
+{
+  "date": "2026-12-07",
+  "classification": "Physical M1, bounded 32K Qwen3 4B FP16 retrieval control",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "macos_build": "25G83"
+  },
+  "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "weights_sha256": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+  "worker_sha256": "7515279bec0713b47cd7583dd1fdaac508d8518f384b9fc2fa9955da0167e403",
+  "default_attempt": {
+    "mode": "f16",
+    "prompt_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+    "error_type": "ValueError",
+    "error": "current memory pressure is unsafe: 18% free, below the 20% threshold"
+  },
+  "default_trace_observations": 0,
+  "grouped_arms": {
+    "absent": {
+      "prompt_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+      "trace_sha256": "753e207212dfd83b59d9ecb8899c482ea60be39a45888734d3cd9af3a74ed840",
+      "observations": 10,
+      "last_observation": {
+        "completed_prompt_tokens": 1280,
+        "elapsed_seconds": 7.21178,
+        "process_footprint_bytes": 7133505600,
+        "process_resident_bytes": 718143488
+      },
+      "prefill_chunk": 128,
+      "passes_per_buffer": 1,
+      "runner_source_sha256": "157973c930a533118fc16f190c682738bd9276ffe477dffa33d97d0c0e64dc6d",
+      "failure": {
+        "mode": "f16",
+        "prompt_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+        "error_type": "ValueError",
+        "error": "current memory pressure is unsafe: 19% free, below the 20% threshold"
+      }
+    }
+  },
+  "generated_validation": {
+    "same_tokens_and_first_token_scores": true,
+    "completed_buffers": {
+      "default": 1,
+      "grouped": 8
+    },
+    "test_summary": "23 passed in 10.86s"
+  },
+  "file_backed_arms": {
+    "absent": {
+      "prompt_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+      "prefill_chunk": 128,
+      "paged_flash_prefill": true,
+      "trace_sha256": "9bac2dc2cd2dd338f24c46bf1a9dffe02304862685700c33bb0745ad93abb732",
+      "observations": 234,
+      "matched_position_1280": {
+        "completed_prompt_tokens": 1280,
+        "elapsed_seconds": 6.23672,
+        "process_footprint_bytes": 2347542656,
+        "process_resident_bytes": 4601724928
+      },
+      "last_observation": {
+        "completed_prompt_tokens": 29952,
+        "elapsed_seconds": 327.266,
+        "process_footprint_bytes": 2348509312,
+        "process_resident_bytes": 2321612800
+      },
+      "failure": {
+        "mode": "paged-f16",
+        "prompt_sha256": "103608370f44c73e4f1dcb8b85ab17dfb3698ea15e318053c4f690a6725d4f94",
+        "error_type": "ValueError",
+        "error": "current memory pressure is unsafe: 19% free, below the 20% threshold"
+      }
+    }
+  },
+  "limits": "FP16 cache implementations are identified per arm. A pressure stop yields no answer. Mapped bytes and process footprint describe different accounting domains; neither measures SSD traffic. One generation per scored row, no throughput qualification."
+}

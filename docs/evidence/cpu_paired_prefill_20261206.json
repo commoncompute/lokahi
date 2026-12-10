@@ -1,0 +1,138 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "CPU correctness of the Metal shader body with simulated SIMD reductions and independent NumPy attention",
+  "tuning_field": "paged_paired_prefill",
+  "default": 0,
+  "semantics": "A SIMD group shares one cold KV record across a pair of query heads in the same causal prefill row. Each row uses its own query vector, causal endpoint, sliding window and output slot. Each head uses its own attention sink and softmax.",
+  "generated_fixtures": [
+    {
+      "layout": "standard",
+      "comparisons": 360,
+      "head_widths": [
+        64,
+        128,
+        256
+      ],
+      "scalar_bits": [
+        2,
+        3
+      ],
+      "query_rows": [
+        3,
+        6
+      ],
+      "max_normalized_absolute_error": 4.057719207306576e-07,
+      "raw_sha256": "6baf8bb241b72df9fa77a460383c3e93a6cbe9af0af16b1ced0278ee438e1b40"
+    },
+    {
+      "layout": "channel-keys",
+      "comparisons": 48,
+      "head_widths": [
+        64,
+        128,
+        256,
+        512
+      ],
+      "scalar_bits": [
+        2,
+        3
+      ],
+      "query_rows": [
+        3,
+        6
+      ],
+      "max_normalized_absolute_error": 1.557605008306595e-07,
+      "raw_sha256": "063341fcd166e6b25fa9731c10525a71db4b25e8bd8a974adb08708a0a113552"
+    },
+    {
+      "layout": "channel-keys-corrected-values",
+      "comparisons": 48,
+      "head_widths": [
+        64,
+        128,
+        256,
+        512
+      ],
+      "scalar_bits": [
+        2,
+        3
+      ],
+      "query_rows": [
+        3,
+        6
+      ],
+      "max_normalized_absolute_error": 1.3234761919722615e-07,
+      "raw_sha256": "063341fcd166e6b25fa9731c10525a71db4b25e8bd8a974adb08708a0a113552"
+    }
+  ],
+  "generated_fixture_coverage": [
+    "Distinct queries for each row and head, two KV heads per layer, bit widths 2 and 3, split-slot sentinels and per-head sinks",
+    "Standard codes with and without a key mean, shared or separate values, and capped or uncapped scores",
+    "Token-major and layer-major channel layouts with dense, sparse and zero values and trailing windows"
+  ],
+  "negative_control": {
+    "change": "Substituted the first row position for the true row position in a disposable copy of the shader.",
+    "result": "Independent NumPy comparison rejected the softmax denominator.",
+    "observed": 16.86119842529297,
+    "expected": 16.90076688376707
+  },
+  "checkpoint_first_layer": {
+    "rows": [
+      {
+        "bits": 2,
+        "heads": 32,
+        "query_positions": [
+          32765,
+          32766,
+          32767
+        ],
+        "cold_token_range": [
+          4,
+          32580
+        ],
+        "packed_pages_per_kv_head": 509,
+        "partial_results": 12288,
+        "output_coordinates": 12288,
+        "max_abs_error": 1.2000346799601047e-08
+      },
+      {
+        "bits": 3,
+        "heads": 32,
+        "query_positions": [
+          32765,
+          32766,
+          32767
+        ],
+        "cold_token_range": [
+          4,
+          32580
+        ],
+        "packed_pages_per_kv_head": 509,
+        "partial_results": 12288,
+        "output_coordinates": 12288,
+        "max_abs_error": 1.500787793345948e-08
+      }
+    ],
+    "model_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+    "projection_sha256": "aca7aad40207ece4dc640750c458fb10e29f6e2c1ad77dfa49869a79fa59bb9d"
+  },
+  "toolchain": {
+    "metal_language": "3.0",
+    "compile_only": [
+      "standard with matrix and pair kernels",
+      "corrected channel values, width up to 512"
+    ]
+  },
+  "identities": {
+    "native/engine/src/metal/turboquant_attention.metal": "54e42425f4b50db63fae0140ed932fcfbeb0663728b1c3e3fc1eced738e40565",
+    "native/engine/src/metal/metal_paged_kv.mm": "dd5cb539cee33088311fc4c4454590051640b61e1dd84408fe8e525298bcb50a",
+    "native/engine/src/model.cpp": "6791c957e336258691e5a380552fdcac47f4a9e12011e86b5a30c59ba889a839",
+    "tests/test_paged_decoder.py": "b67c33e1402a84fd13209fa1b7b556caadeecd430daa9f6617c590906c34f188"
+  },
+  "executable_sha256": "ec8d68b5db10dc4ca1fe3d184db5e5fa9fd4784fedf4677057e51b19d41c4f88",
+  "limitations": [
+    "Readback on an M1 and full-decoder prefill timing remain pending.",
+    "The three real-checkpoint queries cover first-layer attention only. The 509 packed pages per KV head use the saved 32K page boundary."
+  ]
+}

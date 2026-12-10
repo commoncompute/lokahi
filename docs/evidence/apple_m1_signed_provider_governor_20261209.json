@@ -1,0 +1,67 @@
+{
+  "date": "2026-12-09",
+  "classification": "Correctness on signed provider on a physical Mac",
+  "hardware": {
+    "chip": "Apple M1",
+    "host_model": "MacBookPro17,1",
+    "memory_gib": 16,
+    "macos_build": "25G83"
+  },
+  "provider": {
+    "source_commit": "6b3cc8b79118076b5c80972acf542da34888a8dc",
+    "version": "1.7.72",
+    "display_name": "Common Compute Local OCR QA",
+    "control_plane": "staging",
+    "signing": "Developer ID without network timestamp, local QA",
+    "strict_bundle_signature": "passed",
+    "native": {
+      "source_commit": "4becf10e3e32cae3b453b8d5f0fa87cbe8e48cb9",
+      "input_sha256": "dc2e10933e49e95e5fd14c70820e49f75ff38a4996a0cc9f626af7188a0f89ba",
+      "signed_sha256": "c820fcd699907b099025ed8a38dc604e208477fee622b802722682c7bf62d758"
+    },
+    "checks": [
+      "filevault",
+      "protected_internal_storage",
+      "sealed_xpc",
+      "xpc_reuse_and_client_isolation",
+      "xpc_worker_rejects_unsigned_manifests"
+    ]
+  },
+  "ocr": {
+    "model": "glm-ocr",
+    "snapshot_tree_sha256": "faa63f19f46b2e6c7aa70cff3eb81aa4c8965b286cda09173a47a456ae3428ee",
+    "manifest": "fresh signed staging model manifest",
+    "weights": "verified local cache",
+    "workloads": {
+      "full-page": {
+        "engine": "lokahi:xpc_no_network",
+        "tokens_in": 541,
+        "tokens_out": 45,
+        "images": 1,
+        "answer_sha256": "b4233281eecf716060c702931c46a3f5aadc1a2b9fab6075920bec69ed489c35",
+        "fixture_sha256": "04d8c498549555542df0a658b5bbabd409316a7b323e5584763f6fba3b025527",
+        "byte_exact_answer": true,
+        "whitespace_normalized_answer_equal": true
+      },
+      "outside-native-geometry": {
+        "engine": "mlx:xpc_no_network",
+        "tokens_in": 816,
+        "tokens_out": 10,
+        "images": 1,
+        "answer_sha256": "04ace2814a035413f34eb1f147d51b682075251338f84794051e65f16046d1b2",
+        "fixture_sha256": "89d613903531f260f0a269fa0d9777f58356d3c82f5e96bed5bc0b22995d7ff1",
+        "byte_exact_answer": false,
+        "whitespace_normalized_answer_equal": true
+      }
+    },
+    "output_limit_tokens": 4096,
+    "comparison": "exact word, case and punctuation equality with whitespace normalized, exact token accounting"
+  },
+  "scope": "Local command-line self-tests. Notarization, hosted jobs and live fleet qualification are pending.",
+  "raw_sha256": {
+    "signed-build-resumed.log": "34cf0f8f12c6827b1717c961b721b9662b3f068518c42b5c8a0815a1bc04123b",
+    "full-page.signed.log": "fab7251acaeed17adfeb14329276378c5d421362fe10bf19fe58a2cb056a2a71",
+    "outside-native-geometry.signed.log": "caebe72300f7383fc1abeff551ad985ee6f7aae1fcb489540671d6b875cac10b",
+    "signed-ocr-results.json": "343d533574159979ff997309072353b0f36a778589eb3d87f9c5c8d0d716212d"
+  }
+}

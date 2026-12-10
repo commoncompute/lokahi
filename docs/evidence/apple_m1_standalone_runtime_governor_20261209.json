@@ -1,0 +1,271 @@
+{
+  "date": "2026-12-09",
+  "classification": "Standalone generated correctness, plus matched local real-checkpoint correctness",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "cpu_cores": 8,
+    "performance_cores": 4,
+    "efficiency_cores": 4,
+    "os_version": "26.6.2",
+    "os_build": "25G83",
+    "machine": "arm64",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)",
+    "xcode": [
+      "Xcode 26.3",
+      "Build version 17C529"
+    ],
+    "python_version": "3.13.11",
+    "software": {
+      "mlx": "0.32.4",
+      "mlx-lm": "0.32.2",
+      "numpy": "2.5.4",
+      "transformers": "5.20.0",
+      "tokenizers": "0.23.3",
+      "safetensors": "0.8.0"
+    },
+    "gpu": {
+      "device_name": "Apple M1",
+      "architecture": "applegpu_g13g",
+      "memory_size": 17179869184,
+      "max_recommended_working_set_size": 12713115648,
+      "max_buffer_length": 9534832640
+    },
+    "evidence_kind": "physical_hardware_class",
+    "class_fingerprint": "149ae1aa43e62317dd7bfcba252b849b3f6b3db79dd6facc03f7cd9b80dd5483"
+  },
+  "source": {
+    "base_commit": "c5099743fea211d41d19b1b0707945d1cf84454f",
+    "working_tree": "modified"
+  },
+  "source_manifest_sha256": "182c59517b3dc4447b1181e392ff3848e5cb1397c94a89b780e6083564378d29",
+  "binaries_sha256": {
+    "build/lokahi": "ef4ed988f7a034f02a5f25428114ee892445fd3f4d0f188206737a075f657060",
+    "build/liblokahi.dylib": "ac8d9a758db9442e40eb4f4cc8b1fa6a9475d71d146fbe3d3b39bd743ebaed3d",
+    "cpu-build/lokahi": "5575a31da749cd53de7bde5099e9995a358c7bbe7aeeab7877021df897b3e7ed"
+  },
+  "initial_failures": {
+    "metal": "An allocation refused inside prefill left a Metal encoder open. The runtime now ends abandoned encoders.",
+    "cpu_fixture": "The wire fixture initially paired a low runtime limit with a higher weight limit. Both now use the same limit."
+  },
+  "suites": {
+    "native_metal_build_passed": 4,
+    "native_cpu_only_passed": 3,
+    "governor_fixtures": {
+      "passed": 9,
+      "skipped": 0,
+      "deselected": 40,
+      "subtests_passed": 0
+    },
+    "cpu_only_python": {
+      "passed": 46,
+      "skipped": 10,
+      "deselected": 0,
+      "subtests_passed": 0
+    },
+    "full_cpu_metal_python": {
+      "passed": 3036,
+      "skipped": 123,
+      "deselected": 0,
+      "subtests_passed": 29
+    },
+    "swift_xpc_passed": 6
+  },
+  "small_fixture_peaks": [
+    {
+      "backend": "cpu",
+      "cap_bytes": 4194304,
+      "peak": {
+        "peak_inference_allocation_bytes": 4084384,
+        "peak_ssd_scratch_bytes": 0,
+        "peak_process_rss_bytes": 13844480
+      },
+      "over_budget_prompt_tokens": 3800,
+      "subsequent_request_passed": true
+    },
+    {
+      "backend": "metal",
+      "cap_bytes": 10485760,
+      "peak": {
+        "peak_inference_allocation_bytes": 8060488,
+        "peak_ssd_scratch_bytes": 0,
+        "peak_process_rss_bytes": 30326784
+      },
+      "over_budget_prompt_tokens": 3800,
+      "subsequent_request_passed": true
+    }
+  ],
+  "generated_65536": {
+    "model_sha256": "fcd27a2362d3311057adc4490e09bb3d1f16816e844ebcaf43fb16af736361b5",
+    "prompt_sha256": "07934d7534522bf93e2d9429d952f113a831c16ed6456ff226d3e16b9e70ccbc",
+    "rows": [
+      {
+        "backend": "cpu",
+        "usage": {
+          "prompt_tokens": 65536,
+          "completion_tokens": 8,
+          "total_tokens": 65544
+        },
+        "output_text": "\u0004\ufffd\ufffd\ufffd\ufffd\ufffd\u000b=",
+        "matches_numpy_sliding_suffix": true,
+        "peak": {
+          "peak_inference_allocation_bytes": 38138176,
+          "peak_ssd_scratch_bytes": 33554432,
+          "peak_process_rss_bytes": 15286272
+        },
+        "receipt_sha256": "57c5c4060161e0195ccb8f34fafc2e1f289c2399ea89e6c92b4fd07ecc761bea"
+      },
+      {
+        "backend": "metal",
+        "usage": {
+          "prompt_tokens": 65536,
+          "completion_tokens": 8,
+          "total_tokens": 65544
+        },
+        "output_text": "\u0004\ufffd\ufffd\ufffd\ufffd\ufffd\u000b=",
+        "matches_numpy_sliding_suffix": true,
+        "peak": {
+          "peak_inference_allocation_bytes": 40240880,
+          "peak_ssd_scratch_bytes": 33554432,
+          "peak_process_rss_bytes": 29917184
+        },
+        "receipt_sha256": "1ec78194e3b48c169cd543ce32092d5ac186c153545901815c341bb2ea95dab4"
+      }
+    ],
+    "ram_cap_bytes": 50331648,
+    "ssd_cap_bytes": 33554432,
+    "classification": "generated correctness and capacity fixture"
+  },
+  "qwen3_4b": {
+    "checkpoint": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "memory_limit": 6442450944,
+    "rows": [
+      {
+        "mode": "f16",
+        "case": "present",
+        "text": "1883",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 5,
+          "total_tokens": 1029
+        },
+        "peaks": {
+          "peak_inference_allocation_bytes": 4920998400,
+          "peak_ssd_scratch_bytes": 0,
+          "peak_process_rss_bytes": 1705836544
+        },
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "raw_receipts_sha256": "97e8f934eb8fd3f603e4a440fe21f6de97ae76f629a2c3710cb633c84c679a34"
+      },
+      {
+        "mode": "f16",
+        "case": "absent",
+        "text": "UNKNOWN",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 2,
+          "total_tokens": 1026
+        },
+        "peaks": {
+          "peak_inference_allocation_bytes": 4920998400,
+          "peak_ssd_scratch_bytes": 0,
+          "peak_process_rss_bytes": 1705836544
+        },
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "raw_receipts_sha256": "97e8f934eb8fd3f603e4a440fe21f6de97ae76f629a2c3710cb633c84c679a34"
+      },
+      {
+        "mode": "tq2_5",
+        "case": "present",
+        "text": "1883",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 5,
+          "total_tokens": 1029
+        },
+        "peaks": {
+          "peak_inference_allocation_bytes": 4725205280,
+          "peak_ssd_scratch_bytes": 0,
+          "peak_process_rss_bytes": 2382364672
+        },
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "raw_receipts_sha256": "04c631025349a225428fdf38e241f8c89aa1b9466fb0c64061d378d3da749d8d"
+      },
+      {
+        "mode": "tq2_5",
+        "case": "absent",
+        "text": "UNKNOWN",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 2,
+          "total_tokens": 1026
+        },
+        "peaks": {
+          "peak_inference_allocation_bytes": 4725205280,
+          "peak_ssd_scratch_bytes": 0,
+          "peak_process_rss_bytes": 2382364672
+        },
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "raw_receipts_sha256": "04c631025349a225428fdf38e241f8c89aa1b9466fb0c64061d378d3da749d8d"
+      },
+      {
+        "mode": "tq3_5",
+        "case": "present",
+        "text": "1883",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 5,
+          "total_tokens": 1029
+        },
+        "peaks": {
+          "peak_inference_allocation_bytes": 4733465120,
+          "peak_ssd_scratch_bytes": 0,
+          "peak_process_rss_bytes": 2281422848
+        },
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "raw_receipts_sha256": "fb73ae4fee815a988a88233acd601a23107b132cead5ca360682fd9db96dd82e"
+      },
+      {
+        "mode": "tq3_5",
+        "case": "absent",
+        "text": "UNKNOWN",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 2,
+          "total_tokens": 1026
+        },
+        "peaks": {
+          "peak_inference_allocation_bytes": 4733465120,
+          "peak_ssd_scratch_bytes": 0,
+          "peak_process_rss_bytes": 2281422848
+        },
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "raw_receipts_sha256": "fb73ae4fee815a988a88233acd601a23107b132cead5ca360682fd9db96dd82e"
+      }
+    ],
+    "startup_refusal": {
+      "live_bytes": 2263841280,
+      "requested_bytes": 2263334912,
+      "cap_bytes": 3221225472
+    }
+  },
+  "raw_sha256": {
+    "target.log": "ab9bd51257daecee5e6df0038f8a0a71ab8abc6eeb5301fa247bf086a26a9252",
+    "metal-repro.err": "cd1589d29d54539757b907ea6b6bb4713cd5bb1af8819c37f46de71748cfba13",
+    "wire-repro.err": "07f565f9ab1d58fe30ee53251ff8562a1150bb34f06c6a154c50a08f4fef62dd",
+    "final-targeted.log": "fb2463a525b549384512740f17226e4f75135754fb5eef8c4b0920b5cfde8ed7",
+    "ctest-final.log": "0a02935fef9edcf17a20ddcb6166c3c6c62b1260451dcfde64cd66e384fc6e02",
+    "check_64k_slide.py": "9d013e6e4025d65712125ab7b2530fdfe036c447134382ad73d0c445a1faa032",
+    "check_real_governor.py": "a4749f1db3fe4ea823b959e9233c91b4724569ec17502da4bd4441b06a7c09a0",
+    "real-f16-startup-limit.stderr": "11704e1780c0fa4588d361065c29202056d775dedc2b23e9cbe45063d04c2c84",
+    "cpu-ctest.log": "f9586354f7071d2b152a0e1b970435c686aa8204a4bfd4d38aef72b0689a74cc",
+    "cpu-tests.log": "b74b627b6388ff6943b38d2466f7897673e9bd31adacf19f89ebfb007bd6771e",
+    "real.log": "eece9e7735008c31c5184cea1cf88dedaad5d91d07c15fd2b2b11c7a2ef4853f",
+    "real-summary.json": "0be23361efab5879bd58aa74a056897e4dd47653821e08da31b36db53d5a553e",
+    "64k.log": "d1dc9b8aa3f362821d3ec2cce44792ff7ce8098c89a5cf5e3cee5fd2dcc7aa5d",
+    "generated-64k-summary.json": "d3e1168430e965478230fdae73e2629423b251184adc78eb6fde13d01e6ab87d",
+    "swift.log": "bc2c6ddda8808826286fd4c4b546daf61a900dc8028dc3f198d2d5828e28a7e6",
+    "full.log": "236616bdc3e5ce529612bb28881b2a05dd1cc220dcac329e2e704c72798b5ed7"
+  },
+  "scope": "The CPU-only build was tested on this M1 with Metal disabled at build time. The 64K fixture uses a single generated sliding attention layer. Track the allocation ceiling and process peak RSS separately. The real 1K comparison scored exact answer text and usage, with zero warmups and one replay per configuration."
+}

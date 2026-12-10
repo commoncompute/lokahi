@@ -1,0 +1,51 @@
+{
+  "evidence_kind": "Generated correctness fixture on CPU, NumPy and physical Metal",
+  "hardware": {
+    "chip": "Apple M1",
+    "os_build": "25G83"
+  },
+  "schedule": "101 staged FP16 rows, 64 coordinates per key and per value, four-token sink, 32-token tail, one compressed 64-row page; one check per precision",
+  "expected": "round up exactly when random53 times the endpoint range is less than the integer remainder times 2^53",
+  "cases": [
+    {
+      "key_bits": 3,
+      "minimum": 0,
+      "maximum": 3,
+      "input": 1,
+      "seed_hex": "0x97461671e87040ac",
+      "random_53_bit_integer": 3002399751580331,
+      "old_code": 3,
+      "expected_and_observed_code": 2
+    },
+    {
+      "key_bits": 4,
+      "minimum": 0,
+      "maximum": 7,
+      "input": 1,
+      "seed_hex": "0x3b6a293723d25def",
+      "random_53_bit_integer": 1286742750677284,
+      "old_code": 2,
+      "expected_and_observed_code": 3
+    }
+  ],
+  "old_native_failure": "wrong code at the stochastic rounding threshold",
+  "old_numpy_failures": 2,
+  "gates": {
+    "native_cpu": "passed both direct readbacks",
+    "native_metal": "passed both direct readbacks",
+    "numpy": "passed both threshold cases and existing page digests"
+  },
+  "executable_sha256": {
+    "lokahi_kv_paged_tests": "32659119337f451b7e34bffc6434fb2a74e17c5da3f37299ee9b286e696abe6d",
+    "lokahi_kv_paged_metal_tests": "9eca01f440268d62130c42a9ca5479fadad4c6233ddd59871706f302edeac4dc"
+  },
+  "source_sha256": {
+    "native/engine/src/kv_paged.cpp": "15558a9f69e6b6b083ee04cf8b70248e2a2d093d75223103bfc00522ef318ae9",
+    "src/lokahi/oracles/turboquant.py": "20113e9593b91339fd34d48e28f8265f66879d5a0099014c36a15f1c42c31300",
+    "native/engine/src/metal/turboquant_attention.metal": "2294370028eb1aea28dd499bed6b55d311837de356349dd2c14736cf06e14749",
+    "native/engine/tests/channel_rounding_fixture.h": "42b3b4cc94318a4e03c15634afed3839f3ae8ad95767b1e6f46a79abaf3cb7d7",
+    "native/engine/tests/kv_paged_tests.cpp": "45c206732e5867e53c11b1570b631e064a2105c3d09d3c4ad677a135fbe04521",
+    "native/engine/tests/kv_paged_metal_tests.mm": "aedaf7365006869b443dbd171ca9c475abcfc89af439d1ea702e8cbac20da126",
+    "tests/test_turboquant.py": "8e0014141a604f84f6d09032c25cbee56216ea9862e48722194219710cdfffe8"
+  }
+}

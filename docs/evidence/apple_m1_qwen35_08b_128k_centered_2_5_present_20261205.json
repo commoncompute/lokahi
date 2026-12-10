@@ -1,0 +1,126 @@
+{
+  "evidence_kind": "task answer correctness on physical Apple Silicon",
+  "date": "2026-12-05",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83"
+  },
+  "model": {
+    "repository": "mlx-community/Qwen3.5-0.8B-OptiQ-4bit",
+    "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+    "files_sha256": {
+      "chat_template.jinja": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80",
+      "config.json": "b3427c819dd8a53bc9099afb52ec51c0907862770ca7d5ba02c0ae0bc1f31a72",
+      "generation_config.json": "f2130efdf66df1834aa4f7a6e48752e88a8dff41965739c6ffb2bb26c841615e",
+      "kv_config.json": "83ff47c3225c04a211ffc8d10253e4b36fa938381c9c0f4d153723d96bd6c519",
+      "model.safetensors": "9bd244c6ab7154c2bca10f982e1bdcd32cb7b362985284de257f03effe411678",
+      "model.safetensors.index.json": "dd50d28faec94d266bab561f904f4f9f354571ad2a3751dbb284ff04087e117c",
+      "optiq_metadata.json": "8b4ce7efe467cbf68e363b89755c2fdf0e5a1b956402c2c1206f80861132f9d1",
+      "tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+      "tokenizer_config.json": "b2bed5e033438f09f22b0ce9522115b4807d9bbcc3b82bf23372cb74d93ed081"
+    }
+  },
+  "protocol": {
+    "backend": "metal",
+    "input_tokens": 131072,
+    "depth_percent": 50,
+    "target_present": true,
+    "prompt_sha256": "c9726eee91b08d277f08441c7faa76ef22eb299cdaac0952570f0d0c6a11108a",
+    "executable_sha256": "da96a709beac616ec2c3706a950cd013696bd04560ad2df275bddd4ede87b9d4",
+    "measurement_driver_sha256": "282816a875db57bf7bbab54210e3a5fa658ae3481024ad7b322cb16496173281",
+    "prefill_chunk": 128,
+    "max_new_tokens": 16,
+    "warmups": 0,
+    "repetitions": 1,
+    "scoring": "detokenize the complete generation and compare the trimmed answer",
+    "expected": "5193"
+  },
+  "answers": [
+    {
+      "cache": "f16",
+      "centered": false,
+      "answer": "5193",
+      "correct": true,
+      "tokens": [
+        20,
+        16,
+        24,
+        18,
+        248046
+      ],
+      "prefill_seconds": 484.000743625,
+      "decode_seconds": 0.217259292,
+      "raw_sha256": "033c1690deb7958fef77ae5fe3938abddfd7e90b1281a86522afe720f85e20c5"
+    },
+    {
+      "cache": "tq2_5",
+      "centered": true,
+      "answer": "5559",
+      "correct": false,
+      "tokens": [
+        20,
+        20,
+        20,
+        24,
+        248046
+      ],
+      "prefill_seconds": 6161.200015208,
+      "decode_seconds": 0.517589084,
+      "raw_sha256": "0cd2df35b565497344ca7eba1ed44c0beb32cb481082b7bc35293fb82050ddc1"
+    }
+  ],
+  "exact_tokens_with_fp16": false,
+  "record_tokens_on_packed_pages": 19,
+  "packed_range_during_last_prefill_query": [
+    4,
+    130884
+  ],
+  "memory_after_generation": {
+    "fp16_equivalent_bytes": 1610661888,
+    "quantized_kv_layers": 6,
+    "fp16_kv_layers": 0,
+    "resident_page_payload_bytes": 284461056,
+    "resident_page_allocation_bytes": 303316992,
+    "mapped_fp16_page_bytes": 0,
+    "resident_code_bytes": 251412480,
+    "resident_norm_bytes": 18855936,
+    "resident_key_center_bytes": 12570624,
+    "resident_fp16_row_bytes": 1622016,
+    "private_row_allocation_bytes": 0,
+    "spilled_payload_bytes": 0,
+    "cache_live_page_bytes": 304103424,
+    "cache_peak_page_bytes": 304103424
+  },
+  "logical_fp16_to_aligned_page_and_private_row_bytes": 5.310160427807487,
+  "timing_boundary": "native prefill and decode seconds for each correctness generation; no replicated timing comparison",
+  "timing_conditions": "The packed prefill overlapped CPU correctness work on this Mac. The control and packed generations were single, separate runs.",
+  "decoded_register_check": {
+    "complete_numeric_depot_records_checked": 7278,
+    "decoded_answer": "5559",
+    "correct_named_register_line": [
+      "Alpine Delta 543"
+    ],
+    "numbered_depots_with_generated_code": [
+      "00944",
+      "03499"
+    ],
+    "scope": "Exact four-digit values on complete decoded depot lines in this specific input.",
+    "numbered_depot_token_intervals_half_open": {
+      "00944": [
+        17002,
+        17020
+      ],
+      "03499": [
+        62992,
+        63010
+      ]
+    },
+    "target_record_token_interval_half_open": [
+      65512,
+      65531
+    ]
+  },
+  "first_differing_output_token_one_based": 2
+}

@@ -1,0 +1,341 @@
+{
+  "evidence_kind": "Generated decoder and video runner correctness on CPU, with preprocessing checks for the saved real checkpoint controls",
+  "date": "2026-12-06",
+  "native_cli_sha256": "7066765f0f374d6fc302aad9d77760378febae6bb527fa9de71e74e7ea7f33c2",
+  "runner_sha256": "bc272161d0031a175a2d25054d9c503a4455d0eb546051be8cca2a788f0c2df2",
+  "fixtures": [
+    {
+      "global_head_width": 128,
+      "model_sha256": "19065f7e7c653140c316ee80566f45949c5564b1f719a2da33626bffd3b42b59",
+      "mlx_control_manifest_sha256": "143a1c39828a449ddab7c30dfdf89b096f92087cc4c3d49a7f27bd5f9efff534",
+      "generation_summary_sha256": "6ad2158d46770fdd6452caf4501db61b958e366ddb7aef6712ddf3cbcb95aabe",
+      "source_frame_count_sampled": 4,
+      "packed_layout": "channel-keys-corrected-values",
+      "generations": {
+        "f16": [
+          {
+            "turn": 1,
+            "prompt_sha256": "31f9cd42c5c642a7cb04a8eeddc3eb154bc3bae3e54806bae09acf6f35e6c892",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 0,
+            "value_correction_bytes": 0
+          },
+          {
+            "turn": 2,
+            "prompt_sha256": "5c6bd8ab75335819348d79dbcf7c9633da3685212fa8cb9c65aa926938fedc87",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 0,
+            "value_correction_bytes": 0
+          }
+        ],
+        "paged-f16": [
+          {
+            "turn": 1,
+            "prompt_sha256": "31f9cd42c5c642a7cb04a8eeddc3eb154bc3bae3e54806bae09acf6f35e6c892",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 0,
+            "value_correction_bytes": 0
+          },
+          {
+            "turn": 2,
+            "prompt_sha256": "5c6bd8ab75335819348d79dbcf7c9633da3685212fa8cb9c65aa926938fedc87",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 0,
+            "value_correction_bytes": 0
+          }
+        ],
+        "tq3_5": [
+          {
+            "turn": 1,
+            "prompt_sha256": "31f9cd42c5c642a7cb04a8eeddc3eb154bc3bae3e54806bae09acf6f35e6c892",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 125,
+            "value_correction_bytes": 2560
+          },
+          {
+            "turn": 2,
+            "prompt_sha256": "5c6bd8ab75335819348d79dbcf7c9633da3685212fa8cb9c65aa926938fedc87",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 125,
+            "value_correction_bytes": 2560
+          }
+        ],
+        "tq2_5": [
+          {
+            "turn": 1,
+            "prompt_sha256": "31f9cd42c5c642a7cb04a8eeddc3eb154bc3bae3e54806bae09acf6f35e6c892",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 125,
+            "value_correction_bytes": 2560
+          },
+          {
+            "turn": 2,
+            "prompt_sha256": "5c6bd8ab75335819348d79dbcf7c9633da3685212fa8cb9c65aa926938fedc87",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 125,
+            "value_correction_bytes": 2560
+          }
+        ]
+      }
+    },
+    {
+      "global_head_width": 512,
+      "model_sha256": "32228fc82b62b1ddc4929bcd0f0366ae7ca5c89422f1b15683ff7852cd4d3fba",
+      "mlx_control_manifest_sha256": "11f043883ac025964e87bc6d2ce8ddff2b4fb8f85e6e2af1d16c3eb931dfadc0",
+      "generation_summary_sha256": "fe3b4de1777e0f65859b7f489234325cf11751e29a90e522b25d7957310cf922",
+      "source_frame_count_sampled": 4,
+      "packed_layout": "channel-keys-corrected-values",
+      "generations": {
+        "f16": [
+          {
+            "turn": 1,
+            "prompt_sha256": "31f9cd42c5c642a7cb04a8eeddc3eb154bc3bae3e54806bae09acf6f35e6c892",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 0,
+            "value_correction_bytes": 0
+          },
+          {
+            "turn": 2,
+            "prompt_sha256": "5c6bd8ab75335819348d79dbcf7c9633da3685212fa8cb9c65aa926938fedc87",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 0,
+            "value_correction_bytes": 0
+          }
+        ],
+        "paged-f16": [
+          {
+            "turn": 1,
+            "prompt_sha256": "31f9cd42c5c642a7cb04a8eeddc3eb154bc3bae3e54806bae09acf6f35e6c892",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 0,
+            "value_correction_bytes": 0
+          },
+          {
+            "turn": 2,
+            "prompt_sha256": "5c6bd8ab75335819348d79dbcf7c9633da3685212fa8cb9c65aa926938fedc87",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 0,
+            "value_correction_bytes": 0
+          }
+        ],
+        "tq3_5": [
+          {
+            "turn": 1,
+            "prompt_sha256": "31f9cd42c5c642a7cb04a8eeddc3eb154bc3bae3e54806bae09acf6f35e6c892",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 125,
+            "value_correction_bytes": 5632
+          },
+          {
+            "turn": 2,
+            "prompt_sha256": "5c6bd8ab75335819348d79dbcf7c9633da3685212fa8cb9c65aa926938fedc87",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 125,
+            "value_correction_bytes": 5632
+          }
+        ],
+        "tq2_5": [
+          {
+            "turn": 1,
+            "prompt_sha256": "31f9cd42c5c642a7cb04a8eeddc3eb154bc3bae3e54806bae09acf6f35e6c892",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 125,
+            "value_correction_bytes": 5632
+          },
+          {
+            "turn": 2,
+            "prompt_sha256": "5c6bd8ab75335819348d79dbcf7c9633da3685212fa8cb9c65aa926938fedc87",
+            "tokens": [
+              3,
+              3,
+              3
+            ],
+            "exact_with_mlx": true,
+            "packed_visual_tokens": 125,
+            "value_correction_bytes": 5632
+          }
+        ]
+      }
+    }
+  ],
+  "independent_full_logit_comparison": {
+    "model": "Generated Gemma 4 with 512-wide global attention, three RGB frames and a 32-token FP16 tail",
+    "oracle": "NumPy recomputation in the matching cache mode",
+    "relative_peak_error": "Maximum absolute native minus reference logit divided by maximum absolute reference logit",
+    "scores": [
+      {
+        "mode": "f16",
+        "rows": 3,
+        "vocab": 512,
+        "top1_matches": 3,
+        "relative_peak_error": 6.997008313192055e-05,
+        "sha256": "36441f8c93912ff018c7a9fe78fbc7b7016de864146db5efda91aef1f78274fc"
+      },
+      {
+        "mode": "paged-f16",
+        "rows": 3,
+        "vocab": 512,
+        "top1_matches": 3,
+        "relative_peak_error": 7.952726446092129e-05,
+        "sha256": "36441f8c93912ff018c7a9fe78fbc7b7016de864146db5efda91aef1f78274fc"
+      },
+      {
+        "mode": "tq2_5",
+        "rows": 3,
+        "vocab": 512,
+        "top1_matches": 3,
+        "relative_peak_error": 0.00013949460117146373,
+        "sha256": "31a4d79ff3ecc267e0d48c514e7247df38f24acfa77d8a1d5d4b547bf99607cc"
+      },
+      {
+        "mode": "tq3_5",
+        "rows": 3,
+        "vocab": 512,
+        "top1_matches": 3,
+        "relative_peak_error": 0.00023517008230555803,
+        "sha256": "d02d41ef5f1ef68309880bcf1e430aa0dc90ae690895d1760cae88ab811e96bb"
+      }
+    ],
+    "scores_sha256": "99b25e5a0c7c3caa6b29e5c3245c89c1398c81f8d31ac01e1ccc695a79459aa5"
+  },
+  "negative_controls": [
+    {
+      "altered": "kv_page_layout",
+      "error": "decoder did not confirm the requested page layout"
+    },
+    {
+      "altered": "resident_value_correction_bytes",
+      "error": "decoder reported packed tokens without the requested value corrections"
+    }
+  ],
+  "real_timeline_inputs": [
+    {
+      "duration_seconds": 900,
+      "turn": 1,
+      "tokens": 4700,
+      "prompt_sha256": "8679481d65e71be40b2849bb2b197e5c12bdf54b253201fecf95ba16ef797422",
+      "source_sha256": "a3b65ad1951b9d8a4220a666b391a4c5ce547168b79050a824d0fd9c0caf5623",
+      "matching_preprocessed_frames": 64,
+      "visual_tokens": 4096,
+      "onset_seconds": 225.0,
+      "onset_sample_index": 16,
+      "onset_visual_tokens": 64,
+      "matched_to_archived_native_fp16_and_mlx": true
+    },
+    {
+      "duration_seconds": 900,
+      "turn": 2,
+      "tokens": 4735,
+      "prompt_sha256": "6318f74163691532a466b597748cfc6477f06084c925521e5aff3cccf5d188db",
+      "source_sha256": "a3b65ad1951b9d8a4220a666b391a4c5ce547168b79050a824d0fd9c0caf5623",
+      "matching_preprocessed_frames": 64,
+      "visual_tokens": 4096,
+      "onset_seconds": 562.5,
+      "onset_sample_index": 40,
+      "onset_visual_tokens": 64,
+      "matched_to_archived_native_fp16_and_mlx": true
+    },
+    {
+      "duration_seconds": 1800,
+      "turn": 1,
+      "tokens": 4700,
+      "prompt_sha256": "800c904cbad148c5d0665ada0b817ae16cf4bd8b06c0437709644e70608f6c94",
+      "source_sha256": "b6bdf182220223c448861414809bc7ee7cdbdf2723a0e266ad25a724f9461518",
+      "matching_preprocessed_frames": 64,
+      "visual_tokens": 4096,
+      "onset_seconds": 450.0,
+      "onset_sample_index": 16,
+      "onset_visual_tokens": 64,
+      "matched_to_archived_native_fp16_and_mlx": true
+    },
+    {
+      "duration_seconds": 1800,
+      "turn": 2,
+      "tokens": 4735,
+      "prompt_sha256": "dcdb5055ac188134716bdbe78ad40a952f16fa29affe5776d7ca557eab06ee5d",
+      "source_sha256": "b6bdf182220223c448861414809bc7ee7cdbdf2723a0e266ad25a724f9461518",
+      "matching_preprocessed_frames": 64,
+      "visual_tokens": 4096,
+      "onset_seconds": 1125.0,
+      "onset_sample_index": 40,
+      "onset_visual_tokens": 64,
+      "matched_to_archived_native_fp16_and_mlx": true
+    }
+  ],
+  "limits": "The random-weight fixtures emit repeated token 3 and do not predict usable timestamps. The 15- and 30-minute checks reproduced inputs only. Answer scores for the repaired layout on the real checkpoint and physical M1 checks are pending."
+}

@@ -1,0 +1,222 @@
+{
+  "date": "2026-12-05",
+  "evidence_class": "CPU correctness and synthetic routing counts",
+  "candidate": "Separate mixed-precision multirow prefill splits at FP16 and packed page boundaries when the existing value-vector allocation and 128-slot combine capacity permit it. Single-row decode uses the original split layout.",
+  "method": "The host harness compiles the routing functions taken from the candidate host and Metal sources as C++. The attention replay takes their ranges and slots and executes FP32 reductions on CPU. Compilation of the shader succeeded with matrix attention enabled and disabled.",
+  "generated": {
+    "geometry": {
+      "plans": 16000,
+      "aligned": 2111,
+      "legacy": 13889
+    },
+    "attention": [
+      {
+        "bits": 2,
+        "window": 900,
+        "splits": 8,
+        "original_vectors": 8,
+        "aligned_stride": 2,
+        "matrix_splits": 6,
+        "vs_numpy": 2.2197773114074337e-07,
+        "vs_native": 3.8743019104003906e-07,
+        "omitted_page": 0.10026354681406496
+      },
+      {
+        "bits": 2,
+        "window": 680,
+        "splits": 7,
+        "original_vectors": 7,
+        "aligned_stride": 2,
+        "matrix_splits": 6,
+        "vs_numpy": 2.15387528590405e-07,
+        "vs_native": 4.172325134277344e-07,
+        "omitted_page": 0.1253380407679068
+      },
+      {
+        "bits": 2,
+        "window": 61,
+        "splits": 2,
+        "original_vectors": 2,
+        "aligned_stride": 0,
+        "matrix_splits": 1,
+        "vs_numpy": 5.47269528139438e-07,
+        "vs_native": 7.152557373046875e-07,
+        "omitted_page": 0.8876973565549198
+      },
+      {
+        "bits": 3,
+        "window": 900,
+        "splits": 8,
+        "original_vectors": 8,
+        "aligned_stride": 2,
+        "matrix_splits": 6,
+        "vs_numpy": 8.735263445913688e-07,
+        "vs_native": 2.0265579223632812e-06,
+        "omitted_page": 0.11624239365320911
+      },
+      {
+        "bits": 3,
+        "window": 680,
+        "splits": 7,
+        "original_vectors": 7,
+        "aligned_stride": 2,
+        "matrix_splits": 6,
+        "vs_numpy": 1.0481724732613884e-06,
+        "vs_native": 2.6226043701171875e-06,
+        "omitted_page": 0.14684300378040063
+      },
+      {
+        "bits": 3,
+        "window": 61,
+        "splits": 2,
+        "original_vectors": 2,
+        "aligned_stride": 0,
+        "matrix_splits": 1,
+        "vs_numpy": 6.208587701728163e-07,
+        "vs_native": 8.344650268554688e-07,
+        "omitted_page": 1.387748490376876
+      }
+    ]
+  },
+  "generated_config": {
+    "prefix_tokens": 743,
+    "query_rows": 64,
+    "query_heads": 8,
+    "kv_heads": 2,
+    "head_width": 256,
+    "absolute_error_limit": 3e-06,
+    "learned_sink": true,
+    "soft_cap": 2,
+    "causal": true,
+    "centered": true,
+    "aliased_values_at_scalar_bits": 3
+  },
+  "projection_replay": {
+    "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+    "projection_sha256": "aca7aad40207ece4dc640750c458fb10e29f6e2c1ad77dfa49869a79fa59bb9d",
+    "model": "Qwen3-4B-Instruct-2507-4bit",
+    "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "head_width": 128,
+    "kv_heads": 8,
+    "positions": [
+      32752,
+      32753,
+      32754,
+      32755,
+      32756,
+      32757,
+      32758,
+      32759,
+      32760,
+      32761,
+      32762,
+      32763,
+      32764,
+      32765,
+      32766,
+      32767
+    ],
+    "cold_pages_per_kv_head": 509,
+    "candidate_matrix_splits": 4,
+    "candidate_total_splits": 6,
+    "comparisons": [
+      {
+        "scalar_bits": 2,
+        "positions": 16,
+        "heads": 32,
+        "passed_absolute_limit": true,
+        "max_abs_to_packed_numpy": 7.570889066058658e-07,
+        "max_abs_difference_from_saved_packed_to_fp16_relative_errors": 8.881784197001252e-16
+      },
+      {
+        "scalar_bits": 3,
+        "positions": 16,
+        "heads": 32,
+        "passed_absolute_limit": true,
+        "max_abs_to_packed_numpy": 1.2411550653380898e-06,
+        "max_abs_difference_from_saved_packed_to_fp16_relative_errors": 4.996003610813204e-16
+      }
+    ]
+  },
+  "projection_scope": "Sixteen saved prompt positions across all 32 first-layer heads. The replay uses reference packed-key scores, eight-key FP32 updates, and FP16 raw rows. It checks the value reduction and page coverage. GPU dot products and whole-decoder answers require hardware.",
+  "flat_accumulation_control": "A preliminary CPU replay used one FP32 matrix product across an entire split. Its 2.5-bit error was 6.32e-6. The checked replay uses the eight-key updates specified by the shader.",
+  "schedule": {
+    "model": "Qwen3.5-0.8B-OptiQ-4bit",
+    "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+    "prefill_chunk": 128,
+    "fp16_tail": 128,
+    "query_heads": 8,
+    "head_width": 256,
+    "multirow_full_attention_layers": 5,
+    "unit": "One packed KV page visited by one query head for one prefill row of one layer.",
+    "rows": [
+      {
+        "length": 2048,
+        "packed_query_head_page_visits": 1108960,
+        "original_matrix_visits": 915040,
+        "aligned_matrix_visits": 1108960,
+        "aligned_percent": 100.0,
+        "original_percent": 82.51334583754148,
+        "recorded_original_matrix_dispatches": {
+          "tq2_5": 145,
+          "tq3_5": 145
+        },
+        "candidate_matrix_dispatches": 145,
+        "maximum_extra_softmax_moment_bytes_per_layer_call": 4096
+      },
+      {
+        "length": 4096,
+        "packed_query_head_page_visits": 4831200,
+        "original_matrix_visits": 3937760,
+        "aligned_matrix_visits": 4831200,
+        "aligned_percent": 100.0,
+        "original_percent": 81.50687199867528,
+        "recorded_original_matrix_dispatches": {
+          "tq2_5": 305,
+          "tq3_5": 305
+        },
+        "candidate_matrix_dispatches": 305,
+        "maximum_extra_softmax_moment_bytes_per_layer_call": 8192
+      },
+      {
+        "length": 32768,
+        "packed_query_head_page_visits": 332193760,
+        "original_matrix_visits": 255909440,
+        "aligned_matrix_visits": 332193760,
+        "aligned_percent": 100.0,
+        "original_percent": 77.03619718805074,
+        "recorded_original_matrix_dispatches": null,
+        "candidate_matrix_dispatches": 2545,
+        "maximum_extra_softmax_moment_bytes_per_layer_call": 8192
+      },
+      {
+        "length": 131072,
+        "packed_query_head_page_visits": 5355282400,
+        "original_matrix_visits": 4045344320,
+        "aligned_matrix_visits": 5355282400,
+        "aligned_percent": 100.0,
+        "original_percent": 75.53932767392435,
+        "recorded_original_matrix_dispatches": null,
+        "candidate_matrix_dispatches": 10225,
+        "maximum_extra_softmax_moment_bytes_per_layer_call": 8192
+      }
+    ]
+  },
+  "hardware_status": "GPU fixture readback and paired 4096-token prefill screen pending. Current 128K task answers run with the original scalar kernel.",
+  "source_sha256": {
+    "engine/src/metal/metal_paged_kv.mm": "c9bef4ec3d7c97e0da03c96a99d53cf6239106ba062994f632a9c580aa2b1f04",
+    "engine/src/metal/turboquant_attention.metal": "e029b26706b9671a7ca538ae9ce95212a43128b766dd5534f5a9f4a97ac56c8c",
+    "baseline/metal_paged_kv.mm": "4bf90b71eb03fc2b28f0ccdc625f2ed4764cead09cfd6e463fbba6513f71ef10",
+    "baseline/turboquant_attention.metal": "4b8b20ff62bd27a71e9ae4af608ba5858e07351f2c6ab08b88a7d547c565cc6b",
+    "build/turboquant_matrix_attention.air": "9ebd0eeafc9e9f8975d161efcda1463cd5350c70be3c9e139e3e4b2db6144f3e",
+    "build/lokahi": "b06f84a0a4166688ae70267af284533d691cda9530290600e718067ed8c851f3",
+    "baseline/lokahi": "3c582649feae5809b76852660ef9da950a6656f403204d25e013d5b988ebb8ba",
+    "fixture.mm": "253b549479f3b4249ffb6341437c82a0ebfb7dcf854692ee3a695e261bbf7894",
+    "validate.py": "c5019e68f5b7d6b70b890c3669abd5f2923bda772eff39c101b97915a7a84825",
+    "real-flat.py": "2f8e49558f57832a8b1d9842411bd6ae2b5b7ebd0b547263b3b259e526d34b13",
+    "real.py": "2888cd864aa1424952f913cc1b662de0a9b5a67351cebe48d5971f314e6aca93",
+    "schedule-check.py": "4df8b414e2e6276ee413bcb6227c77e5d34d67e5b94ea2fba7a55a1d7ae25fc2",
+    "build-fixtures.py": "f2b06d01b95b8855a106078ab0262407e714ee67133ae99d952efa835583d353",
+    "hardware.py": "98ce742509249952d45fddb996f65b466d5fa5a4d583eeda33c29df2bc9f9155"
+  }
+}

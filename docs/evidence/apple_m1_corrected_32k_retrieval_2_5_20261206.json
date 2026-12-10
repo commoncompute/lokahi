@@ -1,0 +1,91 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "Physical M1 task correctness on a 32K Qwen3 4B checkpoint retrieval input, one generation",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83"
+  },
+  "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "model_files_sha256": {
+    "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+    "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+    "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+    "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+    "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+  },
+  "tokens": 32768,
+  "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+  "needle_token_start": 16361,
+  "needle_token_count": 18,
+  "depth_percent": 50,
+  "gold": "1883",
+  "executable_sha256": "0b96a585aafeb3c93779b3425605d07bdc276864e6176b3ab8890ad18e70fab6",
+  "driver_sha256": "9c199f6c451c56dfd4bf5c566936db8d4ca6bd04bed03d51088a0b439d30bdf3",
+  "tuning_sha256": "2f7b1702bf50812398e8ea47a2ec20584042a127bdf17d70141b27ad086e7501",
+  "layout": "channel-keys-corrected-values",
+  "cache_mode": "tq2_5",
+  "prefill_chunk": 512,
+  "max_new": 16,
+  "prefill_passes_per_buffer": 1,
+  "warmups": 0,
+  "measured_generations": 1,
+  "answer": "1883",
+  "correct": true,
+  "output_tokens": [
+    16,
+    23,
+    23,
+    18,
+    151645
+  ],
+  "raw_sha256": "fb14aa65e48abf76b404db79cd8df1b1c1723eb2efd1b86b28ac6cc5c0ce29a9",
+  "prefill_seconds": 11073.854689125,
+  "decode_seconds": 2.886128458,
+  "packed_record_tokens": 18,
+  "paged_kv_memory": {
+    "fp16_equivalent_bytes": 4832428032,
+    "quantized_kv_layers": 36,
+    "fp16_kv_layers": 0,
+    "resident_page_payload_bytes": 921894912,
+    "resident_page_allocation_bytes": 921894912,
+    "mapped_fp16_page_bytes": 0,
+    "resident_code_bytes": 752025600,
+    "resident_norm_bytes": 37601280,
+    "resident_key_center_bytes": 75202560,
+    "resident_fp16_row_bytes": 19464192,
+    "private_row_allocation_bytes": 0,
+    "spilled_payload_bytes": 0,
+    "cache_live_page_bytes": 931332096,
+    "cache_peak_page_bytes": 931332096,
+    "resident_value_correction_bytes": 37601280
+  },
+  "allocation": {
+    "reported_kv_cache": null,
+    "last_prefill_packed_token_range": [
+      4,
+      32580
+    ],
+    "sequence_kv_allocation_ratio_after_generation": 5.241842610364683
+  },
+  "prefill_trace": {
+    "sha256": "3801659a9b98f03b45fc027b1d1bd653861d2a04c17234c099d83f519ddb47da",
+    "observations": 510,
+    "last": 32768
+  },
+  "historical_contiguous_fp16": {
+    "answer": "1883",
+    "tokens": [
+      16,
+      23,
+      23,
+      18,
+      151645
+    ],
+    "raw_sha256": "635f14f865d65498eaab8c17cece3b98da07a02ecb233bd4dec1a6aa80877822",
+    "runner_sha256": "8c9052283351c1de95e1620fa598ba1df11607dfc5ca4182d7b615561adedc1f",
+    "exact_token_parity": true
+  },
+  "timing_boundary": "Native generate call reports time spent in prefill and decode. Historical FP16 used a different executable. This single answer run does not establish relative throughput."
+}

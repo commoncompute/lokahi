@@ -1,0 +1,2311 @@
+{
+  "evidence_kind": "Generated KV allocation correctness and host-side MTLBuffer byte readback on Apple M1",
+  "protocol": "Seven local checkpoint configurations and one generated model. No checkpoint weights used. Native pager filled 15 boundaries per configuration and each of five layouts through 707 tokens, with zero early layers retained. Component, aligned-page and private-row counts checked against an independent closed-form ledger.",
+  "short_checks": 600,
+  "projections": "32K and 128K use the verified ledger. FP16 numerator is logical bytes. Denominator is aligned pages plus private rows. Excludes model weights, recurrent state, scratch, codec tables, process RSS and bandwidth.",
+  "host_protocol": "48 old/new shared Metal buffers, read by the host. Four widths, three precisions, Gaussian and orthogonal sketches, two seeds. Every SHA-256 matches byte for byte. Allocation probe counts double-matrix-sized C++ allocations. GPU dispatch is a separate check.",
+  "source_sha256": {
+    "native/engine/src/turboquant.cpp": "a091ee640803a9c89cd02808d2d9b3f3a9985b25223f95640e88367efff41c72",
+    "native/engine/src/turboquant.h": "15ef71f32ee9f3ee193daa41adc8c4452a2741399c2f316161b69fbafda8643e",
+    "native/engine/src/metal/metal_paged_kv.mm": "ad8d4708f97eb524e1fb40ad1f74bd793c3f525e19f91ce689387c1af330bb8e"
+  },
+  "instrument_sha256": {
+    "probe.cpp": "1efeb5eed7e9ade0e224c5951d7fa12738a90c0a729c8d6dcdff4a508f7eb1d9",
+    "geometry.py": "38bd71da9acadb938dd6d47bdeffbb16089e916409d36d9ddd456ce3153b2858",
+    "host.mm": "3170a48478c23b9a81a377fbf0d5fe4e6ce465c3fd857259520e582b6a640137",
+    "alloc.cpp": "37a32110b10a0d70a0a76603a0507b7cfce476f4fab0afa7890fdd94396ee0de"
+  },
+  "host_readback_bytes": 16759552,
+  "buffers": [
+    {
+      "width": 64,
+      "bits": 2,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 16656,
+      "host_readback_sha256": "3b104af391fb0be6d23af79f3c9fcdfd90f0a53ef484a734a7a34679f56daa31",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 2,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 16656,
+      "host_readback_sha256": "948155930a36e13ced7ead1e648659c0773072897f906849403f881faaf225be",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 2,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 16656,
+      "host_readback_sha256": "79cde432d01e2f19b938a3b4ff91030a8aa1e86dd2c4a6ccff1c96418ee22725",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 2,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 16656,
+      "host_readback_sha256": "a64a1938d79a8653441d4739b5e044a28c1c84dd7a93e167b025f2d0d1c8e624",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 3,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 16672,
+      "host_readback_sha256": "1707a0f554f3081db216b11d1954ad5db9526d459b8f5d5c90682aa248c85efe",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 3,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 16672,
+      "host_readback_sha256": "9f743886f8800bce8951e682aa1fcca648639ea478630d20c6938b56a1204ae2",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 3,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 16672,
+      "host_readback_sha256": "9f27b8edcb7b9be4be2cf76978061d0998b4108fdb2f2392faff457f4026829d",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 3,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 16672,
+      "host_readback_sha256": "e41ced0b55d3be8b64be03f015fbd7c09577ccefe632c1441f2475d96cf02ac4",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 4,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 16704,
+      "host_readback_sha256": "ca54cc830a8826a2ce0ebe430110ca27e37871b09e988d06dae14cc9a0a405d7",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 4,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 16704,
+      "host_readback_sha256": "b63d5f9367ac933c228ea13660db3970f4aeddf3ef44b9a4610f4045b4e661f9",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 4,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 16704,
+      "host_readback_sha256": "88940a835065e08d75b938bab63b8dc2e7bc32b82cc413436ceb4ef06b29ed39",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 64,
+      "bits": 4,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 16704,
+      "host_readback_sha256": "9f2d651df42ff028ece0dbed1904fbb503fe4a29051942d3033257d4ded772ef",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 2,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 66064,
+      "host_readback_sha256": "61b1151a3a55a9d12612903614bf191eba03a40443b84cdb6a591dd7eef91af1",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 2,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 66064,
+      "host_readback_sha256": "10628f075acdf305517b843c0605b887d88e8578c8c8cba31661bbe506e2c561",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 2,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 66064,
+      "host_readback_sha256": "0645a3f0bab54ff1f4d0b2ffcd5bb79f28c69b0e32154520c17a32d86fe841df",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 2,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 66064,
+      "host_readback_sha256": "8a13d7fc4b8cf83f7fe22688a05f8a8ed2d30a0eceeccea5ee0e3f01eba64fc1",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 3,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 66080,
+      "host_readback_sha256": "b0f83c50d230b1ce08137c482b98cf43bb5d171f8ab39d4c29f517253ed1e94a",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 3,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 66080,
+      "host_readback_sha256": "db54f853879a653b0644fc1aa823452cf66682290d403b5c9f20c4f872719a0c",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 3,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 66080,
+      "host_readback_sha256": "a9293a7c04ed93a7124f826842c08405ffe7a6b9a62e93c97086dd1abb4b5af0",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 3,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 66080,
+      "host_readback_sha256": "34f9dc05fbe733dae478a3c81b9792c0c94f26976894c59f7b85cd512188ed17",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 4,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 66112,
+      "host_readback_sha256": "eaacf8ad467a32ceb2d47392bdf4903905ab4ae391d275d786555d062305220a",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 4,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 66112,
+      "host_readback_sha256": "501e705ec3b69bb7917a86f401bf67e4c33da59a59373fcf5638cd84d1a66c4d",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 4,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 66112,
+      "host_readback_sha256": "2600665fd244ad39a7d50ad35585737b5bc9956af46248fe105830c158fdecd9",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 128,
+      "bits": 4,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 66112,
+      "host_readback_sha256": "5dc068c799c76312a6eff3ebbc7fea985a40189058adf5de6d1ec8b2bf8218bb",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 2,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 263184,
+      "host_readback_sha256": "77c40483e3df13d313196b1e4f3185d837b35db7e589529035a2a82d4fc65a1b",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 2,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 263184,
+      "host_readback_sha256": "71d3f5d9fd2d12b4c40a56543684f70eb42126e3734356d5c825c9c98463c563",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 2,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 263184,
+      "host_readback_sha256": "09e4bdd383033ac2c3bdd949dd4127dc49f9825d87973cc092a6043d4c0919d0",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 2,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 263184,
+      "host_readback_sha256": "cb30f768522aecfbe0b73229b8143df1eed9627146fec5256ad0739df61d78fa",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 3,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 263200,
+      "host_readback_sha256": "8f7af2ccc512dfde4d954d137925abfaabac69eb96ad81c90b83dec656cfc0ee",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 3,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 263200,
+      "host_readback_sha256": "b2e7137244b5991bfab38c1e12b1d0c9840efbed06af8e5584bcddfb962940ac",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 3,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 263200,
+      "host_readback_sha256": "d6c1a11545f7222e1808ed9da7702cf6305fd778b3a327c7eed132d6bc14cfb5",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 3,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 263200,
+      "host_readback_sha256": "7fe96ccfb17d461a2c3383542975e9a1935d58fed83a6e2ec202ba04ced84be0",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 4,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 263232,
+      "host_readback_sha256": "127e807b63abbeca2d5b1ca1b7b1d1ba2e23290fc038f1428452898a5284aabf",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 4,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 263232,
+      "host_readback_sha256": "3d21298edad7c6c72dcf112da8756b1b587401ed41c4941c849a5524583cc7e8",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 4,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 263232,
+      "host_readback_sha256": "5ef09afcf09e769b63e3aea958dd52f77334e71f56d11d5aa9db952a03e7bc23",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 256,
+      "bits": 4,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 263232,
+      "host_readback_sha256": "44e1f0abcbb75fe9573120b5593aeb74e4e2717983bc9a10706d977714a8d1e3",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 2,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 1050640,
+      "host_readback_sha256": "d90cb3a25ed5fb445ce196d3b3c0232e4371a016c1ae6fb0c974aace50d7ad57",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 2,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 1050640,
+      "host_readback_sha256": "b4344985641f19d5d51029dcfa3c5b22fc4f5b38b2ab83f79857b550ed8581b3",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 2,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 1050640,
+      "host_readback_sha256": "adf153f5b2e5c1836a7c2716fc81fec14116e93d3963631d806a0535fc1fb97a",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 2,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 1050640,
+      "host_readback_sha256": "17c4f1957e9ac150356eff0f788f55e8930a56ae3b77d83f483d90a221b2ac49",
+      "mismatched_float32_words": 1,
+      "max_abs_error": 1.4901161193847656e-08,
+      "max_ulps": 1.0
+    },
+    {
+      "width": 512,
+      "bits": 3,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 1050656,
+      "host_readback_sha256": "84d499379248d967b31b7b82ea9bcd645913b87badc93bd68ed40dd18918ca16",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 3,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 1050656,
+      "host_readback_sha256": "d569c4961fa2067e9633968b0b6f728056948c88d0c15c3934206f2d94921eb8",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 3,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 1050656,
+      "host_readback_sha256": "e050a0edc076868fa7bbbd65fccd6c7875b5a275c1d62edc841b375063f885e8",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 3,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 1050656,
+      "host_readback_sha256": "b1ac56ca998713862e72943152c2146afb2ad4d1d99146c15f4856d7630deb0d",
+      "mismatched_float32_words": 1,
+      "max_abs_error": 1.4901161193847656e-08,
+      "max_ulps": 1.0
+    },
+    {
+      "width": 512,
+      "bits": 4,
+      "orthogonal": false,
+      "seed": "19",
+      "bytes": 1050688,
+      "host_readback_sha256": "0142fe41be8fd486e7a51ad9d53fac913fa074be090a0d7a51d21cdf12cb1962",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 4,
+      "orthogonal": false,
+      "seed": "10723151780598845931",
+      "bytes": 1050688,
+      "host_readback_sha256": "61b3ad5687fe86eaf491cb7c8134b59950e9274a427645c3627af4cccf6bacad",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 4,
+      "orthogonal": true,
+      "seed": "19",
+      "bytes": 1050688,
+      "host_readback_sha256": "9be4bc1bf9e1495f90d03e8e85eeae465c3f0c29a9224ee0ef145422c8b2d111",
+      "mismatched_float32_words": 0,
+      "max_abs_error": 0.0,
+      "max_ulps": 0.0
+    },
+    {
+      "width": 512,
+      "bits": 4,
+      "orthogonal": true,
+      "seed": "10723151780598845931",
+      "bytes": 1050688,
+      "host_readback_sha256": "167fbec408b31c0e6368fba1fe65ecb92594951e4dcf579130be430b2c446bd5",
+      "mismatched_float32_words": 1,
+      "max_abs_error": 1.4901161193847656e-08,
+      "max_ulps": 1.0
+    }
+  ],
+  "allocations": [
+    {
+      "width": 64,
+      "orthogonal": false,
+      "before_retained_on_construction": 1,
+      "after_retained_on_construction": 0,
+      "after_double_matrices_allocated_during_upload": 0,
+      "after_double_matrices_retained_after_upload": 0,
+      "after_double_matrices_retained_after_cpu_request": 1
+    },
+    {
+      "width": 64,
+      "orthogonal": true,
+      "before_retained_on_construction": 1,
+      "after_retained_on_construction": 0,
+      "after_double_matrices_allocated_during_upload": 1,
+      "after_double_matrices_retained_after_upload": 0,
+      "after_double_matrices_retained_after_cpu_request": 1
+    },
+    {
+      "width": 128,
+      "orthogonal": false,
+      "before_retained_on_construction": 1,
+      "after_retained_on_construction": 0,
+      "after_double_matrices_allocated_during_upload": 0,
+      "after_double_matrices_retained_after_upload": 0,
+      "after_double_matrices_retained_after_cpu_request": 1
+    },
+    {
+      "width": 128,
+      "orthogonal": true,
+      "before_retained_on_construction": 1,
+      "after_retained_on_construction": 0,
+      "after_double_matrices_allocated_during_upload": 1,
+      "after_double_matrices_retained_after_upload": 0,
+      "after_double_matrices_retained_after_cpu_request": 1
+    },
+    {
+      "width": 256,
+      "orthogonal": false,
+      "before_retained_on_construction": 1,
+      "after_retained_on_construction": 0,
+      "after_double_matrices_allocated_during_upload": 0,
+      "after_double_matrices_retained_after_upload": 0,
+      "after_double_matrices_retained_after_cpu_request": 1
+    },
+    {
+      "width": 256,
+      "orthogonal": true,
+      "before_retained_on_construction": 1,
+      "after_retained_on_construction": 0,
+      "after_double_matrices_allocated_during_upload": 1,
+      "after_double_matrices_retained_after_upload": 0,
+      "after_double_matrices_retained_after_cpu_request": 1
+    },
+    {
+      "width": 512,
+      "orthogonal": false,
+      "before_retained_on_construction": 1,
+      "after_retained_on_construction": 0,
+      "after_double_matrices_allocated_during_upload": 0,
+      "after_double_matrices_retained_after_upload": 0,
+      "after_double_matrices_retained_after_cpu_request": 1
+    },
+    {
+      "width": 512,
+      "orthogonal": true,
+      "before_retained_on_construction": 1,
+      "after_retained_on_construction": 0,
+      "after_double_matrices_allocated_during_upload": 1,
+      "after_double_matrices_retained_after_upload": 0,
+      "after_double_matrices_retained_after_cpu_request": 1
+    }
+  ],
+  "unchanged_native_cpu_fixtures_sha256": {
+    "fixture": "e14d7d3f3da5de26a7cbc9912448436b7c22ee069e235705123fc8fb93394dd5",
+    "centered-fixture": "9448b668b921e36697f9cdf36be3856ab679615d0e0cbe6ab4dbd4e571e8548f",
+    "orthogonal-fixture": "08704e761cb4daec62512d87a63d5ee8c4103ee05678657b4fe3aef2c2e14c2b"
+  },
+  "models": [
+    {
+      "model": "generated",
+      "config_sha256": "5684734bc20e92405889adbf1c083a9f2794383c9b802a153d26057422e6e15b",
+      "revision": "generated-model",
+      "physical_owners_by_head_width": {
+        "64": 1
+      },
+      "cpu_projection_bytes_avoided_during_metal_use": 32768,
+      "modes": [
+        {
+          "value_bits": 0,
+          "key_layout": "fp16",
+          "lengths_verified": 15,
+          "raw_sha256": "cc542f5335b935eb8cc1893ce582dd5fe8a5344e3b7d273a612428effca2e600",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 8388608,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 8373248,
+              "payload": 8373248,
+              "aligned": 8388608,
+              "private": 15360,
+              "allocation_ratio": 0.9981722919458998
+            },
+            {
+              "n": 131072,
+              "fp16": 33554432,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 33539072,
+              "payload": 33539072,
+              "aligned": 33554432,
+              "private": 15360,
+              "allocation_ratio": 0.9995424457798249
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "f700281a0fb68fad241cf174f5972fbe4c4063f3e056f0124fe60380dd9e042f",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 8388608,
+              "codes": 1303040,
+              "norms": 390912,
+              "bounds": 65152,
+              "retained": 33792,
+              "payload": 1792896,
+              "aligned": 8388608,
+              "private": 15360,
+              "allocation_ratio": 0.9981722919458998
+            },
+            {
+              "n": 131072,
+              "fp16": 33554432,
+              "codes": 5235200,
+              "norms": 1570560,
+              "bounds": 261760,
+              "retained": 33792,
+              "payload": 7101312,
+              "aligned": 33554432,
+              "private": 15360,
+              "allocation_ratio": 0.9995424457798249
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "59662c163cef5bae92b994cb3ff8730f318e81c02ebaf622005779612f78c041",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 8388608,
+              "codes": 1303040,
+              "norms": 130304,
+              "bounds": 130304,
+              "retained": 33792,
+              "payload": 1597440,
+              "aligned": 8388608,
+              "private": 15360,
+              "allocation_ratio": 0.9981722919458998
+            },
+            {
+              "n": 131072,
+              "fp16": 33554432,
+              "codes": 5235200,
+              "norms": 523520,
+              "bounds": 523520,
+              "retained": 33792,
+              "payload": 6316032,
+              "aligned": 33554432,
+              "private": 15360,
+              "allocation_ratio": 0.9995424457798249
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "2c69e148a4d9a90e8e71113234fc98c5f2dbf1c74f6a453ba3de8ae0053fa651",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 8388608,
+              "codes": 1824256,
+              "norms": 390912,
+              "bounds": 65152,
+              "retained": 33792,
+              "payload": 2314112,
+              "aligned": 8388608,
+              "private": 15360,
+              "allocation_ratio": 0.9981722919458998
+            },
+            {
+              "n": 131072,
+              "fp16": 33554432,
+              "codes": 7329280,
+              "norms": 1570560,
+              "bounds": 261760,
+              "retained": 33792,
+              "payload": 9195392,
+              "aligned": 33554432,
+              "private": 15360,
+              "allocation_ratio": 0.9995424457798249
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "0d26bb750ec15dc1557cf7e50ff1cd7e75594364f6fc8dad649f0a92f5ed6d94",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 8388608,
+              "codes": 1824256,
+              "norms": 130304,
+              "bounds": 130304,
+              "retained": 33792,
+              "payload": 2118656,
+              "aligned": 8388608,
+              "private": 15360,
+              "allocation_ratio": 0.9981722919458998
+            },
+            {
+              "n": 131072,
+              "fp16": 33554432,
+              "codes": 7329280,
+              "norms": 523520,
+              "bounds": 523520,
+              "retained": 33792,
+              "payload": 8410112,
+              "aligned": 33554432,
+              "private": 15360,
+              "allocation_ratio": 0.9995424457798249
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen2.5-VL-3B-Instruct-4bit",
+      "config_sha256": "7ed631bd2786d251cb38bd2a6a8a78c31bc1316f728bffa84b2d8954d3cfcd63",
+      "revision": "46d4cf06a06ffc1a766c214174f9cbed2f45bcab",
+      "physical_owners_by_head_width": {
+        "128": 36
+      },
+      "cpu_projection_bytes_avoided_during_metal_use": 4718592,
+      "modes": [
+        {
+          "value_bits": 0,
+          "key_layout": "fp16",
+          "lengths_verified": 15,
+          "raw_sha256": "8fce6a72e722f846b70256b845ff1acb2d72851a90ebde25bbadaf74509286a4",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1207959552,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 1205747712,
+              "payload": 1205747712,
+              "aligned": 1205747712,
+              "private": 2211840,
+              "allocation_ratio": 1.0
+            },
+            {
+              "n": 131072,
+              "fp16": 4831838208,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 4829626368,
+              "payload": 4829626368,
+              "aligned": 4829626368,
+              "private": 2211840,
+              "allocation_ratio": 1.0
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "9ebd744e4be48809d2938dd8e91262f91f91c4890543de63f28071c8be8095af",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1207959552,
+              "codes": 187637760,
+              "norms": 28145664,
+              "bounds": 9381888,
+              "retained": 4866048,
+              "payload": 230031360,
+              "aligned": 230031360,
+              "private": 2211840,
+              "allocation_ratio": 5.201269841269841
+            },
+            {
+              "n": 131072,
+              "fp16": 4831838208,
+              "codes": 753868800,
+              "norms": 113080320,
+              "bounds": 37693440,
+              "retained": 4866048,
+              "payload": 909508608,
+              "aligned": 909508608,
+              "private": 2211840,
+              "allocation_ratio": 5.299692705806243
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "987f872412796e0d632a9a5b6431f9bfb243e64b6eecea8960c2694975768818",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1207959552,
+              "codes": 187637760,
+              "norms": 9381888,
+              "bounds": 18763776,
+              "retained": 4866048,
+              "payload": 220649472,
+              "aligned": 221691904,
+              "private": 2211840,
+              "allocation_ratio": 5.394994877798917
+            },
+            {
+              "n": 131072,
+              "fp16": 4831838208,
+              "codes": 753868800,
+              "norms": 37693440,
+              "bounds": 75386880,
+              "retained": 4866048,
+              "payload": 871815168,
+              "aligned": 876003328,
+              "private": 2211840,
+              "allocation_ratio": 5.501884258050072
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "17430294d855d3a3463c36d75e3382bf2df9670ceef241f6fc7984f9ae428600",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1207959552,
+              "codes": 262692864,
+              "norms": 28145664,
+              "bounds": 9381888,
+              "retained": 4866048,
+              "payload": 305086464,
+              "aligned": 305086464,
+              "private": 2211840,
+              "allocation_ratio": 3.930902111324376
+            },
+            {
+              "n": 131072,
+              "fp16": 4831838208,
+              "codes": 1055416320,
+              "norms": 113080320,
+              "bounds": 37693440,
+              "retained": 4866048,
+              "payload": 1211056128,
+              "aligned": 1211056128,
+              "private": 2211840,
+              "allocation_ratio": 3.982498784637822
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "3ed6473dcb643a8e81c2a2efddb25a668259d1229229d69b2dcf21516bc62dcc",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1207959552,
+              "codes": 262692864,
+              "norms": 9381888,
+              "bounds": 18763776,
+              "retained": 4866048,
+              "payload": 295704576,
+              "aligned": 296747008,
+              "private": 2211840,
+              "allocation_ratio": 4.040554611716995
+            },
+            {
+              "n": 131072,
+              "fp16": 4831838208,
+              "codes": 1055416320,
+              "norms": 37693440,
+              "bounds": 75386880,
+              "retained": 4866048,
+              "payload": 1173362688,
+              "aligned": 1177550848,
+              "private": 2211840,
+              "allocation_ratio": 4.095601816490063
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3-4B-Instruct-2507-4bit",
+      "config_sha256": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+      "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "physical_owners_by_head_width": {
+        "128": 36
+      },
+      "cpu_projection_bytes_avoided_during_metal_use": 4718592,
+      "modes": [
+        {
+          "value_bits": 0,
+          "key_layout": "fp16",
+          "lengths_verified": 15,
+          "raw_sha256": "1b72d74f69e7cd41a4ffbad9e7bd34ab14a1d9f5f3c1925c76b5092bbb40ddd9",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 4831838208,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 4822990848,
+              "payload": 4822990848,
+              "aligned": 4822990848,
+              "private": 8847360,
+              "allocation_ratio": 1.0
+            },
+            {
+              "n": 131072,
+              "fp16": 19327352832,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 19318505472,
+              "payload": 19318505472,
+              "aligned": 19318505472,
+              "private": 8847360,
+              "allocation_ratio": 1.0
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "031c18665fb1bf87e732afc253965ec12ad2635572aa814ab4f60e875dd6f753",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 4831838208,
+              "codes": 750551040,
+              "norms": 112582656,
+              "bounds": 37527552,
+              "retained": 19464192,
+              "payload": 920125440,
+              "aligned": 920125440,
+              "private": 8847360,
+              "allocation_ratio": 5.201269841269841
+            },
+            {
+              "n": 131072,
+              "fp16": 19327352832,
+              "codes": 3015475200,
+              "norms": 452321280,
+              "bounds": 150773760,
+              "retained": 19464192,
+              "payload": 3638034432,
+              "aligned": 3638034432,
+              "private": 8847360,
+              "allocation_ratio": 5.299692705806243
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "92cc43ba91b293e90fc0c1583f39b9756a786ebc61229c11fdcb2f1972b6c068",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 4831838208,
+              "codes": 750551040,
+              "norms": 37527552,
+              "bounds": 75055104,
+              "retained": 19464192,
+              "payload": 882597888,
+              "aligned": 886767616,
+              "private": 8847360,
+              "allocation_ratio": 5.394994877798917
+            },
+            {
+              "n": 131072,
+              "fp16": 19327352832,
+              "codes": 3015475200,
+              "norms": 150773760,
+              "bounds": 301547520,
+              "retained": 19464192,
+              "payload": 3487260672,
+              "aligned": 3504013312,
+              "private": 8847360,
+              "allocation_ratio": 5.501884258050072
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "99b8c3e1f1967ba718d566ef497557a6453eca20902769f69ec82d79d9f13efd",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 4831838208,
+              "codes": 1050771456,
+              "norms": 112582656,
+              "bounds": 37527552,
+              "retained": 19464192,
+              "payload": 1220345856,
+              "aligned": 1220345856,
+              "private": 8847360,
+              "allocation_ratio": 3.930902111324376
+            },
+            {
+              "n": 131072,
+              "fp16": 19327352832,
+              "codes": 4221665280,
+              "norms": 452321280,
+              "bounds": 150773760,
+              "retained": 19464192,
+              "payload": 4844224512,
+              "aligned": 4844224512,
+              "private": 8847360,
+              "allocation_ratio": 3.982498784637822
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "28967e7d03f522d7c3bd1a76e32809f3702f77521a59e9a9e716a171a6f1423c",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 4831838208,
+              "codes": 1050771456,
+              "norms": 37527552,
+              "bounds": 75055104,
+              "retained": 19464192,
+              "payload": 1182818304,
+              "aligned": 1186988032,
+              "private": 8847360,
+              "allocation_ratio": 4.040554611716995
+            },
+            {
+              "n": 131072,
+              "fp16": 19327352832,
+              "codes": 4221665280,
+              "norms": 150773760,
+              "bounds": 301547520,
+              "retained": 19464192,
+              "payload": 4693450752,
+              "aligned": 4710203392,
+              "private": 8847360,
+              "allocation_ratio": 4.095601816490063
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3-VL-2B-Instruct-4bit",
+      "config_sha256": "6e992843f82cbaf02e8eae2f1c803f8a56f70951fa8a1f30fc1bf8d9ec2d7ec3",
+      "revision": "9c4f5209e57b31f4b9dfba735de3fb983739c9cc",
+      "physical_owners_by_head_width": {
+        "128": 28
+      },
+      "cpu_projection_bytes_avoided_during_metal_use": 3670016,
+      "modes": [
+        {
+          "value_bits": 0,
+          "key_layout": "fp16",
+          "lengths_verified": 15,
+          "raw_sha256": "6be062b26b7a690dc1a27dda25935c684da8747eda0aa5e1b8d9d1b2e7d23e65",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 3758096384,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 3751215104,
+              "payload": 3751215104,
+              "aligned": 3751215104,
+              "private": 6881280,
+              "allocation_ratio": 1.0
+            },
+            {
+              "n": 131072,
+              "fp16": 15032385536,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 15025504256,
+              "payload": 15025504256,
+              "aligned": 15025504256,
+              "private": 6881280,
+              "allocation_ratio": 1.0
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "c19d56e232ed6f6a872b1a5e165476105952c0b6ce1e30a30bd5858f60586639",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 3758096384,
+              "codes": 583761920,
+              "norms": 87564288,
+              "bounds": 29188096,
+              "retained": 15138816,
+              "payload": 715653120,
+              "aligned": 715653120,
+              "private": 6881280,
+              "allocation_ratio": 5.201269841269841
+            },
+            {
+              "n": 131072,
+              "fp16": 15032385536,
+              "codes": 2345369600,
+              "norms": 351805440,
+              "bounds": 117268480,
+              "retained": 15138816,
+              "payload": 2829582336,
+              "aligned": 2829582336,
+              "private": 6881280,
+              "allocation_ratio": 5.299692705806243
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "208a7a28c90296c86b7f6f23ac266822c86b0550774aeedb53dc46e6c73ba1fe",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 3758096384,
+              "codes": 583761920,
+              "norms": 29188096,
+              "bounds": 58376192,
+              "retained": 15138816,
+              "payload": 686465024,
+              "aligned": 690634752,
+              "private": 6881280,
+              "allocation_ratio": 5.3878279660817885
+            },
+            {
+              "n": 131072,
+              "fp16": 15032385536,
+              "codes": 2345369600,
+              "norms": 117268480,
+              "bounds": 234536960,
+              "retained": 15138816,
+              "payload": 2712313856,
+              "aligned": 2729066496,
+              "private": 6881280,
+              "allocation_ratio": 5.494397834587907
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "12dc38442b17450a40e202ff02b73cae08059c5999f85216698d30ba1218a5a7",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 3758096384,
+              "codes": 817266688,
+              "norms": 87564288,
+              "bounds": 29188096,
+              "retained": 15138816,
+              "payload": 949157888,
+              "aligned": 949157888,
+              "private": 6881280,
+              "allocation_ratio": 3.930902111324376
+            },
+            {
+              "n": 131072,
+              "fp16": 15032385536,
+              "codes": 3283517440,
+              "norms": 351805440,
+              "bounds": 117268480,
+              "retained": 15138816,
+              "payload": 3767730176,
+              "aligned": 3767730176,
+              "private": 6881280,
+              "allocation_ratio": 3.982498784637822
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "cd029984e87cde755faaa049de22fd3e6a57b59008a991d759ee847468143700",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 3758096384,
+              "codes": 817266688,
+              "norms": 29188096,
+              "bounds": 58376192,
+              "retained": 15138816,
+              "payload": 919969792,
+              "aligned": 924139520,
+              "private": 6881280,
+              "allocation_ratio": 4.036533216014078
+            },
+            {
+              "n": 131072,
+              "fp16": 15032385536,
+              "codes": 3283517440,
+              "norms": 117268480,
+              "bounds": 234536960,
+              "retained": 15138816,
+              "payload": 3650461696,
+              "aligned": 3667214336,
+              "private": 6881280,
+              "allocation_ratio": 4.091451912829043
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.5-0.8B-OptiQ-4bit",
+      "config_sha256": "b3427c819dd8a53bc9099afb52ec51c0907862770ca7d5ba02c0ae0bc1f31a72",
+      "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+      "physical_owners_by_head_width": {
+        "256": 6
+      },
+      "cpu_projection_bytes_avoided_during_metal_use": 3145728,
+      "modes": [
+        {
+          "value_bits": 0,
+          "key_layout": "fp16",
+          "lengths_verified": 15,
+          "raw_sha256": "1117114e94d30f140979fa0fe1a6f924251630f608c759f7bd1e94bdb74fd721",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 402653184,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 401915904,
+              "payload": 401915904,
+              "aligned": 401915904,
+              "private": 737280,
+              "allocation_ratio": 1.0
+            },
+            {
+              "n": 131072,
+              "fp16": 1610612736,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 1609875456,
+              "payload": 1609875456,
+              "aligned": 1609875456,
+              "private": 737280,
+              "allocation_ratio": 1.0
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "f390ed8c84c6d21c47db6cd9698c5e30165aced8309e2bbb02870ba74f107285",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 402653184,
+              "codes": 62545920,
+              "norms": 4690944,
+              "bounds": 3127296,
+              "retained": 1622016,
+              "payload": 71986176,
+              "aligned": 76677120,
+              "private": 737280,
+              "allocation_ratio": 5.201269841269841
+            },
+            {
+              "n": 131072,
+              "fp16": 1610612736,
+              "codes": 251289600,
+              "norms": 18846720,
+              "bounds": 12564480,
+              "retained": 1622016,
+              "payload": 284322816,
+              "aligned": 303169536,
+              "private": 737280,
+              "allocation_ratio": 5.299692705806243
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "230c54630a205ced25a028e438808d75bcaf22f7f05ce35bc52692aa2c557fac",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 402653184,
+              "codes": 62545920,
+              "norms": 1563648,
+              "bounds": 6254592,
+              "retained": 1622016,
+              "payload": 71986176,
+              "aligned": 76677120,
+              "private": 737280,
+              "allocation_ratio": 5.201269841269841
+            },
+            {
+              "n": 131072,
+              "fp16": 1610612736,
+              "codes": 251289600,
+              "norms": 6282240,
+              "bounds": 25128960,
+              "retained": 1622016,
+              "payload": 284322816,
+              "aligned": 303169536,
+              "private": 737280,
+              "allocation_ratio": 5.299692705806243
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "3361f42eccfa33978f9021ce15a56cf1b39e5886106f8727d25ae8d2de398cb1",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 402653184,
+              "codes": 87564288,
+              "norms": 4690944,
+              "bounds": 3127296,
+              "retained": 1622016,
+              "payload": 97004544,
+              "aligned": 101695488,
+              "private": 737280,
+              "allocation_ratio": 3.930902111324376
+            },
+            {
+              "n": 131072,
+              "fp16": 1610612736,
+              "codes": 351805440,
+              "norms": 18846720,
+              "bounds": 12564480,
+              "retained": 1622016,
+              "payload": 384838656,
+              "aligned": 403685376,
+              "private": 737280,
+              "allocation_ratio": 3.982498784637822
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "aed523f86ce489345b07d724f59e0b7198022e04897fdc2359e7112b32b56971",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 402653184,
+              "codes": 87564288,
+              "norms": 1563648,
+              "bounds": 6254592,
+              "retained": 1622016,
+              "payload": 97004544,
+              "aligned": 101695488,
+              "private": 737280,
+              "allocation_ratio": 3.930902111324376
+            },
+            {
+              "n": 131072,
+              "fp16": 1610612736,
+              "codes": 351805440,
+              "norms": 6282240,
+              "bounds": 25128960,
+              "retained": 1622016,
+              "payload": 384838656,
+              "aligned": 403685376,
+              "private": 737280,
+              "allocation_ratio": 3.982498784637822
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "Qwen3.5-4B-MLX-4bit",
+      "config_sha256": "f3efc81b2ea8d96a45301037d3ccccbcccdef44a961845c87f286aaddbc6eaaa",
+      "revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "physical_owners_by_head_width": {
+        "256": 8
+      },
+      "cpu_projection_bytes_avoided_during_metal_use": 4194304,
+      "modes": [
+        {
+          "value_bits": 0,
+          "key_layout": "fp16",
+          "lengths_verified": 15,
+          "raw_sha256": "ed7a952a2d6acb67636d281882899c4238f8d613aefd9fb3f316b9d2f597feec",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1073741824,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 1071775744,
+              "payload": 1071775744,
+              "aligned": 1071775744,
+              "private": 1966080,
+              "allocation_ratio": 1.0
+            },
+            {
+              "n": 131072,
+              "fp16": 4294967296,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 4293001216,
+              "payload": 4293001216,
+              "aligned": 4293001216,
+              "private": 1966080,
+              "allocation_ratio": 1.0
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "cfe917e5d2b9cb72536a8917fa121a47aa650377fa6b141aef9da62056720b5c",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1073741824,
+              "codes": 166789120,
+              "norms": 12509184,
+              "bounds": 8339456,
+              "retained": 4325376,
+              "payload": 191963136,
+              "aligned": 196132864,
+              "private": 1966080,
+              "allocation_ratio": 5.420229923083285
+            },
+            {
+              "n": 131072,
+              "fp16": 4294967296,
+              "codes": 670105600,
+              "norms": 50257920,
+              "bounds": 33505280,
+              "retained": 4325376,
+              "payload": 758194176,
+              "aligned": 774946816,
+              "private": 1966080,
+              "allocation_ratio": 5.528248170564542
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "a016953a62709e0641ebd48393cceac45e900639655fff2aecdebc107e2361f9",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1073741824,
+              "codes": 166789120,
+              "norms": 4169728,
+              "bounds": 16678912,
+              "retained": 4325376,
+              "payload": 191963136,
+              "aligned": 196132864,
+              "private": 1966080,
+              "allocation_ratio": 5.420229923083285
+            },
+            {
+              "n": 131072,
+              "fp16": 4294967296,
+              "codes": 670105600,
+              "norms": 16752640,
+              "bounds": 67010560,
+              "retained": 4325376,
+              "payload": 758194176,
+              "aligned": 774946816,
+              "private": 1966080,
+              "allocation_ratio": 5.528248170564542
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "e245d806b45f538f38bed3e9292e5e3105b97e64b7dee98f3a98aa9e22451a1f",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1073741824,
+              "codes": 233504768,
+              "norms": 12509184,
+              "bounds": 8339456,
+              "retained": 4325376,
+              "payload": 258678784,
+              "aligned": 262848512,
+              "private": 1966080,
+              "allocation_ratio": 4.054692816927551
+            },
+            {
+              "n": 131072,
+              "fp16": 4294967296,
+              "codes": 938147840,
+              "norms": 50257920,
+              "bounds": 33505280,
+              "retained": 4325376,
+              "payload": 1026236416,
+              "aligned": 1042989056,
+              "private": 1966080,
+              "allocation_ratio": 4.11019301023848
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "0872b4c603492e066a4d77082c6e4baf0383c564f53fa7ecd3f10edcd4e7694c",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 1073741824,
+              "codes": 233504768,
+              "norms": 4169728,
+              "bounds": 16678912,
+              "retained": 4325376,
+              "payload": 258678784,
+              "aligned": 262848512,
+              "private": 1966080,
+              "allocation_ratio": 4.054692816927551
+            },
+            {
+              "n": 131072,
+              "fp16": 4294967296,
+              "codes": 938147840,
+              "norms": 16752640,
+              "bounds": 67010560,
+              "retained": 4325376,
+              "payload": 1026236416,
+              "aligned": 1042989056,
+              "private": 1966080,
+              "allocation_ratio": 4.11019301023848
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "gemma-3-1b-it-qat-4bit",
+      "config_sha256": "eb080baebedaa32151a71988721a64f0be067fc6cd7e20ca16ba11231f822533",
+      "revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+      "physical_owners_by_head_width": {
+        "256": 26
+      },
+      "cpu_projection_bytes_avoided_during_metal_use": 13631488,
+      "modes": [
+        {
+          "value_bits": 0,
+          "key_layout": "fp16",
+          "lengths_verified": 15,
+          "raw_sha256": "4c2dec87db4e25982c0497a2256d15dcfa20c6b2d97e0c7128bc157b33b1390b",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 872415232,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 870817792,
+              "payload": 870817792,
+              "aligned": 870825984,
+              "private": 1597440,
+              "allocation_ratio": 0.9999906100641333
+            },
+            {
+              "n": 131072,
+              "fp16": 3489660928,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 3488063488,
+              "payload": 3488063488,
+              "aligned": 3488071680,
+              "private": 1597440,
+              "allocation_ratio": 0.9999976524995011
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "3a42c3ce7020afb43bc14f71641be20b9588cdda3561b858be5136c1f3b49eb4",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 872415232,
+              "codes": 135516160,
+              "norms": 10163712,
+              "bounds": 6775808,
+              "retained": 3514368,
+              "payload": 155970048,
+              "aligned": 161972224,
+              "private": 1597440,
+              "allocation_ratio": 5.3336004407272
+            },
+            {
+              "n": 131072,
+              "fp16": 3489660928,
+              "codes": 544460800,
+              "norms": 40834560,
+              "bounds": 27223040,
+              "retained": 3514368,
+              "payload": 616032768,
+              "aligned": 640122880,
+              "private": 1597440,
+              "allocation_ratio": 5.437977915363503
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "7350eb7cde9eac6acdbeb7be0841ffc9c72de181d207d7c8f7b073e4ab5258cb",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 872415232,
+              "codes": 135516160,
+              "norms": 3387904,
+              "bounds": 13551616,
+              "retained": 3514368,
+              "payload": 155970048,
+              "aligned": 161972224,
+              "private": 1597440,
+              "allocation_ratio": 5.3336004407272
+            },
+            {
+              "n": 131072,
+              "fp16": 3489660928,
+              "codes": 544460800,
+              "norms": 13611520,
+              "bounds": 54446080,
+              "retained": 3514368,
+              "payload": 616032768,
+              "aligned": 640122880,
+              "private": 1597440,
+              "allocation_ratio": 5.437977915363503
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "af465284fa386159b1ffba446f1e284a421edae901025bfd95151eb8ef7bd19a",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 872415232,
+              "codes": 189722624,
+              "norms": 10163712,
+              "bounds": 6775808,
+              "retained": 3514368,
+              "payload": 210176512,
+              "aligned": 212008960,
+              "private": 1597440,
+              "allocation_ratio": 4.084218600191755
+            },
+            {
+              "n": 131072,
+              "fp16": 3489660928,
+              "codes": 762245120,
+              "norms": 40834560,
+              "bounds": 27223040,
+              "retained": 3514368,
+              "payload": 833817088,
+              "aligned": 841154560,
+              "private": 1597440,
+              "allocation_ratio": 4.140792223572296
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "1c1c7bcfd38508b8d1c233bf04d8d04fd3f55c050ef80415f5f372784b8c8e99",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 872415232,
+              "codes": 189722624,
+              "norms": 3387904,
+              "bounds": 13551616,
+              "retained": 3514368,
+              "payload": 210176512,
+              "aligned": 212008960,
+              "private": 1597440,
+              "allocation_ratio": 4.084218600191755
+            },
+            {
+              "n": 131072,
+              "fp16": 3489660928,
+              "codes": 762245120,
+              "norms": 13611520,
+              "bounds": 54446080,
+              "retained": 3514368,
+              "payload": 833817088,
+              "aligned": 841154560,
+              "private": 1597440,
+              "allocation_ratio": 4.140792223572296
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "model": "gemma-4-e2b-it-4bit",
+      "config_sha256": "6397cb6eca41b911d1dcab74e17941351057bd759284052a2331918ff6f9246c",
+      "revision": "238767527555cb75a05732a84dff5d6ba0dd6809",
+      "physical_owners_by_head_width": {
+        "256": 12,
+        "512": 3
+      },
+      "cpu_projection_bytes_avoided_during_metal_use": 12582912,
+      "modes": [
+        {
+          "value_bits": 0,
+          "key_layout": "fp16",
+          "lengths_verified": 15,
+          "raw_sha256": "bad71d76652f5727680385e53cf1892088c1f2e405f883ab7deae7d8e9320805",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 603979776,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 602873856,
+              "payload": 602873856,
+              "aligned": 602882048,
+              "private": 1105920,
+              "allocation_ratio": 0.9999864368159069
+            },
+            {
+              "n": 131072,
+              "fp16": 2415919104,
+              "codes": 0,
+              "norms": 0,
+              "bounds": 0,
+              "retained": 2414813184,
+              "payload": 2414813184,
+              "aligned": 2414821376,
+              "private": 1105920,
+              "allocation_ratio": 0.9999966091694839
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "7f25befef68e712e860f944950e30970afdef0e8cfb9f90c9764728c5519fce4",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 603979776,
+              "codes": 93818880,
+              "norms": 5863680,
+              "bounds": 4690944,
+              "retained": 2433024,
+              "payload": 106806528,
+              "aligned": 110854144,
+              "private": 1105920,
+              "allocation_ratio": 5.394600131704105
+            },
+            {
+              "n": 131072,
+              "fp16": 2415919104,
+              "codes": 376934400,
+              "norms": 23558400,
+              "bounds": 18846720,
+              "retained": 2433024,
+              "payload": 421772544,
+              "aligned": 438009856,
+              "private": 1105920,
+              "allocation_ratio": 5.5017816167005575
+            }
+          ]
+        },
+        {
+          "value_bits": 2,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "41ad280985df8f62b83e3f9c95a5191f86b2426697482ee9bcc8203916a7fb88",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 603979776,
+              "codes": 93818880,
+              "norms": 1954560,
+              "bounds": 9381888,
+              "retained": 2433024,
+              "payload": 107588352,
+              "aligned": 110854144,
+              "private": 1105920,
+              "allocation_ratio": 5.394600131704105
+            },
+            {
+              "n": 131072,
+              "fp16": 2415919104,
+              "codes": 376934400,
+              "norms": 7852800,
+              "bounds": 37693440,
+              "retained": 2433024,
+              "payload": 424913664,
+              "aligned": 438009856,
+              "private": 1105920,
+              "allocation_ratio": 5.5017816167005575
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "centered",
+          "lengths_verified": 15,
+          "raw_sha256": "eb3cf75adb6304c59aa16c7091c17a2de43e3a0675f079644798e3f0b71d19e9",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 603979776,
+              "codes": 131346432,
+              "norms": 5863680,
+              "bounds": 4690944,
+              "retained": 2433024,
+              "payload": 144334080,
+              "aligned": 152551424,
+              "private": 1105920,
+              "allocation_ratio": 3.9306925414511915
+            },
+            {
+              "n": 131072,
+              "fp16": 2415919104,
+              "codes": 527708160,
+              "norms": 23558400,
+              "bounds": 18846720,
+              "retained": 2433024,
+              "payload": 572546304,
+              "aligned": 605536256,
+              "private": 1105920,
+              "allocation_ratio": 3.9824450056040943
+            }
+          ]
+        },
+        {
+          "value_bits": 3,
+          "key_layout": "channel",
+          "lengths_verified": 15,
+          "raw_sha256": "2267cb4df44394020e02049d68e42efb5f43a14c14d3fae6ea85315152c61bb8",
+          "projection": [
+            {
+              "n": 32768,
+              "fp16": 603979776,
+              "codes": 131346432,
+              "norms": 1954560,
+              "bounds": 9381888,
+              "retained": 2433024,
+              "payload": 145115904,
+              "aligned": 152551424,
+              "private": 1105920,
+              "allocation_ratio": 3.9306925414511915
+            },
+            {
+              "n": 131072,
+              "fp16": 2415919104,
+              "codes": 527708160,
+              "norms": 7852800,
+              "bounds": 37693440,
+              "retained": 2433024,
+              "payload": 575687424,
+              "aligned": 605536256,
+              "private": 1105920,
+              "allocation_ratio": 3.9824450056040943
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "palette_storage_screen": {
+    "kind": "CPU lossless storage diagnostic on the four-bit channel indices",
+    "generated": [
+      {
+        "kind": "constant",
+        "stored": 1313,
+        "raw": 4096,
+        "format": 1
+      },
+      {
+        "kind": "two-symbol",
+        "stored": 2337,
+        "raw": 4096,
+        "format": 1
+      },
+      {
+        "kind": "four-with-escapes",
+        "stored": 3842,
+        "raw": 4096,
+        "format": 1
+      },
+      {
+        "kind": "uniform",
+        "stored": 4097,
+        "raw": 4096,
+        "format": 0
+      }
+    ],
+    "actual": {
+      "data": "first cold 64-token page from all 36 real Qwen3 4B layer traces on a 212-token register",
+      "channel_key_bits": 4,
+      "value_bits": 3,
+      "geometry": [
+        36,
+        8,
+        64,
+        128
+      ],
+      "rows": [
+        {
+          "layer": 0,
+          "raw": 32768,
+          "palette": 32044,
+          "raw_heads": 2,
+          "trace_sha256": "bc50a451e0f9f46260d186e631743fc41ec2ee8264c0c8159136caa577ffdfcf"
+        },
+        {
+          "layer": 1,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "90bf164b2a584471289b7590df5cc534dee0c2c543df271d96bd3ee062a1082e"
+        },
+        {
+          "layer": 2,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "85425eae6395bf49a5e3f598ddef2d0b8b61750c913cc29ff20e17dc77600c74"
+        },
+        {
+          "layer": 3,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "ae7f644c0fe1aea2af0909f87188fb98e1d5aeae776d3972b4a1050b40d3ecb1"
+        },
+        {
+          "layer": 4,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "4ddea2ed92c665cd8fc4159e0cec10c201108c11ae8faf77139c0dbcad9191e7"
+        },
+        {
+          "layer": 5,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "5f2a5db436cd2143dec6ff0f92b28998e33f608f022cdfda64fa8f538eeb5d9f"
+        },
+        {
+          "layer": 6,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "30902c4dbbc9af77b5baf2779d133e1f9fcb179accd9c7d74ad97c7992b15a4a"
+        },
+        {
+          "layer": 7,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "d3ff7f7ab19004dc40935343fa041f06d2012e650de2598023f0e8e86dff627d"
+        },
+        {
+          "layer": 8,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "579ab282e3e317fa715c23d8e52ca7c7d16cd2ff1af73557ae35530d49dbd783"
+        },
+        {
+          "layer": 9,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "0be0f9c5bc722bd62374843bbc20d992826882c93aa776673b45cc2146266dbb"
+        },
+        {
+          "layer": 10,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "36948b5a7255aadeab124f16c15acf39d59d2af202b0fd6c87f7feb80516b6df"
+        },
+        {
+          "layer": 11,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "9962d8fdb651475fdf405686de2c4cab914bef48a69e5c20c0b7922326b5379f"
+        },
+        {
+          "layer": 12,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "b32b99bc92a530aca3fccf8c38e17ff8ea9ff37782054b522acf0f33f08630b6"
+        },
+        {
+          "layer": 13,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "c464e92f88dff0bec720eea55ebf0d0fbc019a3eaeb8b93e8b4710d1cef68ef5"
+        },
+        {
+          "layer": 14,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "dd46924b602279d470a62c074e351ff8fc22b1305720bb24f57ff00d234c9478"
+        },
+        {
+          "layer": 15,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "1c182b0669a5f2a638818ab9f6b8500b9eacb2852db788391e96378e0c56f96a"
+        },
+        {
+          "layer": 16,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "f51b4e0709dbc54d4e0f4b890828cdab418ac5dfbebca80fa0a5757f84c34e9c"
+        },
+        {
+          "layer": 17,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "53f1f6f1ab7cc5f50b034754b7e6378037951da80dce8c2bd4773c7c114ea8d5"
+        },
+        {
+          "layer": 18,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "14bd3a4d008ae9fc940cb333e3a228725a6d78e9e1cb209e93dac2e05b468fd6"
+        },
+        {
+          "layer": 19,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "b076d87be3a9e5bc38bdb0703880fb8274bfcf82723ea99084d07fe2f6190a9b"
+        },
+        {
+          "layer": 20,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "55ea671946cf3c0771b38fbdb8063ef0d0bb4bab2daac1bbbdc8738cd5a9ce40"
+        },
+        {
+          "layer": 21,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "1b32912cb6bd04686b392327d788f82f5259dc55f13b5d7e0b08bd7f93e16621"
+        },
+        {
+          "layer": 22,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "9ec5dc33a49ed9e6abe4fef83029d12f59045844eace17ad05b9323c33a66a1a"
+        },
+        {
+          "layer": 23,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "2dace3c5265e8f417b0de16be9c441cd9eaefd0e69acc1505be7a3f65af43942"
+        },
+        {
+          "layer": 24,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "3d4df60c2ad580af1d229cb1dfa7374d983b3187f2821ff011d7b157a928db6c"
+        },
+        {
+          "layer": 25,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "1165e1d4e5b106d450ad69770c292bc569ead3a421591aa23adfd72a86e1257d"
+        },
+        {
+          "layer": 26,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "a10baa3af3fb4cfe5d8c16bb7177a4856b74b0d0e42704fec6bf974948459fdc"
+        },
+        {
+          "layer": 27,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "9a6bded946d290ec12474f544f9966d827502000c0a04e0cfd34467caa10bb3a"
+        },
+        {
+          "layer": 28,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "25ce262b2eb372772e8aaf4668bc4815e86ed2c87d7030030efede6501d50a14"
+        },
+        {
+          "layer": 29,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "9826efb62d6a00176e9735a754c3073a33886497ee37ee8c84416c3c3603ebff"
+        },
+        {
+          "layer": 30,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "be03dad69aa5165458c65908e7c30c80b3e83b0c687aa265024c5b2154f1c657"
+        },
+        {
+          "layer": 31,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "5c95638af6d98a3abf79afa0f6a3a6eeb1b66cc117f0f969f3c927793e52af9b"
+        },
+        {
+          "layer": 32,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "8c24963927ea08c7e3a801ef02946dcc662b74e574f3f9389185ee280ad85b54"
+        },
+        {
+          "layer": 33,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "5f9ee99d7666f4beb16a8fdd31228c479b51d45beb41968692922aedc05bc019"
+        },
+        {
+          "layer": 34,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "4066d2c25296963ff593383699fe596f6a91a51838a78dc1bd51ffab474e7c77"
+        },
+        {
+          "layer": 35,
+          "raw": 32768,
+          "palette": 32776,
+          "raw_heads": 8,
+          "trace_sha256": "b3a4df94ccb2d8c91e6b135d7dd77eb0be00a8a362c7495c230f2190dbf47d40"
+        }
+      ],
+      "raw_key_bytes": 1179648,
+      "tentative_palette_keys": 1180360,
+      "selected_keys": 1179648,
+      "unchanged_bounds": 147456,
+      "unchanged_values": 958464,
+      "aligned_original": 2293760,
+      "aligned_palette": 2293760,
+      "diagnostic_zlib_keys": 1150127,
+      "diagnostic_zlib_aligned": 2260992,
+      "source_sha256": "00972f873fb600ea73d381888d9d7d972f6bf934ea814431b01a04bf67d84539",
+      "exact_indices": 2359296
+    },
+    "method": "One byte per coordinate selects raw 4-bit or a palette with 1, 2 or 4 entries. The palette encodes membership with a 64-bit mask, dense indices for hits and four bits for each escape. Each eight-coordinate group has a uint16 offset. A uint32 offset per head and fallback to raw storage are included. zlib is a size-only diagnostic with separate head streams."
+  },
+  "numpy_reference": {
+    "coefficients": 4189888,
+    "mismatches": 3,
+    "max_abs_error": 1.4901161193847656e-08,
+    "max_ulps": 1.0
+  }
+}

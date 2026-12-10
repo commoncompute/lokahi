@@ -1,0 +1,35 @@
+{
+  "date": "2026-12-06",
+  "classification": "Two stopped physical M1 contiguous FP16 control attempts",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)"
+  },
+  "checkpoint_revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+  "prompt_sha256": "08caa6f613277e938407cd6ccb9c3235a50b5da151d630fe60b38a26f2879ea1",
+  "executable_sha256": "0b96a585aafeb3c93779b3425605d07bdc276864e6176b3ab8890ad18e70fab6",
+  "tuning_sha256": "2f7b1702bf50812398e8ea47a2ec20584042a127bdf17d70141b27ad086e7501",
+  "context_tokens": 32768,
+  "prefill_chunk": 512,
+  "max_new_tokens": 16,
+  "attempts": [
+    {
+      "stopped_utc_epoch": 1796596709.548904,
+      "reason": "ValueError('current memory pressure is unsafe: 18% free, below the 20% threshold')",
+      "last_completed_prompt_tokens": 512,
+      "process_footprint_bytes": 7171958848,
+      "trace_sha256": "a553f43a0cf3547c028296e57796421e5227b5ee4daa29283c8d23cba34900ca"
+    },
+    {
+      "stopped_utc_epoch": 1796597251.737626,
+      "reason": "current memory pressure is unsafe: 17% free, below the 20% threshold",
+      "last_completed_prompt_tokens": 1024,
+      "process_footprint_bytes": 7173859456,
+      "trace_sha256": "213433de4421f2ea5414a2c9e7e3f4b444d85fe7e45edc51dcf838e318c684b7"
+    }
+  ],
+  "outcome": "Neither attempt reached generation. The 2.5-bit result is compared to an earlier contiguous FP16 answer on the identical input."
+}

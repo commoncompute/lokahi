@@ -1,0 +1,385 @@
+{
+  "evidence_kind": "hardware attribution of a single post-timing decode step in four fresh processes",
+  "measurement_date": "2026-12-05",
+  "hardware": "Apple M1",
+  "os_build": "25G83",
+  "model_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+  "model_weights_sha256": "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db",
+  "executable_sha256": "3b2ea6a3ead607230232c365cece842722f5def07ef2bac20899a6ffd785ec81",
+  "tokens_sha256": "b65392908220c2e3a32b7386956daad5f16c84226be8bb48fbcb1174e8d0de98",
+  "manifest_sha256": "1415e716d36839dd71e852f76bda40a3737308bd474635633e365b25b0ca5643",
+  "checkpoint": "mlx-community/Qwen3.5-4B-MLX-4bit",
+  "kv": "contiguous FP16 and centered TurboQuant",
+  "backend": "Metal",
+  "prefill": "32768 input tokens with FP32 projection inputs",
+  "warmup_blocks": 3,
+  "warmup_steps_per_block": 4,
+  "interleaved_timed_pairs": 10,
+  "steps_per_block": 8,
+  "profile_steps_per_mode_per_process": 1,
+  "protocol": "After the matched 80-token continuation, feed the same next input token to each cache mode. Each named section synchronizes a separate command buffer and records GPU time. Wall time also includes the host and waits.",
+  "delta": "Packed minus contiguous FP16 in milliseconds. All other sections delta is the signed sum excluding KV attention. These profiles accompany separate throughput runs and do not supply per-kernel timings or DRAM traffic.",
+  "geometry": {
+    "model_type": "qwen3_5_text",
+    "num_hidden_layers": 32,
+    "hidden_size": 2560,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 4,
+    "head_dim": 256,
+    "layer_types": [
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention"
+    ]
+  },
+  "rows": [
+    {
+      "mode": "tq2_5",
+      "replica": 0,
+      "raw_sha256": "99c67b2713172ed935a6607b9dbcc5a2e1689c1d2de9751aa9d3b86d040f5c21",
+      "input_position": 32860,
+      "input_id": 7920,
+      "matched_timed_top1_of_80": {
+        "f16": 80,
+        "tq2_5": 72
+      },
+      "profile_top_ids": {
+        "tq2_5": 26,
+        "f16": 26
+      },
+      "calls": {
+        "embed": 1,
+        "norm": 1,
+        "qkv": 32,
+        "rope_kv": 32,
+        "gdn_recurrence": 24,
+        "o_proj": 32,
+        "residual_norm": 64,
+        "mlp": 32,
+        "attention": 8,
+        "lm_head": 1,
+        "sample": 1
+      },
+      "section_milliseconds": {
+        "f16": {
+          "embed": 0.004417,
+          "norm": 0.01075,
+          "qkv": 11.1881,
+          "rope_kv": 0.610625,
+          "gdn_recurrence": 3.03342,
+          "o_proj": 4.2915,
+          "residual_norm": 1.26375,
+          "mlp": 24.5524,
+          "attention": 25.1502,
+          "lm_head": 6.14421,
+          "sample": 0.100958
+        },
+        "tq2_5": {
+          "embed": 0.005,
+          "norm": 0.009875,
+          "qkv": 10.8821,
+          "rope_kv": 0.479375,
+          "gdn_recurrence": 2.03238,
+          "o_proj": 4.29567,
+          "residual_norm": 0.887583,
+          "mlp": 23.7424,
+          "attention": 75.7913,
+          "lm_head": 6.01029,
+          "sample": 0.073542
+        }
+      },
+      "attention_delta_ms": 50.6411,
+      "all_other_sections_delta_ms": -2.781915,
+      "total_section_delta_ms": 47.859185,
+      "profile_wall_milliseconds": {
+        "tq2_5": 189.443542,
+        "f16": 226.106084
+      }
+    },
+    {
+      "mode": "tq3_5",
+      "replica": 0,
+      "raw_sha256": "71a4b709e5fd838feca20c8f35c1008f6be8398f12234a02444d7e8f01a70e43",
+      "input_position": 32860,
+      "input_id": 7920,
+      "matched_timed_top1_of_80": {
+        "f16": 80,
+        "tq3_5": 74
+      },
+      "profile_top_ids": {
+        "tq3_5": 26,
+        "f16": 26
+      },
+      "calls": {
+        "embed": 1,
+        "norm": 1,
+        "qkv": 32,
+        "rope_kv": 32,
+        "gdn_recurrence": 24,
+        "o_proj": 32,
+        "residual_norm": 64,
+        "mlp": 32,
+        "attention": 8,
+        "lm_head": 1,
+        "sample": 1
+      },
+      "section_milliseconds": {
+        "f16": {
+          "embed": 0.004833,
+          "norm": 0.01,
+          "qkv": 10.3055,
+          "rope_kv": 0.651292,
+          "gdn_recurrence": 2.57729,
+          "o_proj": 4.1645,
+          "residual_norm": 0.882958,
+          "mlp": 23.1262,
+          "attention": 26.9591,
+          "lm_head": 6.00942,
+          "sample": 0.127167
+        },
+        "tq3_5": {
+          "embed": 0.009292,
+          "norm": 0.009917,
+          "qkv": 9.98404,
+          "rope_kv": 0.8425,
+          "gdn_recurrence": 2.26833,
+          "o_proj": 3.95504,
+          "residual_norm": 0.726083,
+          "mlp": 22.0042,
+          "attention": 75.8798,
+          "lm_head": 5.96792,
+          "sample": 0.070708
+        }
+      },
+      "attention_delta_ms": 48.9207,
+      "all_other_sections_delta_ms": -2.021131,
+      "total_section_delta_ms": 46.899569,
+      "profile_wall_milliseconds": {
+        "tq3_5": 183.124417,
+        "f16": 218.028667
+      }
+    },
+    {
+      "mode": "tq2_5",
+      "replica": 1,
+      "raw_sha256": "04689df36b8454c6afe685a15f6e8020391161c164c3c13b2f79689acb688b13",
+      "input_position": 32860,
+      "input_id": 7920,
+      "matched_timed_top1_of_80": {
+        "tq2_5": 72,
+        "f16": 80
+      },
+      "profile_top_ids": {
+        "f16": 26,
+        "tq2_5": 26
+      },
+      "calls": {
+        "embed": 1,
+        "norm": 1,
+        "qkv": 32,
+        "rope_kv": 32,
+        "gdn_recurrence": 24,
+        "o_proj": 32,
+        "residual_norm": 64,
+        "mlp": 32,
+        "attention": 8,
+        "lm_head": 1,
+        "sample": 1
+      },
+      "section_milliseconds": {
+        "f16": {
+          "embed": 0.004625,
+          "norm": 0.010042,
+          "qkv": 10.164,
+          "rope_kv": 0.48725,
+          "gdn_recurrence": 1.94762,
+          "o_proj": 3.77658,
+          "residual_norm": 0.705083,
+          "mlp": 22.613,
+          "attention": 22.3224,
+          "lm_head": 6.23313,
+          "sample": 0.072125
+        },
+        "tq2_5": {
+          "embed": 0.003708,
+          "norm": 0.0105,
+          "qkv": 11.034,
+          "rope_kv": 0.499,
+          "gdn_recurrence": 2.30421,
+          "o_proj": 4.00271,
+          "residual_norm": 1.00175,
+          "mlp": 22.6663,
+          "attention": 74.9115,
+          "lm_head": 5.74229,
+          "sample": 0.069917
+        }
+      },
+      "attention_delta_ms": 52.5891,
+      "all_other_sections_delta_ms": 1.32093,
+      "total_section_delta_ms": 53.91003,
+      "profile_wall_milliseconds": {
+        "f16": 118.780042,
+        "tq2_5": 169.515667
+      }
+    },
+    {
+      "mode": "tq3_5",
+      "replica": 1,
+      "raw_sha256": "3f8b9cd08c23faca7d968f2a248040b88065b0be1636c36e9ecb4558ae52f150",
+      "input_position": 32860,
+      "input_id": 7920,
+      "matched_timed_top1_of_80": {
+        "tq3_5": 74,
+        "f16": 80
+      },
+      "profile_top_ids": {
+        "f16": 26,
+        "tq3_5": 26
+      },
+      "calls": {
+        "embed": 1,
+        "norm": 1,
+        "qkv": 32,
+        "rope_kv": 32,
+        "gdn_recurrence": 24,
+        "o_proj": 32,
+        "residual_norm": 64,
+        "mlp": 32,
+        "attention": 8,
+        "lm_head": 1,
+        "sample": 1
+      },
+      "section_milliseconds": {
+        "f16": {
+          "embed": 0.00425,
+          "norm": 0.009875,
+          "qkv": 12.1878,
+          "rope_kv": 0.479417,
+          "gdn_recurrence": 2.16617,
+          "o_proj": 4.54575,
+          "residual_norm": 0.763292,
+          "mlp": 26.7018,
+          "attention": 26.0248,
+          "lm_head": 6.63437,
+          "sample": 0.079375
+        },
+        "tq3_5": {
+          "embed": 0.003875,
+          "norm": 0.011,
+          "qkv": 11.0822,
+          "rope_kv": 0.852042,
+          "gdn_recurrence": 2.12558,
+          "o_proj": 4.58454,
+          "residual_norm": 0.69375,
+          "mlp": 24.8733,
+          "attention": 76.075,
+          "lm_head": 7.30583,
+          "sample": 0.086333
+        }
+      },
+      "attention_delta_ms": 50.0502,
+      "all_other_sections_delta_ms": -1.953649,
+      "total_section_delta_ms": 48.096551,
+      "profile_wall_milliseconds": {
+        "f16": 135.295208,
+        "tq3_5": 198.262834
+      }
+    }
+  ],
+  "new_profiler_fixture_checks": {
+    "evidence_kind": "generated host-side correctness checks",
+    "recording_encoder_cases": 12,
+    "positions": [
+      48,
+      300
+    ],
+    "modes": [
+      "tq2_5",
+      "tq3_5"
+    ],
+    "paths": [
+      "serial",
+      "split",
+      "split with grouped matrix scan"
+    ],
+    "checked": "Host encoder stage order and replacement, pipeline selection, buffer binding slots and indirect resource declaration. The fixture submits no GPU command buffers.",
+    "negative_control": "Keeping the closed encoder triggered the recorder assertion on the next pipeline binding.",
+    "cpu_numpy_controls": [
+      {
+        "bits": 2,
+        "length": 48,
+        "tokens": [
+          181,
+          181,
+          139,
+          139
+        ],
+        "min_winner_logit_gap": 0.1054840087890625
+      },
+      {
+        "bits": 2,
+        "length": 256,
+        "tokens": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "min_winner_logit_gap": 23.700275421142578
+      },
+      {
+        "bits": 3,
+        "length": 48,
+        "tokens": [
+          181,
+          181,
+          139,
+          139
+        ],
+        "min_winner_logit_gap": 0.1054840087890625
+      },
+      {
+        "bits": 3,
+        "length": 256,
+        "tokens": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "min_winner_logit_gap": 26.54591941833496
+      }
+    ],
+    "recording_fixture_sha256": "2c953f7ec06f6db89199dd7a8baadd72c0203e44ac42515892117c02c5ff0232",
+    "scope": "The section measurements above were collected by the original aggregate profiler. They do not measure these three new stages."
+  }
+}

@@ -1,0 +1,61 @@
+{
+  "evidence_kind": "CPU answer correctness and native checkpoint allocation counters",
+  "date": "2026-12-05",
+  "model": "Qwen3.5-0.8B-OptiQ-4bit",
+  "model_revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+  "model_weights_sha256": "9bd244c6ab7154c2bca10f982e1bdcd32cb7b362985284de257f03effe411678",
+  "hardware": {
+    "chip": "Apple M1",
+    "os_build": "25G83",
+    "native_cpu_threads": 2
+  },
+  "protocol": {
+    "prompt_and_baseline_sha256": "e4fe2ef781b51ae4cba3e78f92177e61a76f43490379d66594ae5b6d5f508c44",
+    "prefill_chunk": 128,
+    "answer_cap": 16,
+    "temperature": 0,
+    "warmups": 0,
+    "runs_per_binary": 1
+  },
+  "generated_checks": [
+    "CPU one-shot default versus explicit retention in paged FP16 and both centered precisions",
+    "Repeated local requests reused their checkpoints on tiny Qwen3.5, Qwen3.5 MoE and Qwen3-Next"
+  ],
+  "real_checkpoint": {
+    "cache": "centered tq2_5",
+    "backend": "CPU",
+    "input_tokens": 536,
+    "prompt_sha256": "fdf9fb6e8d7ac181b1f5f589e585fd3e9d646a9c5d9f9f59b322b925f43d3b3f",
+    "answer": "UNKNOWN",
+    "tokens": [
+      49649,
+      248046
+    ],
+    "all_first_token_scores_exact": true,
+    "completed_packed_interval": [
+      4,
+      388
+    ],
+    "raw_sha256": {
+      "original": "9b26f01e031a93d25a2b9f2a261065260483fede18a2938756a4e7dc6dde8776",
+      "single_request": "ea4d82a7fa7b627827b45a1f37ccf2d2cf681105bdc1ee5b77c8d202300386a0"
+    },
+    "binary_sha256": {
+      "original": "1a2ec75b5259beccda17d84cae1d18681c8377b57761b15409410ac6c0627322",
+      "single_request": "f9b98a523f396a46791a8031352549307e783c8e2f533e80f863e467e4507142"
+    },
+    "retained_checkpoint_bytes": {
+      "original": {
+        "checkpoint_recurrent_bytes": 20201472,
+        "checkpoint_token_bytes": 2064,
+        "checkpoint_private_row_bytes": 0
+      },
+      "single_request": {
+        "checkpoint_recurrent_bytes": 0,
+        "checkpoint_token_bytes": 0,
+        "checkpoint_private_row_bytes": 0
+      }
+    },
+    "scope": "Native allocation counters for the prompt checkpoint. Process RSS and speed were not measured."
+  }
+}

@@ -1,0 +1,88 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "Offline matched-pair answer and prompt verification using archived M1 Metal generations",
+  "method": "Decoded and checked both planted records and questions. Verified the code on the renamed record was unchanged and all tokens outside the record were identical. A pair passes only when both the requested code and UNKNOWN are returned on the respective inputs.",
+  "scorer_sha256": "4dd25728e07662d417738fed2de40ab8bd070cad6cb2b25a4ffaf757017a7c88",
+  "pairs": [
+    {
+      "tokens": 256,
+      "model": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "backend": "metal",
+      "arms": [
+        {
+          "mode": "f16",
+          "present_correct": true,
+          "absent_correct": true,
+          "both_correct": true
+        },
+        {
+          "mode": "tq2_5",
+          "present_correct": true,
+          "absent_correct": true,
+          "both_correct": true
+        },
+        {
+          "mode": "tq3_5",
+          "present_correct": true,
+          "absent_correct": true,
+          "both_correct": true
+        }
+      ],
+      "prompt_sha256": [
+        "3f95ef2cb6de383a4e243df78c3781053312bd9e01967228476b2e92042d4aa6",
+        "234c58431a864f53ff3aae31f220bf86c5c1bfbd37813f70d76d2d203e63df7f"
+      ],
+      "changed_positions": [
+        112
+      ],
+      "generations": [
+        "e7629b0c6a80fc521618b9e6eef8918fab1c882171e24f6718e3cc94134a636a",
+        "109989d6a943c86fdc45b9c575492c70a54b09134815c131a2a3bec36e4a4e4e",
+        "354b78f29346ef5a7d1823d3d0c063a81cacf51a7c4de7eb349e6ab9a97749fc",
+        "0d6a3f9a39b5ac78d3110ecbf0bfce4b2cfb269f75a0457a094a3373f88cc895",
+        "073547fa47e6d0161f5221de19e5c29ec7080f81677c26747ffb9f1090367514",
+        "3685b4338572a6631ee40cd63d5831dee43ac598f185a58036b1c34c4af2b739"
+      ]
+    },
+    {
+      "tokens": 131072,
+      "model": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+      "backend": "metal",
+      "arms": [
+        {
+          "mode": "f16",
+          "present_correct": true,
+          "absent_correct": false,
+          "both_correct": false
+        },
+        {
+          "mode": "tq2_5",
+          "present_correct": false,
+          "absent_correct": false,
+          "both_correct": false
+        },
+        {
+          "mode": "tq3_5",
+          "present_correct": true,
+          "absent_correct": false,
+          "both_correct": false
+        }
+      ],
+      "prompt_sha256": [
+        "c9726eee91b08d277f08441c7faa76ef22eb299cdaac0952570f0d0c6a11108a",
+        "945de3685aac47c9091ac1772eeee0f9d00f03d4f142e18363b5af3a49071503"
+      ],
+      "changed_positions": [
+        65520
+      ],
+      "generations": [
+        "033c1690deb7958fef77ae5fe3938abddfd7e90b1281a86522afe720f85e20c5",
+        "0cd2df35b565497344ca7eba1ed44c0beb32cb481082b7bc35293fb82050ddc1",
+        "53fde364f93127fafd2c929240ba3a2c581965dc106176d50787b6d284f97a22",
+        "4cb2d924a6e48c0cd44ae7abfe08eba493798e1a771df66f94f9eeef152ee299",
+        "ee7931fff08ff7b0d2816a6630262afa6f17cf468dd985177ec13168418cf2f6",
+        "fed18dd6df19064f37eb8794b1d762667f3a8a245f2ac348a4b7c8b3ec19bf7f"
+      ]
+    }
+  ]
+}

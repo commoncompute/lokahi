@@ -1,0 +1,215 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "hardware",
+  "measurement_date": "2026-12-04",
+  "audit_date": "2026-12-05",
+  "workload": "Qwen3.5 4B 4-bit dense hybrid checkpoint, centered scalar KV vs contiguous FP16 KV on Metal",
+  "geometry": {
+    "model_type": "qwen3_5_text",
+    "num_hidden_layers": 32,
+    "hidden_size": 2560,
+    "num_attention_heads": 16,
+    "num_key_value_heads": 4,
+    "head_dim": 256,
+    "layer_types": [
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention",
+      "linear_attention",
+      "linear_attention",
+      "linear_attention",
+      "full_attention"
+    ]
+  },
+  "protocol": {
+    "prefill_tokens": 32768,
+    "warmup_blocks": 3,
+    "warmup_steps_per_block": 4,
+    "interleaved_pairs": 10,
+    "decode_steps_per_block": 8,
+    "processes_per_precision": 2,
+    "timing": "synchronized model.decode through readable float logits; trace copy and scoring excluded",
+    "unit": "tokens/second",
+    "paired_latency_gap": "median across ten pairs of packed minus FP16 block mean milliseconds per token",
+    "relative_time_to_remove": "one minus the geometric mean paired packed-to-FP16 throughput ratio"
+  },
+  "measured_identity": {
+    "model_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+    "weights_sha256": "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db",
+    "worker_sha256": "16c53ddba96ed65a1b2232f32760c15a215caa062ea02ae045e83a94e10634aa",
+    "tokens_sha256": "533c42354cfbbcc748543d306eb52056ff78b28f4a53692bdf2074201bffdfae",
+    "manifest_sha256": "2a339bb090c1402c2b25faa986343c53cf0a39b8846f967be6f2fa9400e2e6b5",
+    "chip": "Apple M1",
+    "os_build": "25G83"
+  },
+  "rows": [
+    {
+      "mode": "tq2_5",
+      "replica": 0,
+      "raw_sha256": "e796bef0b00230360c734ce3b5165fb5d2a285f07b375b65352d325b2907e18d",
+      "warmup_first_mode": "f16",
+      "median_toks": {
+        "f16": 13.084715841506963,
+        "tq2_5": 7.819619800920567
+      },
+      "paired_ratio": 0.6428919906699809,
+      "bootstrap_95": [
+        0.5182621742519514,
+        0.8107359566134676
+      ],
+      "median_paired_latency_gap_ms": 51.90439600117501,
+      "pairs_where_packed_slower": 9,
+      "relative_time_to_remove": 0.35710800933001907,
+      "matches_of_80": 70,
+      "max_normalized_rmse": 0.309122600722,
+      "prefill_seconds": {
+        "f16": 228.976384376,
+        "tq2_5": 1211.99803392
+      }
+    },
+    {
+      "mode": "tq2_5",
+      "replica": 1,
+      "raw_sha256": "1bf6f6424b1b33a12ad480980aaf60067dbec0fbb0a22add845cef17367b6cfe",
+      "warmup_first_mode": "tq2_5",
+      "median_toks": {
+        "f16": 12.197230314269913,
+        "tq2_5": 7.673650892065028
+      },
+      "paired_ratio": 0.7158289307902185,
+      "bootstrap_95": [
+        0.6032347493192821,
+        0.8959615766155996
+      ],
+      "median_paired_latency_gap_ms": 44.347533879831246,
+      "pairs_where_packed_slower": 9,
+      "relative_time_to_remove": 0.2841710692097815,
+      "matches_of_80": 70,
+      "max_normalized_rmse": 0.309122600722,
+      "prefill_seconds": {
+        "tq2_5": 1203.43155958,
+        "f16": 209.336636499
+      }
+    },
+    {
+      "mode": "tq3_5",
+      "replica": 0,
+      "raw_sha256": "57b5bb5778c2b8d5c3cddca27a911aabb58ac00b6fc2646cafaa8b742ee298fe",
+      "warmup_first_mode": "f16",
+      "median_toks": {
+        "f16": 14.18097402403082,
+        "tq3_5": 8.169905749728969
+      },
+      "paired_ratio": 0.5820721375499083,
+      "bootstrap_95": [
+        0.541882595197944,
+        0.6284362932415645
+      ],
+      "median_paired_latency_gap_ms": 51.286244814025004,
+      "pairs_where_packed_slower": 10,
+      "relative_time_to_remove": 0.4179278624500917,
+      "matches_of_80": 77,
+      "max_normalized_rmse": 0.181180186064,
+      "prefill_seconds": {
+        "f16": 208.049768001,
+        "tq3_5": 1213.88706408
+      }
+    },
+    {
+      "mode": "tq3_5",
+      "replica": 1,
+      "raw_sha256": "40255173ab476bd288d2933be0dd6d3f1f37ab51263431d53579fdaf104bb396",
+      "warmup_first_mode": "tq3_5",
+      "median_toks": {
+        "f16": 13.341878380000395,
+        "tq3_5": 8.036258223771929
+      },
+      "paired_ratio": 0.629242988639423,
+      "bootstrap_95": [
+        0.5589188820367262,
+        0.7155732054396536
+      ],
+      "median_paired_latency_gap_ms": 50.385317561525,
+      "pairs_where_packed_slower": 10,
+      "relative_time_to_remove": 0.37075701136057704,
+      "matches_of_80": 77,
+      "max_normalized_rmse": 0.181180186064,
+      "prefill_seconds": {
+        "tq3_5": 1213.13213071,
+        "f16": 207.138795001
+      }
+    }
+  ],
+  "profile_identity": {
+    "model_revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+    "weights_sha256": "5fb9acd0246866381cf8c5c354c6db1019f6498eec4ccb4f5edcc71ffeacb2db",
+    "worker_sha256": "3b2ea6a3ead607230232c365cece842722f5def07ef2bac20899a6ffd785ec81",
+    "tokens_sha256": "b65392908220c2e3a32b7386956daad5f16c84226be8bb48fbcb1174e8d0de98",
+    "manifest_sha256": "1415e716d36839dd71e852f76bda40a3737308bd474635633e365b25b0ca5643",
+    "chip": "Apple M1",
+    "os_build": "25G83"
+  },
+  "profile_protocol": "Separate matched FP32-input prefill comparison. One additional fixed decode per mode after the timed blocks. Per-section synchronization changes diagnostic wall time.",
+  "profile_rows": [
+    {
+      "mode": "tq2_5",
+      "replica": 0,
+      "input_position": 32860,
+      "input_id": 7920,
+      "raw_sha256": "99c67b2713172ed935a6607b9dbcc5a2e1689c1d2de9751aa9d3b86d040f5c21",
+      "attention": {
+        "tq2_5": {
+          "calls": 8,
+          "milliseconds": 75.7913
+        },
+        "f16": {
+          "calls": 8,
+          "milliseconds": 25.1502
+        }
+      }
+    },
+    {
+      "mode": "tq3_5",
+      "replica": 0,
+      "input_position": 32860,
+      "input_id": 7920,
+      "raw_sha256": "71a4b709e5fd838feca20c8f35c1008f6be8398f12234a02444d7e8f01a70e43",
+      "attention": {
+        "tq3_5": {
+          "calls": 8,
+          "milliseconds": 75.8798
+        },
+        "f16": {
+          "calls": 8,
+          "milliseconds": 26.9591
+        }
+      }
+    }
+  ],
+  "profile_measurement_date": "2026-12-05"
+}

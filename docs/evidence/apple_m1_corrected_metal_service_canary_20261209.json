@@ -1,0 +1,97 @@
+{
+  "date": "2026-12-09",
+  "classification": "Local correctness and integration evidence on one physical Apple M1.",
+  "chip": "Apple M1",
+  "memory_bytes": 17179869184,
+  "macos_version": "26.6.2",
+  "macos_build": "25G83",
+  "generated": {
+    "model": "Generated tiny Gemma 3",
+    "native_service_tests": "2 passed, 39 deselected in 1.80s",
+    "native_service_tests_sha256": "cbb7633d267d55f5fe10954c3f6406150ceb8020d78f4d66877d331886033fc8",
+    "controls": "Single-sequence corrected 2.5-bit and two-sequence corrected 3.5-bit. Compared 60, 100 and 180 prompt tokens with a 32-token FP16 tail and the plain channel-key layout.",
+    "local_swift_xpc": "XCTest testCorrectedMetalPrefillReceiptOverXPC passed. One cold and one hot request across a local anonymous NSXPCConnection.",
+    "swift_test_log_sha256": "f9e5a66c977270dabab994c27b1a104bd39ffcd4282ed34540c836e82224b102",
+    "service_regression_suite": "41 passed in 5.90s",
+    "service_regression_sha256": "43e51dfacaae982ece83a65b1f6ad71be750a4ba4f2a628ff03216aeb19b546f"
+  },
+  "real": {
+    "model": "Qwen3-4B-Instruct-2507-4bit",
+    "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+    "model_files_sha256": {
+      "chat_template.jinja": "40c21f34cf67d8c760ef72f8ad3ae5afad514299d4b06e91dd9a8d705af7b541",
+      "config.json": "574349e5a343236546fda55e4744a76e181f534182d7dc60ff1bad7e7a502849",
+      "generation_config.json": "835fffe355c9438e7a25be099b3fccaa98350b83451f9fd2d99512e74f1ade48",
+      "model.safetensors": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f",
+      "tokenizer.json": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4",
+      "tokenizer_config.json": "4397cc477eb6d79715ccd2000accd6b3531928f30029665832fa1b255f24d2b9"
+    },
+    "input_contrast_token": 497,
+    "transport": "Native CLI serving the v1 request, event and terminal receipt protocol",
+    "context_limit": 2048,
+    "fp16_tail_for_quantized": 128,
+    "generations_per_arm_per_mode": 1,
+    "raw_comparison": "Exact streamed and terminal text, stop reason, metering including EOS, executed prefill plan and backend.",
+    "oracle": {
+      "file": "apple_m1_qwen3_4b_32k_layerwise_mlx_retrieval_20261207.json",
+      "sha256": "bc71216356c18503c73bda85365ba63c4d69a5a154ea6bc66035ed3a03f4bfaf"
+    },
+    "rows": [
+      {
+        "cache": "f16",
+        "arm": "present",
+        "text": "1883",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 5,
+          "total_tokens": 1029
+        },
+        "plan_id": "lokahi-native-qwen3-v1",
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "raw_service_streams_sha256": "2b1c8dbb95d585825058b2253a0c5ba09cc95ac9d4f803353495c24cf763b301"
+      },
+      {
+        "cache": "f16",
+        "arm": "absent",
+        "text": "UNKNOWN",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 2,
+          "total_tokens": 1026
+        },
+        "plan_id": "lokahi-native-qwen3-v1",
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "raw_service_streams_sha256": "2b1c8dbb95d585825058b2253a0c5ba09cc95ac9d4f803353495c24cf763b301"
+      },
+      {
+        "cache": "tq2_5",
+        "arm": "present",
+        "text": "1883",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 5,
+          "total_tokens": 1029
+        },
+        "plan_id": "lokahi-native-qwen3-v1:tq2_5:channel-keys-corrected-values:prefill",
+        "prompt_sha256": "d5aadded6fffdb6ed9bbdd96df7be60bddd9a0ed65ff82964fd135d1d9933e72",
+        "raw_service_streams_sha256": "17bf773eb1d9e2a3ca192fb06803703537e5ca656527ac1c6bfce4aaa7c8d913"
+      },
+      {
+        "cache": "tq2_5",
+        "arm": "absent",
+        "text": "UNKNOWN",
+        "usage": {
+          "prompt_tokens": 1024,
+          "completion_tokens": 2,
+          "total_tokens": 1026
+        },
+        "plan_id": "lokahi-native-qwen3-v1:tq2_5:channel-keys-corrected-values:prefill",
+        "prompt_sha256": "34f278a92773a8f035c30028293b292b5862fb330a080379bfa84ac044f15318",
+        "raw_service_streams_sha256": "17bf773eb1d9e2a3ca192fb06803703537e5ca656527ac1c6bfce4aaa7c8d913"
+      }
+    ]
+  },
+  "native_cli_sha256": "451002602b33e9ded2e8413b3650063dae170c440500732f52f83a6fdbfcdc59",
+  "native_xpc_library_sha256": "de7668d5679d3a47664a697781a42b95eeb6268f66e25ae51527e97da52c17f9",
+  "scope": "Local generated XPC and real-model CLI checks. Signed-provider routing, fleet performance and remote fallback remain separate gates."
+}

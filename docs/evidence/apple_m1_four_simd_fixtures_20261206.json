@@ -1,0 +1,121 @@
+{
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "cpu_cores": 8,
+    "performance_cores": 4,
+    "efficiency_cores": 4,
+    "os_version": "26.6.2",
+    "os_build": "25G83",
+    "machine": "arm64",
+    "compiler": "Apple clang version 17.0.0 (clang-1700.6.4.2)",
+    "xcode": [
+      "Xcode 26.3",
+      "Build version 17C529"
+    ],
+    "python_version": "3.13.11",
+    "software": {
+      "mlx": "0.32.4",
+      "mlx-lm": "0.32.2",
+      "numpy": "2.5.4",
+      "transformers": "5.20.0",
+      "tokenizers": "0.23.3",
+      "safetensors": "0.8.0"
+    },
+    "gpu": {
+      "device_name": "Apple M1",
+      "architecture": "applegpu_g13g",
+      "memory_size": 17179869184,
+      "max_recommended_working_set_size": 12713115648,
+      "max_buffer_length": 9534832640
+    },
+    "evidence_kind": "physical_hardware_class",
+    "class_fingerprint": "149ae1aa43e62317dd7bfcba252b849b3f6b3db79dd6facc03f7cd9b80dd5483"
+  },
+  "generated_attention": {
+    "total_cases": 180,
+    "candidate_cases": 108,
+    "candidate_output_elements": 177408,
+    "candidate_max_abs_error": 4.173643735061461e-07,
+    "all_max_abs_error": 4.173643735061461e-07,
+    "outputs_sha256": "d0acae143976f50b913d9366d8b9964f996e693be77eb838de8d18fc10b7b238"
+  },
+  "generated_decoder": [
+    {
+      "mode": "f16",
+      "quarter_enabled": false,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.00276121380738914,
+      "quarter_vs_scalar": null,
+      "dispatch": {}
+    },
+    {
+      "mode": "tq2_5",
+      "quarter_enabled": false,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.004886898212134838,
+      "quarter_vs_scalar": null,
+      "dispatch": {}
+    },
+    {
+      "mode": "tq2_5",
+      "quarter_enabled": true,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.004886898212134838,
+      "quarter_vs_scalar": 4.4296709234004084e-07,
+      "dispatch": {
+        "single_row": 8,
+        "multi_row": 0
+      }
+    },
+    {
+      "mode": "tq3_5",
+      "quarter_enabled": false,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.0038688466884195805,
+      "quarter_vs_scalar": null,
+      "dispatch": {}
+    },
+    {
+      "mode": "tq3_5",
+      "quarter_enabled": true,
+      "top_matches": 9,
+      "num_rows": 9,
+      "relative_error": 0.0038688466884195805,
+      "quarter_vs_scalar": 4.70651400519273e-07,
+      "dispatch": {
+        "single_row": 8,
+        "multi_row": 0
+      }
+    }
+  ],
+  "control_32k": {
+    "mode": "tq2_5",
+    "replica": 0,
+    "raw_sha256": "e94b3a860da9bf8ae9d4ae91342c18ad73ff6a977f6a5f96317365b83067f728",
+    "worker_sha256": "1d8b6ba115ccb47e5dce6ecb8152a494ea4f7eca22435335a18b73a6e16b64bb",
+    "timed_steps": 80,
+    "pairs": 10,
+    "warmup_blocks": 3,
+    "median_tok_s": {
+      "f16": 13.655866232109885,
+      "tq2_5": 7.939171488580611
+    },
+    "matched": 72,
+    "ratio": 0.5763705392762752
+  },
+  "stop": {
+    "reason": "ValueError('current memory pressure is unsafe or unavailable')",
+    "time": 1796584849.990597
+  },
+  "protocol_sha256": "151d5faff789bb133e4888859e0deb2e85749e4345c24e24fc287f03810d8504",
+  "evidence_kind": "Rescored M1 Metal correctness on generated attention and decoder fixtures and one scalar 32K timing control",
+  "date": "2026-12-06",
+  "setup": "64-, 128-, and 256-coordinate heads, 2.5- and 3.5-bit KV. Across 180 window, query and head configurations, 108 single-query cases dispatched the experimental four-SIMD-group path. The remaining 72 used the regular multi-row path.",
+  "long_run": "The candidate process stopped at the memory-pressure guard before emitting a full matched 32K timing record. Only the scalar control completed.",
+  "rescoring": "All 180 saved GPU output arrays were compared to newly computed NumPy attention. Decoder scores and dispatch counts were checked against the captured logits, pinned NumPy matrices and native reports. The scalar timing summary was recalculated from its raw blocks."
+}

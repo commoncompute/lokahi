@@ -1,0 +1,504 @@
+{
+  "date": "2026-12-06",
+  "evidence_kind": "CPU correctness and calculated page geometry",
+  "setting": {
+    "paged_layer_major": 1
+  },
+  "default": 0,
+  "page_tokens": 64,
+  "page_fixture": {
+    "configurations": 10,
+    "cold_pages": 30,
+    "reordered_payload_bytes_checked": 2375424,
+    "matched_float_outputs": 262830,
+    "restored_cold_pages": 30
+  },
+  "generated_decoder": [
+    {
+      "family": "qwen3_5",
+      "bits": 2,
+      "prefill": 192,
+      "identical_logit_elements": 29696,
+      "matching_top_tokens": 58,
+      "max_relative_error": 0.0006410927744582295,
+      "sha256": "5a407087ae0e9cbddb94c735633608c09f511841ee0db97a3d68f4088e6a1863"
+    },
+    {
+      "family": "qwen3_5",
+      "bits": 2,
+      "prefill": 244,
+      "identical_logit_elements": 3072,
+      "matching_top_tokens": 6,
+      "max_relative_error": 0.0002379499637754634,
+      "sha256": "56525f74e99158a6111c5b11732533777ca47c401d2b8e573a744b56035e3840"
+    },
+    {
+      "family": "qwen3_5",
+      "bits": 3,
+      "prefill": 192,
+      "identical_logit_elements": 29696,
+      "matching_top_tokens": 58,
+      "max_relative_error": 5.3976650633558165e-06,
+      "sha256": "60a4e6ce1e765635f2adbe131dcf65b59f06996bfdf179aa7b11a9a746b4841d"
+    },
+    {
+      "family": "qwen3_5",
+      "bits": 3,
+      "prefill": 244,
+      "identical_logit_elements": 3072,
+      "matching_top_tokens": 6,
+      "max_relative_error": 3.481847215880407e-06,
+      "sha256": "cd48b518e7c994f948192121e7ec019ad9c38fb4ff47d2f676c8a4925f5fbe62"
+    },
+    {
+      "family": "qwen3_5_moe",
+      "bits": 2,
+      "prefill": 192,
+      "identical_logit_elements": 29696,
+      "matching_top_tokens": 58,
+      "max_relative_error": 8.258699381258339e-06,
+      "sha256": "1b17def435362b44fe5ec2042913370dd2ec04e2e4f1bd20e3dabfbf8a9a0c60"
+    },
+    {
+      "family": "qwen3_5_moe",
+      "bits": 2,
+      "prefill": 244,
+      "identical_logit_elements": 3072,
+      "matching_top_tokens": 6,
+      "max_relative_error": 4.205912773613818e-06,
+      "sha256": "cd1eb7863b2d8d436c0fb27cb293257dc60c1ce83fc88310b9038c060d04aedf"
+    },
+    {
+      "family": "qwen3_5_moe",
+      "bits": 3,
+      "prefill": 192,
+      "identical_logit_elements": 29696,
+      "matching_top_tokens": 58,
+      "max_relative_error": 0.0005436675273813307,
+      "sha256": "f75e6150704d6ba91dce68fab62060a4a78a6893d5cd727aae9d49f225b80569"
+    },
+    {
+      "family": "qwen3_5_moe",
+      "bits": 3,
+      "prefill": 244,
+      "identical_logit_elements": 3072,
+      "matching_top_tokens": 6,
+      "max_relative_error": 0.00016583543037995696,
+      "sha256": "93da7e15fd234d4a4c8e15a7058da59a5e2ffd47f65905debc31809960c52ea9"
+    },
+    {
+      "family": "qwen3_next",
+      "bits": 2,
+      "prefill": 192,
+      "identical_logit_elements": 29696,
+      "matching_top_tokens": 58,
+      "max_relative_error": 0.0009067417704500258,
+      "sha256": "6ccc6c6a0429f1544f4636df913d71797a22685c023fa56bfa1ffb1d38170098"
+    },
+    {
+      "family": "qwen3_next",
+      "bits": 2,
+      "prefill": 244,
+      "identical_logit_elements": 3072,
+      "matching_top_tokens": 6,
+      "max_relative_error": 0.00013901389320380986,
+      "sha256": "e0335be3c1766d7dd9f313732bdd9c1bf07b80ef8371b5cc206fc7504276c809"
+    },
+    {
+      "family": "qwen3_next",
+      "bits": 3,
+      "prefill": 192,
+      "identical_logit_elements": 29696,
+      "matching_top_tokens": 58,
+      "max_relative_error": 3.81631834898144e-05,
+      "sha256": "0ad8b0b1ac88e5bf2e75483e8714732399f307ea960e9944f04f701995ae012d"
+    },
+    {
+      "family": "qwen3_next",
+      "bits": 3,
+      "prefill": 244,
+      "identical_logit_elements": 3072,
+      "matching_top_tokens": 6,
+      "max_relative_error": 9.88119518297026e-06,
+      "sha256": "cbe16c152eb8029a0326842b2fdae8712dafb002a57d1da2a9ea9a290781ecc7"
+    }
+  ],
+  "decoder_error_definition": "Maximum absolute logit difference from NumPy divided by the maximum absolute reference logit over the compared rows.",
+  "captured_qwen3_4b": {
+    "prefix_tokens": 212,
+    "query_position": 211,
+    "attention": [
+      {
+        "bits": 2,
+        "layers": 36,
+        "heads": 1152,
+        "identical_native_outputs": 147456,
+        "oracle_max_abs_error": 4.76837158203125e-07,
+        "oracle_error_relative_to_peak": 1.660975500212738e-08,
+        "sha256": "867ea20e6e6ba47531d8e40b8c91f11b9a27a97323209a13d292991ce9ef23b3"
+      },
+      {
+        "bits": 3,
+        "layers": 36,
+        "heads": 1152,
+        "identical_native_outputs": 147456,
+        "oracle_max_abs_error": 4.76837158203125e-07,
+        "oracle_error_relative_to_peak": 1.663622459382325e-08,
+        "sha256": "72c0f38100562c1c88d8b3c123d91183d052cb0efb2fe09987ed4ee3ba935d05"
+      }
+    ]
+  },
+  "generated_256_token_worker": [
+    {
+      "mode": "tq2_5",
+      "layer_major": false,
+      "top1": {
+        "f16": 80,
+        "tq2_5": 73
+      },
+      "raw_sha256": "6cabf36f4301f0a0d6a9cec670ff07dde6b6f74fcbf439e39f996215f937d7c0"
+    },
+    {
+      "mode": "tq2_5",
+      "layer_major": true,
+      "top1": {
+        "f16": 80,
+        "tq2_5": 73
+      },
+      "raw_sha256": "3be8e1280a15b55e2d2d815ce236ee475ef8f38febc594476fdc079e356e4e19"
+    },
+    {
+      "mode": "tq3_5",
+      "layer_major": false,
+      "top1": {
+        "tq3_5": 74,
+        "f16": 80
+      },
+      "raw_sha256": "32daa699b7881a1700513122d921188dddd89d8bfb2a8258630db1b6ae9b7e30"
+    },
+    {
+      "mode": "tq3_5",
+      "layer_major": true,
+      "top1": {
+        "tq3_5": 74,
+        "f16": 80
+      },
+      "raw_sha256": "ddc4efc1aa802e7ed29139337b4a34dcbaabd1c3c86c6e85d2f9e742b8957585"
+    }
+  ],
+  "geometry_definition": "Sum over physical KV layers of distinct aligned address regions covering the records, bounds and correction each layer reads in a 64-token page. Repeated regions in different layers count again. These counts describe addresses only.",
+  "geometry": [
+    {
+      "model": "Qwen2.5-VL-3B-Instruct-4bit",
+      "revision": "46d4cf06a06ffc1a766c214174f9cbed2f45bcab",
+      "bits": 2,
+      "token_major": {
+        "record_regions_16k": 864,
+        "all_regions_16k": 898,
+        "all_regions_128_bytes": 5616
+      },
+      "layer_major": {
+        "record_regions_16k": 58,
+        "all_regions_16k": 96,
+        "all_regions_128_bytes": 3456
+      }
+    },
+    {
+      "model": "Qwen2.5-VL-3B-Instruct-4bit",
+      "revision": "46d4cf06a06ffc1a766c214174f9cbed2f45bcab",
+      "bits": 3,
+      "token_major": {
+        "record_regions_16k": 1188,
+        "all_regions_16k": 1222,
+        "all_regions_128_bytes": 6768
+      },
+      "layer_major": {
+        "record_regions_16k": 67,
+        "all_regions_16k": 105,
+        "all_regions_128_bytes": 4608
+      }
+    },
+    {
+      "model": "Qwen3-4B-Instruct-2507-4bit",
+      "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "bits": 2,
+      "token_major": {
+        "record_regions_16k": 2394,
+        "all_regions_16k": 2439,
+        "all_regions_128_bytes": 15552
+      },
+      "layer_major": {
+        "record_regions_16k": 126,
+        "all_regions_16k": 171,
+        "all_regions_128_bytes": 13824
+      }
+    },
+    {
+      "model": "Qwen3-4B-Instruct-2507-4bit",
+      "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "bits": 3,
+      "token_major": {
+        "record_regions_16k": 2430,
+        "all_regions_16k": 2475,
+        "all_regions_128_bytes": 20160
+      },
+      "layer_major": {
+        "record_regions_16k": 162,
+        "all_regions_16k": 207,
+        "all_regions_128_bytes": 18432
+      }
+    },
+    {
+      "model": "Qwen3-VL-2B-Instruct-4bit",
+      "revision": "9c4f5209e57b31f4b9dfba735de3fb983739c9cc",
+      "bits": 2,
+      "token_major": {
+        "record_regions_16k": 1862,
+        "all_regions_16k": 1897,
+        "all_regions_128_bytes": 12096
+      },
+      "layer_major": {
+        "record_regions_16k": 98,
+        "all_regions_16k": 133,
+        "all_regions_128_bytes": 10752
+      }
+    },
+    {
+      "model": "Qwen3-VL-2B-Instruct-4bit",
+      "revision": "9c4f5209e57b31f4b9dfba735de3fb983739c9cc",
+      "bits": 3,
+      "token_major": {
+        "record_regions_16k": 1890,
+        "all_regions_16k": 1925,
+        "all_regions_128_bytes": 15680
+      },
+      "layer_major": {
+        "record_regions_16k": 126,
+        "all_regions_16k": 161,
+        "all_regions_128_bytes": 14336
+      }
+    },
+    {
+      "model": "Qwen3.5-0.8B-OptiQ-4bit",
+      "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+      "bits": 2,
+      "token_major": {
+        "record_regions_16k": 48,
+        "all_regions_16k": 53,
+        "all_regions_128_bytes": 1488
+      },
+      "layer_major": {
+        "record_regions_16k": 13,
+        "all_regions_16k": 20,
+        "all_regions_128_bytes": 1128
+      }
+    },
+    {
+      "model": "Qwen3.5-0.8B-OptiQ-4bit",
+      "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+      "bits": 3,
+      "token_major": {
+        "record_regions_16k": 66,
+        "all_regions_16k": 71,
+        "all_regions_128_bytes": 1872
+      },
+      "layer_major": {
+        "record_regions_16k": 16,
+        "all_regions_16k": 23,
+        "all_regions_128_bytes": 1512
+      }
+    },
+    {
+      "model": "Qwen3.5-4B-MLX-4bit",
+      "revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "bits": 2,
+      "token_major": {
+        "record_regions_16k": 168,
+        "all_regions_16k": 176,
+        "all_regions_128_bytes": 3456
+      },
+      "layer_major": {
+        "record_regions_16k": 28,
+        "all_regions_16k": 38,
+        "all_regions_128_bytes": 3008
+      }
+    },
+    {
+      "model": "Qwen3.5-4B-MLX-4bit",
+      "revision": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+      "bits": 3,
+      "token_major": {
+        "record_regions_16k": 232,
+        "all_regions_16k": 240,
+        "all_regions_128_bytes": 4480
+      },
+      "layer_major": {
+        "record_regions_16k": 36,
+        "all_regions_16k": 46,
+        "all_regions_128_bytes": 4032
+      }
+    },
+    {
+      "model": "gemma-3-1b-it-qat-4bit",
+      "revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+      "bits": 2,
+      "token_major": {
+        "record_regions_16k": 442,
+        "all_regions_16k": 466,
+        "all_regions_128_bytes": 4056
+      },
+      "layer_major": {
+        "record_regions_16k": 42,
+        "all_regions_16k": 70,
+        "all_regions_128_bytes": 2444
+      }
+    },
+    {
+      "model": "gemma-3-1b-it-qat-4bit",
+      "revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+      "bits": 3,
+      "token_major": {
+        "record_regions_16k": 610,
+        "all_regions_16k": 637,
+        "all_regions_128_bytes": 4888
+      },
+      "layer_major": {
+        "record_regions_16k": 49,
+        "all_regions_16k": 76,
+        "all_regions_128_bytes": 3276
+      }
+    },
+    {
+      "model": "gemma-4-e2b-it-4bit",
+      "revision": "238767527555cb75a05732a84dff5d6ba0dd6809",
+      "bits": 2,
+      "token_major": {
+        "record_regions_16k": 180,
+        "all_regions_16k": 192,
+        "all_regions_128_bytes": 2616
+      },
+      "layer_major": {
+        "record_regions_16k": 26,
+        "all_regions_16k": 43,
+        "all_regions_128_bytes": 1686
+      }
+    },
+    {
+      "model": "gemma-4-e2b-it-4bit",
+      "revision": "238767527555cb75a05732a84dff5d6ba0dd6809",
+      "bits": 3,
+      "token_major": {
+        "record_regions_16k": 240,
+        "all_regions_16k": 256,
+        "all_regions_128_bytes": 3192
+      },
+      "layer_major": {
+        "record_regions_16k": 29,
+        "all_regions_16k": 46,
+        "all_regions_128_bytes": 2262
+      }
+    }
+  ],
+  "qwen35_08b_retrieval": {
+    "protocol": {
+      "cli": "7a5a460a8534b194bd7ee0f7572ab9b9699ab6eb02433b6c34255ae27b469b54",
+      "model_revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+      "control": "d30b329da44bfd7ca98625f043f9b2b1a44179d07acd6505f7441d8618d9818a",
+      "settings": "b2ac41ab0292116ef1488bf1b49e3595477ae7e7a59cd2534e252103240ec064",
+      "answers": [
+        "5193",
+        "UNKNOWN"
+      ],
+      "limit": 16
+    },
+    "prompt_tokens": 536,
+    "compressed_token_range": [
+      4,
+      388
+    ],
+    "record_token_range": [
+      244,
+      263
+    ],
+    "scores": [
+      {
+        "case": "absent",
+        "mode": "tq2_5",
+        "expected": "UNKNOWN",
+        "answer": "UNKNOWN",
+        "exact_with_metal_fp16_and_cpu": true,
+        "tokens": [
+          49649,
+          248046
+        ],
+        "raw_sha256": "d2227cc3a393c545d2018cb47136cffa8ee57b6558893a5769efd4694e65f769"
+      },
+      {
+        "case": "absent",
+        "mode": "tq3_5",
+        "expected": "UNKNOWN",
+        "answer": "UNKNOWN",
+        "exact_with_metal_fp16_and_cpu": true,
+        "tokens": [
+          49649,
+          248046
+        ],
+        "raw_sha256": "67090994c446a6fb610a4e194a6aef359f0e9e7f2375a75145cf08c118f2dd5c"
+      },
+      {
+        "case": "present",
+        "mode": "tq2_5",
+        "expected": "5193",
+        "answer": "5193",
+        "exact_with_metal_fp16_and_cpu": true,
+        "tokens": [
+          20,
+          16,
+          24,
+          18,
+          248046
+        ],
+        "raw_sha256": "44f95af554a9e019254f4a61c501024e46338d83a1967d4a1f25795356afbc03"
+      },
+      {
+        "case": "present",
+        "mode": "tq3_5",
+        "expected": "5193",
+        "answer": "5193",
+        "exact_with_metal_fp16_and_cpu": true,
+        "tokens": [
+          20,
+          16,
+          24,
+          18,
+          248046
+        ],
+        "raw_sha256": "5c0e9c43efa0038cd3a51d79f708056c93587fe1e191f62452f1141c2aa82906"
+      }
+    ]
+  },
+  "raw_sha256": {
+    "page-order.json": "89935d1ec88a289e54890a45e1fb7a35a23d7829e4ca3d72717d73af9e07c602",
+    "geometry.json": "9a88fdd68132cd885a2f2c9b25d21fa1fbfb4c7f6004829a3be3cc3efb08ef99",
+    "worker-cpu/scores.json": "cb653566a78bb5e47d8f532487ca84a3d0acc0a6d1d61b01efb4148ce1dd7e18",
+    "captured/scores.json": "6e1dfc3eda34a563bf5a620952360ee764372a42c81b6c5c12bc7c3a5632c9c9",
+    "decoder-cpu/scores.json": "7993e2afc472fb8c7e0db8538ff6ed97e04977cbdb3e3b52f18ca4216fbbbc38",
+    "answers/scores.json": "5cd06ec511dc14c3ec6903471d039eeeef52fbe2372da8381b2530d031486cd0",
+    "build/lokahi": "7a5a460a8534b194bd7ee0f7572ab9b9699ab6eb02433b6c34255ae27b469b54",
+    "build/lokahi_kv_decode_bench": "d9297b68cfde655bd1451e01eec0f46fd7c983334c2f315b1c95fc85296250c8"
+  },
+  "native_source_sha256": {
+    "native/engine/src/decoder.cpp": "0068cd4df433038c773f6e604bf75a3e90e4ed0f09efe86c877547386beae932",
+    "native/engine/src/kv_paged.cpp": "2b9dbe8c25db91d508b5df8f7c486d76ca8869ae3c1717d886e9a8fceececba5",
+    "native/engine/src/kv_paged.h": "f963cdce1256b5829c87f58fe5447da8820a3ed5704c6a7fc2b973d64e24aab5",
+    "native/engine/src/metal/metal_paged_kv.mm": "c47fdccf4c4c8aebd79e39d660f05e5c4befef04927e84bbf814c36c7ff641f0",
+    "native/engine/src/model.cpp": "2eb8ea6338cde74430e039a838b63222c59d0e28a38af25900cf84038353ccd5",
+    "native/engine/src/model.h": "3fdd700c33c23b9245a45b0e69025d813a5d001184538ac5644096ae97f338e3",
+    "native/engine/tools/kv_decode_bench.mm": "8d7d952693902683f98ee67e44270604f178c587749846b09e9b9f312a8db884",
+    "native/engine/tools/paged_memory_report.h": "f29640238ddfb2b7f4476036d35af903dd8ef15bdc0b21bb35012d9643457a82"
+  },
+  "pending": [
+    "Metal packing and attention parity on the new order",
+    "Replicated full-decoder 32K comparison against contiguous FP16"
+  ]
+}

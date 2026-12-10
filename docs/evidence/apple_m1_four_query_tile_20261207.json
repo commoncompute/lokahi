@@ -1,0 +1,441 @@
+{
+  "chip": "Apple M1",
+  "macos_build": "25G83",
+  "memory_bytes": 17179869184,
+  "checkpoint": "32f3e8ecf65426fc3306969496342d504bfa13f3",
+  "candidate": "Four independent queries (two adjacent causal rows by two adjacent GQA heads) sharing each read of channel-packed key/value codes. Separate online softmax stats and masking per query.",
+  "worker_sha256": [
+    "7515279bec0713b47cd7583dd1fdaac508d8518f384b9fc2fa9955da0167e403",
+    "384f3e0eed64b24ad6d09e583c18229d6b2b2b15b4d755b6255610d21d432915"
+  ],
+  "shader_sha256": "6fe35d4ea099f29fe5c38536277c53461efe6891b3937ced9cf67fa1c13d04cb",
+  "gates": [
+    {
+      "label": "generated",
+      "logits": 512,
+      "dispatches": 13,
+      "logit_sha256": "a0096f1202396d674949aa732b7357ce9999d0afec07d9dacfde96d37cfcc2fd",
+      "prompt_sha256": "a869e12d03db4492d5826156904d14b014d08539d65f55d0086ec02e0d70cbd0"
+    }
+  ],
+  "generated_replicas": [
+    {
+      "baseline": {
+        "n": 10,
+        "mean": 0.1212510123,
+        "median": 0.12271575000000001,
+        "stddev": 0.0053903468619224005,
+        "min": 0.112622083,
+        "max": 0.127253166,
+        "cv": 0.044456097806305904,
+        "p95": 0.127253166
+      },
+      "candidate": {
+        "n": 10,
+        "mean": 0.1185083461,
+        "median": 0.1159220005,
+        "stddev": 0.008576654317277983,
+        "min": 0.110579125,
+        "max": 0.138197167,
+        "cv": 0.07237173245199802,
+        "p95": 0.138197167
+      },
+      "paired_ratios": [
+        0.910285179724415,
+        0.97892608605896,
+        1.0980330545550694,
+        1.1507883246498831,
+        1.073659233466721,
+        1.0108831127474902,
+        1.0241026160451758,
+        0.9774539683632418,
+        1.0633686317354245,
+        0.9792066631812975
+      ],
+      "geometric_ratio": 1.0244962272622122,
+      "lower": 0.9823416915581529,
+      "upper": 1.0693090945449255,
+      "confidence": 0.95,
+      "method": "paired_log_ratio_percentile_bootstrap_2000_seed730"
+    },
+    {
+      "baseline": {
+        "n": 10,
+        "mean": 0.1112293416,
+        "median": 0.11084831249999999,
+        "stddev": 0.0035304541137810906,
+        "min": 0.104878333,
+        "max": 0.118362666,
+        "cv": 0.031740312969550925,
+        "p95": 0.118362666
+      },
+      "candidate": {
+        "n": 10,
+        "mean": 0.1080078332,
+        "median": 0.106477083,
+        "stddev": 0.004609879726886059,
+        "min": 0.103749209,
+        "max": 0.117904458,
+        "cv": 0.04268097590986631,
+        "p95": 0.117904458
+      },
+      "paired_ratios": [
+        1.0484921937471365,
+        1.0482881136950903,
+        0.9262538486882319,
+        1.0844119955583353,
+        1.0777070117228558,
+        0.9955421537454006,
+        1.0323192475437002,
+        1.0604789930488883,
+        0.9756845946026542,
+        1.0641148595191752
+      ],
+      "geometric_ratio": 1.0301831957232563,
+      "lower": 0.9963437805210782,
+      "upper": 1.059212514857096,
+      "confidence": 0.95,
+      "method": "paired_log_ratio_percentile_bootstrap_2000_seed730"
+    }
+  ],
+  "generated_rows": [
+    {
+      "replica": 0,
+      "pair": -3,
+      "direct": 1,
+      "prefill_seconds": 0.146303083
+    },
+    {
+      "replica": 0,
+      "pair": -3,
+      "direct": 0,
+      "prefill_seconds": 0.123364416
+    },
+    {
+      "replica": 0,
+      "pair": -2,
+      "direct": 0,
+      "prefill_seconds": 0.1265815
+    },
+    {
+      "replica": 0,
+      "pair": -2,
+      "direct": 1,
+      "prefill_seconds": 0.12546975
+    },
+    {
+      "replica": 0,
+      "pair": -1,
+      "direct": 1,
+      "prefill_seconds": 0.122742583
+    },
+    {
+      "replica": 0,
+      "pair": -1,
+      "direct": 0,
+      "prefill_seconds": 0.126768042
+    },
+    {
+      "replica": 0,
+      "pair": 0,
+      "direct": 0,
+      "prefill_seconds": 0.125798833
+    },
+    {
+      "replica": 0,
+      "pair": 0,
+      "direct": 1,
+      "prefill_seconds": 0.138197167
+    },
+    {
+      "replica": 0,
+      "pair": 1,
+      "direct": 1,
+      "prefill_seconds": 0.128972625
+    },
+    {
+      "replica": 0,
+      "pair": 1,
+      "direct": 0,
+      "prefill_seconds": 0.126254667
+    },
+    {
+      "replica": 0,
+      "pair": 2,
+      "direct": 0,
+      "prefill_seconds": 0.125700583
+    },
+    {
+      "replica": 0,
+      "pair": 2,
+      "direct": 1,
+      "prefill_seconds": 0.114477959
+    },
+    {
+      "replica": 0,
+      "pair": 3,
+      "direct": 1,
+      "prefill_seconds": 0.110579125
+    },
+    {
+      "replica": 0,
+      "pair": 3,
+      "direct": 0,
+      "prefill_seconds": 0.127253166
+    },
+    {
+      "replica": 0,
+      "pair": 4,
+      "direct": 0,
+      "prefill_seconds": 0.124354792
+    },
+    {
+      "replica": 0,
+      "pair": 4,
+      "direct": 1,
+      "prefill_seconds": 0.115823334
+    },
+    {
+      "replica": 0,
+      "pair": 5,
+      "direct": 1,
+      "prefill_seconds": 0.116020667
+    },
+    {
+      "replica": 0,
+      "pair": 5,
+      "direct": 0,
+      "prefill_seconds": 0.117283333
+    },
+    {
+      "replica": 0,
+      "pair": 6,
+      "direct": 0,
+      "prefill_seconds": 0.121076708
+    },
+    {
+      "replica": 0,
+      "pair": 6,
+      "direct": 1,
+      "prefill_seconds": 0.118227125
+    },
+    {
+      "replica": 0,
+      "pair": 7,
+      "direct": 1,
+      "prefill_seconds": 0.115219833
+    },
+    {
+      "replica": 0,
+      "pair": 7,
+      "direct": 0,
+      "prefill_seconds": 0.112622083
+    },
+    {
+      "replica": 0,
+      "pair": 8,
+      "direct": 0,
+      "prefill_seconds": 0.117910125
+    },
+    {
+      "replica": 0,
+      "pair": 8,
+      "direct": 1,
+      "prefill_seconds": 0.110883584
+    },
+    {
+      "replica": 0,
+      "pair": 9,
+      "direct": 1,
+      "prefill_seconds": 0.116682042
+    },
+    {
+      "replica": 0,
+      "pair": 9,
+      "direct": 0,
+      "prefill_seconds": 0.114255833
+    },
+    {
+      "replica": 1,
+      "pair": -3,
+      "direct": 0,
+      "prefill_seconds": 0.118780125
+    },
+    {
+      "replica": 1,
+      "pair": -3,
+      "direct": 1,
+      "prefill_seconds": 0.107962875
+    },
+    {
+      "replica": 1,
+      "pair": -2,
+      "direct": 1,
+      "prefill_seconds": 0.116632542
+    },
+    {
+      "replica": 1,
+      "pair": -2,
+      "direct": 0,
+      "prefill_seconds": 0.113214916
+    },
+    {
+      "replica": 1,
+      "pair": -1,
+      "direct": 0,
+      "prefill_seconds": 0.116399625
+    },
+    {
+      "replica": 1,
+      "pair": -1,
+      "direct": 1,
+      "prefill_seconds": 0.107674917
+    },
+    {
+      "replica": 1,
+      "pair": 0,
+      "direct": 1,
+      "prefill_seconds": 0.109042458
+    },
+    {
+      "replica": 1,
+      "pair": 0,
+      "direct": 0,
+      "prefill_seconds": 0.114330166
+    },
+    {
+      "replica": 1,
+      "pair": 1,
+      "direct": 0,
+      "prefill_seconds": 0.112450084
+    },
+    {
+      "replica": 1,
+      "pair": 1,
+      "direct": 1,
+      "prefill_seconds": 0.107270208
+    },
+    {
+      "replica": 1,
+      "pair": 2,
+      "direct": 1,
+      "prefill_seconds": 0.117904458
+    },
+    {
+      "replica": 1,
+      "pair": 2,
+      "direct": 0,
+      "prefill_seconds": 0.109209458
+    },
+    {
+      "replica": 1,
+      "pair": 3,
+      "direct": 0,
+      "prefill_seconds": 0.118362666
+    },
+    {
+      "replica": 1,
+      "pair": 3,
+      "direct": 1,
+      "prefill_seconds": 0.109149167
+    },
+    {
+      "replica": 1,
+      "pair": 4,
+      "direct": 1,
+      "prefill_seconds": 0.103749209
+    },
+    {
+      "replica": 1,
+      "pair": 4,
+      "direct": 0,
+      "prefill_seconds": 0.11181125
+    },
+    {
+      "replica": 1,
+      "pair": 5,
+      "direct": 0,
+      "prefill_seconds": 0.104878333
+    },
+    {
+      "replica": 1,
+      "pair": 5,
+      "direct": 1,
+      "prefill_seconds": 0.105347958
+    },
+    {
+      "replica": 1,
+      "pair": 6,
+      "direct": 1,
+      "prefill_seconds": 0.105683958
+    },
+    {
+      "replica": 1,
+      "pair": 6,
+      "direct": 0,
+      "prefill_seconds": 0.109099584
+    },
+    {
+      "replica": 1,
+      "pair": 7,
+      "direct": 0,
+      "prefill_seconds": 0.11045525
+    },
+    {
+      "replica": 1,
+      "pair": 7,
+      "direct": 1,
+      "prefill_seconds": 0.104156
+    },
+    {
+      "replica": 1,
+      "pair": 8,
+      "direct": 1,
+      "prefill_seconds": 0.113545958
+    },
+    {
+      "replica": 1,
+      "pair": 8,
+      "direct": 0,
+      "prefill_seconds": 0.110785042
+    },
+    {
+      "replica": 1,
+      "pair": 9,
+      "direct": 0,
+      "prefill_seconds": 0.110911583
+    },
+    {
+      "replica": 1,
+      "pair": 9,
+      "direct": 1,
+      "prefill_seconds": 0.104228958
+    }
+  ],
+  "real_profile": [],
+  "control": "Corrected paired-head multi-row kernel. Generated 1024-token dense checkpoint, 512-token chunks, FP32 projection inputs, tq2_5 and one output token per fresh process. Three warmup pairs then ten interleaved measured pairs per replica, order reversed on replication.",
+  "classification": "Generated-fixture correctness and physical M1 timing.",
+  "generated_tests": "21 passed, 101 deselected in 7.14s",
+  "sliding_window_checks": [
+    {
+      "length": 393,
+      "prefill": 385,
+      "window": 191,
+      "chunk": 31,
+      "float32_logits": 4608,
+      "paired_dispatches": 13,
+      "sha256": "616ee472a7fb419d097442822c09311652ab9a70650977d8b12866ac10df1353"
+    },
+    {
+      "length": 394,
+      "prefill": 386,
+      "window": 191,
+      "chunk": 32,
+      "float32_logits": 4608,
+      "paired_dispatches": 9,
+      "sha256": "92d11fce7b262f45d94b8ac18a48c62cfe6e12d75bf78925ce3dd6267309dd85"
+    }
+  ],
+  "outcome": "Both lower confidence bounds fell below the prespecified 1.02 speed ratio. Candidate retained as experiment evidence only. Real-model timing gate was not reached.",
+  "candidate_patch": "--- a/native/engine/src/metal/metal_paged_kv.h\n+++ b/native/engine/src/metal/metal_paged_kv.h\n@@ -92,7 +92,7 @@\n   id<MTLComputePipelineState> channel_word_split_ = nil;\n   id<MTLComputePipelineState> fp16_split_ = nil, fp16_combine_ = nil;\n   std::array<id<MTLComputePipelineState>, 3> packed_splits_{}, matrix_splits_{};\n-  std::array<id<MTLComputePipelineState>, 5> paired_splits_{};  // Indexed by width / 128, up to 512.\n+  std::array<id<MTLComputePipelineState>, 5> paired_splits_{}, quad_splits_{};  // Indexed by width / 128, up to 512.\n   PagedKvCache cache_;\n   PagedKvCache::Sequence seq_;\n   std::optional<PagedKvCache::Sequence> retained_;\n--- a/native/engine/src/metal/metal_paged_kv.mm\n+++ b/native/engine/src/metal/metal_paged_kv.mm\n@@ -155,6 +155,10 @@\n           paired_splits_[width / 128] == nil) {\n         const auto name = \"paged_cold_pair_\" + std::to_string(width) + \"_\" + std::to_string(scalar_bits_);\n         paired_splits_[width / 128] = pipeline(@(name.c_str()));\n+        if (paired_prefill && channel_keys_) {\n+          const auto quad = \"paged_cold_quad_\" + std::to_string(width) + \"_\" + std::to_string(scalar_bits_);\n+          quad_splits_[width / 128] = pipeline(@(quad.c_str()));\n+        }\n       }\n       if (!channel_keys_) {\n         const size_t count = codec->metal_table_floats();\n@@ -573,8 +577,11 @@\n       if (paired) ++paired_head_dispatches_;\n       else if (rows == 1) ++matrix_single_;\n       else ++matrix_multi_;\n-      [enc setComputePipelineState:paired ? paired_splits_[width / 128] : matrix_splits_[width / 128]];\n-      const size_t groups = paired ? group_queries / 2 : (group_queries + 7) / 8;\n+      const bool quad = paired && rows > 1 && quad_splits_[width / 128] != nil;\n+      const auto paired_kernel = quad ? quad_splits_[width / 128] : paired_splits_[width / 128];\n+      [enc setComputePipelineState:paired ? paired_kernel : matrix_splits_[width / 128]];\n+      const size_t groups = quad ? ((rows + 1) / 2) * ((heads / layout.heads) / 2)\n+                                 : (paired ? group_queries / 2 : (group_queries + 7) / 8);\n       [enc dispatchThreadgroups:MTLSizeMake(layout.heads, groups, matrix_count)\n           threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];\n     }\n--- a/native/engine/src/metal/turboquant_attention.metal\n+++ b/native/engine/src/metal/turboquant_attention.metal\n@@ -1146,6 +1146,108 @@\n   }\n }\n #endif\n+\n+#ifdef LOKAHI_CHANNEL_KEYS\n+// Each SIMD group handles a two-row, two-head rectangle of queries sharing\n+// one KV head. The final row may be padded; only real queries publish.\n+template <uint Width, uint Bits>\n+[[kernel]] void paged_cold_quad(\n+    const device float* query [[buffer(0)]], const device AttentionPage* pages [[buffer(1)]],\n+    device float* sums [[buffer(2)]], device float2* moments [[buffer(3)]],\n+    const device float* sinks [[buffer(4)]], constant SplitAttention& split [[buffer(5)]],\n+    const device float* centers [[buffer(7)]],\n+    uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {\n+  constant PageAttention& p = split.attention;\n+  constexpr uint blocks = Width / 32, levels = (1u << (Bits + 1)) - 1;\n+  const uint repeats = p.heads / p.kv_heads, kv = group.x;\n+  const uint pairs = repeats / 2;\n+  const uint row = 2 * (group.y / pairs);\n+  const bool second = row + 1 < split.rows;\n+  const uint head = kv * repeats + 2 * (group.y % pairs);\n+  const size_t first = size_t(row) * p.heads + head, row_stride = second ? p.heads : 0;\n+  query += first * Width;\n+  const uint pos = p.query_pos + row, last = pos + uint(second);\n+  const uint lo0 = pos + 1 > p.window ? pos + 1 - p.window : 0;\n+  const uint lo1 = last + 1 > p.window ? last + 1 - p.window : 0;\n+  const uint s = split.matrix_begin + group.z;\n+  const bool sink = s == 0 && p.has_sinks != 0;\n+  float2 stats[4];\n+  for (uint m=0; m<4; ++m)\n+    stats[m] = sink ? float2(sinks[head + (m % 2)], 1) : float2(-INFINITY, 0);\n+  float4 rotated[blocks] = {};\n+#ifdef LOKAHI_VALUE_CORRECTION\n+  float4 raw[blocks] = {};\n+#endif\n+  const uint begin = split.first_page + s * split.pages_per_split;\n+  const uint end = min(split.page_end, begin + split.pages_per_split);\n+  for (uint page=begin; page<end; ++page) {\n+    const AttentionPage tile = pages[page];\n+    const uint lo = max(lo0, tile.first), hi = min(last + 1, tile.first + tile.tokens);\n+    if (lo >= hi) continue;\n+    const device half* lower = reinterpret_cast<const device half*>(tile.data + p.center_offset) + 2 * kv * Width;\n+    float4 bias(0), q[blocks];\n+    for (uint i=0; i<blocks; ++i) {\n+      const uint d = 32 * i + lane;\n+      const float4 x(query[d], query[Width+d], query[row_stride*Width+d], query[(row_stride+1)*Width+d]);\n+      bias += x * float(lower[d]);\n+      q[i] = x * ((float(lower[Width+d]) - float(lower[d])) / float(levels));\n+    }\n+    bias = float4(simd_sum(bias.x), simd_sum(bias.y), simd_sum(bias.z), simd_sum(bias.w));\n+#ifdef LOKAHI_VALUE_CORRECTION\n+    float4 previous(1), mass(0);\n+#endif\n+    const device uchar* key = tile.data + size_t(lo - tile.first) * split.packed_stride + split.packed_offset + kv * p.head_bytes;\n+    for (uint j=lo; j<hi; ++j, key+=split.packed_stride) {\n+      float4 dot(0);\n+      for (uint i=0; i<blocks; ++i)\n+        dot += q[i] * float(packed_code(key, 32*i+lane, Bits+1));\n+      float4 score = (float4(simd_sum(dot.x), simd_sum(dot.y), simd_sum(dot.z), simd_sum(dot.w)) + bias) * p.scale;\n+      if (p.cap > 0) score = precise::tanh(score / p.cap) * p.cap;\n+      const float2 a = j <= pos ? paged_step(score.x, stats[0]) : float2(1,0);\n+      const float2 b = j <= pos ? paged_step(score.y, stats[1]) : float2(1,0);\n+      const float2 c = j >= lo1 ? paged_step(score.z, stats[2]) : float2(1,0);\n+      const float2 d = j >= lo1 ? paged_step(score.w, stats[3]) : float2(1,0);\n+      const float4 prior(a.x,b.x,c.x,d.x), weight(a.y,b.y,c.y,d.y);\n+      const device uchar* value = key + p.key_bytes;\n+      const float norm = packed_scale(value);\n+#ifdef LOKAHI_VALUE_CORRECTION\n+      previous *= prior;\n+      mass = mass * prior + (norm != 0 ? weight : float4(0));\n+#endif\n+      const float4 scaled = weight * norm;\n+      for (uint i=0; i<blocks; ++i)\n+        rotated[i] = rotated[i] * prior + scaled * centers[packed_code(value+4, 32*i+lane, Bits)];\n+    }\n+#ifdef LOKAHI_VALUE_CORRECTION\n+    const device half* corr = reinterpret_cast<const device half*>(tile.data+p.value_correction_offset) + kv*Width;\n+    for (uint i=0; i<blocks; ++i) {\n+      raw[i] *= previous;\n+      raw[i] += mass * float(corr[32*i+lane]);\n+    }\n+#endif\n+  }\n+#ifdef LOKAHI_VALUE_CORRECTION\n+  fold_value_correction(raw, rotated, centers+(1u<<Bits), lane, Width);\n+#endif\n+  for (uint m=0; m<(second ? 4u : 2u); ++m) {\n+    const size_t item = first + (m/2)*row_stride + m%2, slot = item*split.value_vectors+s;\n+    for (uint i=0; i<blocks; ++i) sums[slot*Width+32*i+lane] = rotated[i][m];\n+    if (lane==0) moments[item*split.splits+s] = stats[m];\n+  }\n+}\n+#define QUAD_INSTANCE(W,B,N) template LOKAHI_INSTANCE_ATTRS(N) decltype(paged_cold_quad<W,B>) paged_cold_quad<W,B>;\n+QUAD_INSTANCE(64,2,\"paged_cold_quad_64_2\")\n+QUAD_INSTANCE(64,3,\"paged_cold_quad_64_3\")\n+QUAD_INSTANCE(128,2,\"paged_cold_quad_128_2\")\n+QUAD_INSTANCE(128,3,\"paged_cold_quad_128_3\")\n+QUAD_INSTANCE(256,2,\"paged_cold_quad_256_2\")\n+QUAD_INSTANCE(256,3,\"paged_cold_quad_256_3\")\n+#if LOKAHI_PACKED_HEAD_WIDTH >= 512\n+QUAD_INSTANCE(512,2,\"paged_cold_quad_512_2\")\n+QUAD_INSTANCE(512,3,\"paged_cold_quad_512_3\")\n+#endif\n+#undef QUAD_INSTANCE\n+#endif\n #define PAIR_INSTANCE(W,B,N) template LOKAHI_INSTANCE_ATTRS(N) decltype(paged_cold_pair<W,B>) paged_cold_pair<W,B>;\n PAIR_INSTANCE(64,2,\"paged_cold_pair_64_2\")\n PAIR_INSTANCE(64,3,\"paged_cold_pair_64_3\")\n"
+}

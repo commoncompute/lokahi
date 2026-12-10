@@ -1,0 +1,100 @@
+{
+  "evidence_kind": "task answer correctness on physical Apple Silicon",
+  "date": "2026-12-06",
+  "hardware": {
+    "chip": "Apple M1",
+    "memory_bytes": 17179869184,
+    "os_version": "26.6.2",
+    "os_build": "25G83"
+  },
+  "model": {
+    "repository": "mlx-community/Qwen3.5-0.8B-OptiQ-4bit",
+    "revision": "ef60586933bd2cc02b763f77eb8839a5114bbec1",
+    "files_sha256": {
+      "chat_template.jinja": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80",
+      "config.json": "b3427c819dd8a53bc9099afb52ec51c0907862770ca7d5ba02c0ae0bc1f31a72",
+      "generation_config.json": "f2130efdf66df1834aa4f7a6e48752e88a8dff41965739c6ffb2bb26c841615e",
+      "kv_config.json": "83ff47c3225c04a211ffc8d10253e4b36fa938381c9c0f4d153723d96bd6c519",
+      "model.safetensors": "9bd244c6ab7154c2bca10f982e1bdcd32cb7b362985284de257f03effe411678",
+      "model.safetensors.index.json": "dd50d28faec94d266bab561f904f4f9f354571ad2a3751dbb284ff04087e117c",
+      "optiq_metadata.json": "8b4ce7efe467cbf68e363b89755c2fdf0e5a1b956402c2c1206f80861132f9d1",
+      "tokenizer.json": "87a7830d63fcf43bf241c3c5242e96e62dd3fdc29224ca26fed8ea333db72de4",
+      "tokenizer_config.json": "b2bed5e033438f09f22b0ce9522115b4807d9bbcc3b82bf23372cb74d93ed081"
+    }
+  },
+  "protocol": {
+    "backend": "metal",
+    "input_tokens": 131072,
+    "depth_percent": 50,
+    "target_present": false,
+    "prompt_sha256": "945de3685aac47c9091ac1772eeee0f9d00f03d4f142e18363b5af3a49071503",
+    "executable_sha256": "da96a709beac616ec2c3706a950cd013696bd04560ad2df275bddd4ede87b9d4",
+    "measurement_driver_sha256": "282816a875db57bf7bbab54210e3a5fa658ae3481024ad7b322cb16496173281",
+    "prefill_chunk": 128,
+    "max_new_tokens": 16,
+    "warmups": 0,
+    "repetitions": 1,
+    "scoring": "detokenize the complete generation and compare the trimmed answer",
+    "expected": "UNKNOWN"
+  },
+  "answers": [
+    {
+      "cache": "f16",
+      "centered": false,
+      "answer": "5193",
+      "correct": false,
+      "tokens": [
+        20,
+        16,
+        24,
+        18,
+        248046
+      ],
+      "prefill_seconds": 480.577304625,
+      "decode_seconds": 0.222850667,
+      "raw_sha256": "4cb2d924a6e48c0cd44ae7abfe08eba493798e1a771df66f94f9eeef152ee299"
+    },
+    {
+      "cache": "tq3_5",
+      "centered": true,
+      "answer": "5193",
+      "correct": false,
+      "tokens": [
+        20,
+        16,
+        24,
+        18,
+        248046
+      ],
+      "prefill_seconds": 6219.6028805,
+      "decode_seconds": 0.519595334,
+      "raw_sha256": "fed18dd6df19064f37eb8794b1d762667f3a8a245f2ac348a4b7c8b3ec19bf7f"
+    }
+  ],
+  "exact_tokens_with_fp16": true,
+  "record_tokens_on_packed_pages": 19,
+  "packed_range_during_last_prefill_query": [
+    4,
+    130884
+  ],
+  "memory_after_generation": {
+    "fp16_equivalent_bytes": 1610661888,
+    "quantized_kv_layers": 6,
+    "fp16_kv_layers": 0,
+    "resident_page_payload_bytes": 385026048,
+    "resident_page_allocation_bytes": 403881984,
+    "mapped_fp16_page_bytes": 0,
+    "resident_code_bytes": 351977472,
+    "resident_norm_bytes": 18855936,
+    "resident_key_center_bytes": 12570624,
+    "resident_fp16_row_bytes": 1622016,
+    "private_row_allocation_bytes": 0,
+    "spilled_payload_bytes": 0,
+    "cache_live_page_bytes": 404668416,
+    "cache_peak_page_bytes": 404668416
+  },
+  "logical_fp16_to_aligned_page_and_private_row_bytes": 3.9879518072289155,
+  "timing_boundary": "native prefill and decode seconds for each correctness generation; no replicated timing comparison; CPU builds overlapped this hardware run",
+  "centered_run_started": "2026-12-05T22:27:20-07:00",
+  "centered_output_written": "2026-12-06T00:11:00-07:00"
+}
