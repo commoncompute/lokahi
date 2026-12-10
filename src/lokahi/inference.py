@@ -127,8 +127,8 @@ class Inference:
 				print("Falling back to custom loader")
 
 			# Fallback to custom loader (for models with gds_export)
-			from . import llama_mlx
-			from .mlx_loader import MLXWeights
+			from .legacy_mlx import llama_mlx
+			from .legacy_mlx.mlx_loader import MLXWeights
 
 			# Load config
 			config = AutoConfig.from_pretrained(model_dir)
@@ -200,8 +200,8 @@ class Inference:
 			print(f"MLX Llama model loaded: {self.model_id}")
 
 		elif self.model_id.startswith("deepseek"):
-			from . import deepseek_mlx
-			from .mlx_loader import MLXMoEWeightsLoader
+			from .legacy_mlx import deepseek_mlx
+			from .legacy_mlx.mlx_loader import MLXMoEWeightsLoader
 
 			# Load config
 			config = AutoConfig.from_pretrained(model_dir)
@@ -264,7 +264,7 @@ class Inference:
 			print(f"{self.model_id} DiskCache is not supported at the moment. Using default DynamicCache instead")
 			return None
 		elif self.model_id=="qwen3-next-80B":
-			from .mlx_kvcache import MLXQwen3NextDiskCache
+			from .legacy_mlx.mlx_kvcache import MLXQwen3NextDiskCache
 			return MLXQwen3NextDiskCache(self.model.config, cache_dir=cache_dir, stats=self.stats)
 		else:
 			return self.backend.create_kv_cache(

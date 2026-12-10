@@ -113,6 +113,16 @@
     "status": "live",
     "comparison": "product latency and output behavior only; weights, tokenizer internals, and accelerator placement are opaque"
   },
+  "phase1_matrix": {
+    "code_model_id": "gemma-3-1b",
+    "text_model_id": "qwen3-4b",
+    "mlx_vlm_version": "0.7.8",
+    "vision_model": {
+      "model_id": "qwen3-vl-2b",
+      "repo": "mlx-community/Qwen3-VL-2B-Instruct-4bit",
+      "revision": "9c4f5209e57b31f4b9dfba735de3fb983739c9cc"
+    }
+  },
   "darkbloom_remote_targets": [
     {
       "model_id": "gpt-oss-20b",

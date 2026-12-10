@@ -12,6 +12,14 @@ class ModelLadderError(ValueError):
 
 
 _SHA40 = re.compile(r"^[0-9a-f]{40}$")
+_REPO = re.compile(r"[\w.-]+/[\w.-]+", re.ASCII)
+PHASE1_WORKLOADS = (
+    "shared-prefix-repo-edit",
+    "parallel-best-of-4",
+    "structured-tool-call",
+    "document-ocr",
+    "video-timestamp-grounding",
+)
 
 
 def load_model_ladder(path: Path) -> Mapping[str, Any]:
@@ -69,6 +77,8 @@ def load_model_ladder(path: Path) -> Mapping[str, Any]:
             raise ModelLadderError(
                 f"{model.get('model_id')!r} exact_revision_match is inconsistent"
             )
+    if "phase1_matrix" in payload:
+        phase1_matrix(payload)
     return payload
 
 
@@ -77,3 +87,32 @@ def model_entry(ladder: Mapping[str, Any], model_id: str) -> Mapping[str, Any]:
         if model["model_id"] == model_id:
             return model
     raise ModelLadderError(f"model {model_id!r} is not in the local ladder")
+
+
+def phase1_matrix(ladder: Mapping[str, Any]) -> Mapping[str, Any]:
+    matrix = ladder.get("phase1_matrix")
+    if not isinstance(matrix, dict) or not isinstance(matrix.get("mlx_vlm_version"), str):
+        raise ModelLadderError("the ladder requires a phase1_matrix with a pinned mlx_vlm_version")
+    vision = matrix.get("vision_model")
+    if not isinstance(vision, dict) or not isinstance(vision.get("model_id"), str):
+        raise ModelLadderError("phase1_matrix requires a vision model ID and snapshot")
+    text_id = matrix.get("text_model_id")
+    models = (model_entry(ladder, text_id), model_entry(ladder, matrix.get("code_model_id", text_id)), vision)
+    for model in models:
+        repo, revision = model.get("repo"), model.get("revision")
+        if (not isinstance(repo, str) or not _REPO.fullmatch(repo)
+                or any(part in {".", ".."} for part in repo.split("/"))
+                or not isinstance(revision, str) or not _SHA40.fullmatch(revision)):
+            raise ModelLadderError(f"invalid Phase 1 snapshot for {model['model_id']!r}")
+    return matrix
+
+
+def phase1_model(ladder: Mapping[str, Any], workload: str) -> Mapping[str, Any]:
+    if workload not in PHASE1_WORKLOADS:
+        raise ModelLadderError(f"unknown Phase 1 workload {workload!r}")
+    matrix = phase1_matrix(ladder)
+    if workload in ("document-ocr", "video-timestamp-grounding"):
+        return matrix["vision_model"]
+    if workload in PHASE1_WORKLOADS[:2]:
+        return model_entry(ladder, matrix.get("code_model_id", matrix["text_model_id"]))
+    return model_entry(ladder, matrix["text_model_id"])

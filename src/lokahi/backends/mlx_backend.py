@@ -72,7 +72,7 @@ class MLXBackend(Backend):
         if mx is None:
             raise BackendError("MLX backend is not available")
 
-        from ..mlx_kvcache import create_mlx_kv_cache
+        from ..legacy_mlx.mlx_kvcache import create_mlx_kv_cache
 
         if config is None:
             raise BackendError("config is required to create MLX KV cache")

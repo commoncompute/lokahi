@@ -120,8 +120,8 @@ class PagedMLXLlamaRuntime:
         import mlx.core as mx
         from transformers import AutoConfig
 
-        from ..llama_mlx import MLXLlamaForCausalLM
-        from ..mlx_loader import MLXMoEWeightsLoader
+        from ..legacy_mlx.llama_mlx import MLXLlamaForCausalLM
+        from ..legacy_mlx.mlx_loader import MLXMoEWeightsLoader
 
         config = AutoConfig.from_pretrained(str(path), local_files_only=True)
         if getattr(config, "model_type", None) != "llama":

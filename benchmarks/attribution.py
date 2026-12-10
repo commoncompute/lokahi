@@ -2,11 +2,10 @@
 """Rank where a forward pass spends its time, from ``lokahi profile`` output.
 
 Each section of a phase (prefill or decode) gets its share of the phase's
-section time, the memory bandwidth it achieved, and, when the chip's peak is
-known, the time it would save running at that peak. Decode is bound by memory
-bandwidth, so ``recoverable_seconds`` is the improvement loop's ranking: work
-goes to the section with the most time above its bandwidth floor. This is
-attribution, not throughput evidence; fast-path timing comes from ``bench``.
+section time and, where the runtime estimates operand bytes, an effective
+bandwidth. With complete estimates and a known chip peak, sections are
+ranked by time above their estimated bandwidth floor. Otherwise they are
+ranked by elapsed time. Fast-path timing comes from ``bench``.
 """
 from __future__ import annotations
 
@@ -55,30 +54,33 @@ def attribute_phase(phase: Mapping[str, Any], peak_bytes_per_second: float | Non
         traffic = float(section["bytes"])
         if seconds < 0 or traffic < 0:
             raise AttributionError(f"section {section.get('name')!r} has negative time or traffic")
-        achieved = traffic / seconds if seconds > 0 else None
+        # Older packed-only profiles recorded zero for unestimated attention.
+        complete = section.get("bytes_complete", section["name"] != "attention" or traffic > 0)
+        achieved = traffic / seconds if complete and seconds > 0 else None
         row: dict[str, Any] = {
             "name": section["name"],
             "calls": int(section["calls"]),
             "seconds": seconds / per,
             "share": seconds / total,
-            "bytes": traffic / per,
+            "bytes": traffic / per if complete else None,
             "achieved_gb_per_second": achieved / 1e9 if achieved is not None else None,
             "peak_fraction": None,
             "recoverable_seconds": None,
         }
-        if peak_bytes_per_second:
+        if peak_bytes_per_second and complete:
             floor = traffic / peak_bytes_per_second
             row["peak_fraction"] = (achieved / peak_bytes_per_second) if achieved is not None else None
             row["recoverable_seconds"] = max(0.0, seconds - floor) / per
         rows.append(row)
-    key = "recoverable_seconds" if peak_bytes_per_second else "seconds"
+    complete = all(row["bytes"] is not None for row in rows)
+    key = "recoverable_seconds" if peak_bytes_per_second and complete else "seconds"
     rows.sort(key=lambda row: row[key], reverse=True)
-    phase_bytes = sum(float(section["bytes"]) for section in sections)
+    phase_bytes = sum(float(section["bytes"]) for section in sections) if complete else None
     return {
         "section_seconds": total / per,
-        "bytes": phase_bytes / per,
-        "achieved_gb_per_second": phase_bytes / total / 1e9,
-        "peak_fraction": (phase_bytes / total / peak_bytes_per_second) if peak_bytes_per_second else None,
+        "bytes": phase_bytes / per if complete else None,
+        "achieved_gb_per_second": phase_bytes / total / 1e9 if complete else None,
+        "peak_fraction": phase_bytes / total / peak_bytes_per_second if peak_bytes_per_second and complete else None,
         "ranked_by": key,
         "sections": rows,
     }
@@ -104,12 +106,15 @@ def render_markdown(attribution: Mapping[str, Any], limit: int = 6) -> str:
 
     decode = attribution["decode_per_token"]
     peak = attribution["peak_gb_per_second"]
+    rate = decode["achieved_gb_per_second"]
+    bandwidth = "incomplete traffic estimate"
+    if rate is not None:
+        bandwidth = f"{rate:.1f} estimated GB/s"
+        bandwidth += f" ({100 * decode['peak_fraction']:.0f}% of the {peak:.0f} GB/s peak)" if peak else " (peak unknown)"
     lines = [
-        f"Decode per token: {1000 * decode['section_seconds']:.3f} ms of section time, "
-        f"{decode['achieved_gb_per_second']:.1f} GB/s"
-        + (f" ({100 * decode['peak_fraction']:.0f}% of the {peak:.0f} GB/s peak)" if peak else " (peak unknown)"),
+        f"Decode per token takes {1000 * decode['section_seconds']:.3f} ms of section time, {bandwidth}.",
         "",
-        "| Section | Share | ms/token | GB/s | Peak % | Recoverable ms |",
+        "| Section | Share | ms/token | Estimated GB/s | Peak % | Recoverable ms |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     for row in decode["sections"][:limit]:

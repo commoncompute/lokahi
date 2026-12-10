@@ -1,0 +1,226 @@
+{
+  "schema_version": 1,
+  "evidence_kind": "M1 hardware baseline on generated workloads, rescored from saved generations",
+  "hardware": {
+    "architecture": "arm64",
+    "chip": "Apple M1",
+    "macos_build": "25G83",
+    "macos_version": "26.6.2",
+    "thermal_state_after_run": "nominal",
+    "unified_memory_bytes": 17179869184
+  },
+  "warmups_per_row": 3,
+  "measured_repetitions_per_row": 5,
+  "sampling": "greedy",
+  "models": {
+    "gemma-3-1b": {
+      "repo": "mlx-community/gemma-3-1b-it-qat-4bit",
+      "revision": "15fed4eafb456c6fcb2a1165f19ac609670ed14b",
+      "weights": [
+        {
+          "bytes": 732577304,
+          "filename": "model.safetensors",
+          "sha256": "b6010f6b03a83f973ca8708eb5784d5b0f80c0e7e9143dbb4c95d0eefe39c837"
+        }
+      ]
+    },
+    "qwen3-4b": {
+      "repo": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+      "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
+      "weights": [
+        {
+          "bytes": 2263022417,
+          "filename": "model.safetensors",
+          "sha256": "2a73c6c248601ab904e035548abd8e6abb65ea27dcb5f342fb0a8910eb44173f"
+        }
+      ]
+    },
+    "qwen3-vl-2b": {
+      "repo": "mlx-community/Qwen3-VL-2B-Instruct-4bit",
+      "revision": "9c4f5209e57b31f4b9dfba735de3fb983739c9cc",
+      "weights": [
+        {
+          "bytes": 1782040921,
+          "filename": "model.safetensors",
+          "sha256": "4750d95a2162829e127a94e83ac350d498d02070aab216c4687da48804a06ffb"
+        }
+      ]
+    }
+  },
+  "scoring": "Recomputed from each saved response, token array and the fixture specification. Code prompt IDs and source RGB bytes were independently regenerated.",
+  "timing_boundaries": {
+    "source": "Medians of recorded host timings. Model loading excluded. No new timing runs.",
+    "code": "Cold includes full prompt prefill. Reused TTFT excludes prefix creation and cloning. Four-lane decode is aggregate tokens per second.",
+    "tool": "Includes grammar setup, masking and prompt prefill. Grammar compilation excluded.",
+    "vision": "Includes visual processing and prefill, starting with decoded images or frames."
+  },
+  "rows": [
+    {
+      "workload": "shared-prefix-repo-edit",
+      "model": "gemma-3-1b",
+      "captured_at_utc": "2026-12-03T20:22:15.183978+00:00",
+      "raw_sha256": "55b0d1d3cce1aa648251b1c6a4be488bbd45745157fde63ec41bb78eebfeb7b7",
+      "runner": "mlx-lm",
+      "versions": {
+        "mlx": "0.32.4",
+        "mlx-lm": "0.32.2",
+        "python": "3.13.11",
+        "transformers": "5.20.0"
+      },
+      "prefix_tokens": 16384,
+      "lanes": 1,
+      "output_tokens_per_lane": 512,
+      "prompt_sha256": "b7bcde013bd5d386fca08717b43957bc1d3521c4ad8ee7741ccd3b20fb279692",
+      "cold": {
+        "exact_edits_of_5": 0,
+        "median_ttft_ms": 16229.407624996384,
+        "median_decode_tokens_per_second": 64.65384975690742,
+        "output_ids_sha256": "08fb5c97ba47427b422b20b2eeeddac804c38ddb6e9cfb00e7f4c388a305abb4"
+      },
+      "reused": {
+        "exact_edits_of_5": 0,
+        "median_ttft_ms": 119.5867909991648,
+        "median_decode_tokens_per_second": 65.3294995438107,
+        "output_ids_sha256": "08fb5c97ba47427b422b20b2eeeddac804c38ddb6e9cfb00e7f4c388a305abb4"
+      },
+      "pairs_with_exact_token_parity": 5,
+      "untimed_prompt_lookup_replay": {
+        "proposed": 845,
+        "accepted": 145
+      },
+      "original_run": {
+        "raw_sha256": "43c5ff17244a23d90b43a3a31092377e111b7501a8dab5a2262483c211a73aa2",
+        "first_difference_position_one_based": 23,
+        "cold_token": 236761,
+        "reused_token": 600,
+        "divergent_pairs": 5
+      }
+    },
+    {
+      "workload": "parallel-best-of-4",
+      "model": "gemma-3-1b",
+      "captured_at_utc": "2026-12-03T19:58:37.576671+00:00",
+      "raw_sha256": "e5b9c53d78fe5f9860aa57265da7f0c933a840441bf14840839d87b2105cf480",
+      "runner": "mlx-lm",
+      "versions": {
+        "mlx": "0.32.4",
+        "mlx-lm": "0.32.2",
+        "python": "3.13.11",
+        "transformers": "5.20.0"
+      },
+      "prefix_tokens": 4096,
+      "lanes": 4,
+      "output_tokens_per_lane": 512,
+      "prompt_sha256": "9ef1bedb8d879b2f78a6e039bbaffd496e7ee66be890f7dcd53f2b6be5c4baa0",
+      "cold": {
+        "exact_edits_of_5": 0,
+        "median_ttft_ms": 15488.85387500195,
+        "median_decode_tokens_per_second": 119.20719157150124,
+        "output_ids_sha256": "cd708baa8dfc10475eeecfdeb1a8057d040c1b7b64ec75d07921e6231ea6b2f2"
+      },
+      "reused": {
+        "exact_edits_of_5": 0,
+        "median_ttft_ms": 308.57079200359294,
+        "median_decode_tokens_per_second": 120.28063504947592,
+        "output_ids_sha256": "cd708baa8dfc10475eeecfdeb1a8057d040c1b7b64ec75d07921e6231ea6b2f2"
+      },
+      "pairs_with_exact_token_parity": 5
+    },
+    {
+      "workload": "structured-tool-call",
+      "model": "qwen3-4b",
+      "captured_at_utc": "2026-12-03T20:03:51.945213+00:00",
+      "raw_sha256": "34f256fe43c786e05fc470e22407c7b573049967de6dd0fc9995456d8c67308b",
+      "runner": "mlx-lm",
+      "versions": {
+        "llguidance": "1.7.0",
+        "mlx": "0.32.4",
+        "mlx-lm": "0.32.2",
+        "mlx-vlm": "0.7.8",
+        "python": "3.13.11",
+        "transformers": "5.20.0"
+      },
+      "schema_valid": 5,
+      "exact_calls": 5,
+      "prompt_tokens": 57,
+      "output_token_cap": 128,
+      "prompt_sha256": "f6fc59c806aef858703a1ba3c01aabf166af4fe25baaf8f3817c5236868d8c4b",
+      "output_ids_sha256": "c7221838fd59e36eb518895dcd24f04219d94905bdaf90fcd27576ab2f8c8c4c",
+      "timing": [
+        {
+          "median_ttft_ms": 461.1713340054848,
+          "median_decode_tokens_per_second": 19.136853044351565
+        }
+      ]
+    },
+    {
+      "workload": "document-ocr",
+      "model": "qwen3-vl-2b",
+      "captured_at_utc": "2026-12-03T20:05:24.614006+00:00",
+      "raw_sha256": "170d46f7b83ab285ec09617f4f71547af935a5e3a365c60d117efab422a2d97c",
+      "runner": "mlx-vlm",
+      "versions": {
+        "Pillow": "13.0.0",
+        "mlx": "0.32.4",
+        "mlx-vlm": "0.7.8",
+        "numpy": "2.5.4",
+        "python": "3.13.11",
+        "transformers": "5.20.0"
+      },
+      "image_size_wh": [
+        1400,
+        1000
+      ],
+      "rgb_sha256": "a9f244081d1c38b6546df6c32267bf98f5d9f0406db66c027dbee98fb6318715",
+      "matched_cells": 120,
+      "expected_cells": 120,
+      "exact_tables": 5,
+      "output_ids_sha256": "7f2b5d76444bda80bb156919e4f08c325fafd285fcbfc7028f59e80b4057ab02",
+      "timing": [
+        {
+          "median_ttft_ms": 7730.1948750027805,
+          "median_decode_tokens_per_second": 37.71065561847456
+        }
+      ]
+    },
+    {
+      "workload": "video-timestamp-grounding",
+      "model": "qwen3-vl-2b",
+      "captured_at_utc": "2026-12-03T20:07:30.187982+00:00",
+      "raw_sha256": "fe221d0ebea822421f912094b9e00ac68661a88ee1ae8416c1bca5d4121857ad",
+      "runner": "mlx-vlm",
+      "versions": {
+        "Pillow": "13.0.0",
+        "mlx": "0.32.4",
+        "mlx-vlm": "0.7.8",
+        "numpy": "2.5.4",
+        "python": "3.13.11",
+        "transformers": "5.20.0"
+      },
+      "frames": 64,
+      "fps": 2.0,
+      "rgb_sha256": "c8bbc1127fbd67aba1b0be56671932750afe84ad2578e595a5ecac6067acf3e0",
+      "temporal_patch_size": 2,
+      "expected_seconds": [
+        8.0,
+        20.0
+      ],
+      "timestamps_correct_by_turn": [
+        0,
+        5
+      ],
+      "scored_turns": 10,
+      "output_ids_sha256": "15e878070cf27a1eb9815ce75b1ae055c1f84753b577d0c54966860efb920290",
+      "timing": [
+        {
+          "median_ttft_ms": 7347.461792000104,
+          "median_decode_tokens_per_second": 41.30919155302017
+        },
+        {
+          "median_ttft_ms": 7369.324291998055,
+          "median_decode_tokens_per_second": 35.56855783864489
+        }
+      ]
+    }
+  ]
+}

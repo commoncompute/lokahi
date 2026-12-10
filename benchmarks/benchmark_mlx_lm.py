@@ -187,10 +187,11 @@ def _run_batch(
     model: Any,
     batch_generator_type: Any,
     sampler: Any,
-    prompt: list[int],
-    batch_size: int,
+    prompts: list[list[int]],
     output_tokens: int,
+    caches: list[list[Any]] | None = None,
 ) -> dict[str, Any]:
+    batch_size = len(prompts)
     mx.reset_peak_memory()
     generator = batch_generator_type(
         model,
@@ -200,10 +201,7 @@ def _run_batch(
         completion_batch_size=batch_size,
         prefill_batch_size=batch_size,
     )
-    uids = generator.insert(
-        [list(prompt) for _ in range(batch_size)],
-        [output_tokens] * batch_size,
-    )
+    uids = generator.insert(prompts, [output_tokens] * batch_size, caches=caches)
     token_times = {uid: [] for uid in uids}
     token_ids = {uid: [] for uid in uids}
     started = time.perf_counter()
@@ -316,8 +314,7 @@ def main() -> int:
         "model": model,
         "batch_generator_type": BatchGenerator,
         "sampler": sampler,
-        "prompt": prompt,
-        "batch_size": args.batch_size,
+        "prompts": [list(prompt) for _ in range(args.batch_size)],
         "output_tokens": args.output_tokens,
     }
     for _ in range(args.warmups):

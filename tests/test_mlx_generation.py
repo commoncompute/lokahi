@@ -1,3 +1,4 @@
+from importlib import import_module
 import unittest
 from collections import Counter
 from threading import Lock
@@ -90,6 +91,12 @@ def tiny_weights(config):
 
 @unittest.skipUnless(MX_AVAILABLE, "MLX is required")
 class MLXGenerationCorrectnessTest(unittest.TestCase):
+    def test_legacy_imports_share_implementation_state(self):
+        for name in ("llama_mlx", "deepseek_mlx", "mlx_loader", "mlx_kvcache",
+                     "generation", "mlx_utils", "metal_optimizations"):
+            with self.subTest(name=name):
+                self.assertIs(import_module("lokahi." + name), import_module("lokahi.legacy_mlx." + name))
+
     def setUp(self):
         self.previous_loader = llama_mlx.loader
         self.previous_deepseek_loader = deepseek_mlx.loader

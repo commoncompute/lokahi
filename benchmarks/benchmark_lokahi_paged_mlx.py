@@ -33,7 +33,7 @@ except ModuleNotFoundError:
     from commoncompute_model_ladder import load_model_ladder, model_entry
 
 from lokahi.core.ssd_offload import SSDOffloadMode, SSDOffloadPolicy
-from lokahi.mlx_kvcache import MLXKVCache
+from lokahi.legacy_mlx.mlx_kvcache import MLXKVCache
 from lokahi.runtime import PagedMLXLlamaRuntime
 
 

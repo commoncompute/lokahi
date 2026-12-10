@@ -15,10 +15,14 @@ comment) and, for models that improved or have no recorded best, a compact
 record under ``promote/`` to commit to ``benchmarks/results/scoreboard/``.
 The exit status is 1 when any model regressed or produced nondeterministic
 tokens, so CI fails. Never downloads.
+
+With --suite phase1, write an MLX-only Code, OCR & Video Matrix with raw
+per-workload receipts and task scores. This suite has no promotion records.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -34,8 +38,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from benchmarks.attribution import attribute, peak_bandwidth  # noqa: E402
+from benchmarks.phase1_fixtures import VIDEO_DURATION_CHOICES  # noqa: E402
 from benchmarks.attribution import render_markdown as render_attribution  # noqa: E402
-from benchmarks.commoncompute_model_ladder import load_model_ladder, model_entry  # noqa: E402
+from benchmarks.commoncompute_model_ladder import (  # noqa: E402
+    PHASE1_WORKLOADS,
+    load_model_ladder,
+    model_entry,
+    phase1_model,
+)
 from benchmarks.compare_mlx_baseline import BaselineComparisonError, compare_mlx_baseline  # noqa: E402
 
 DEFAULT_MODELS = ("qwen3-0.6b", "llama-3.2-1b", "gemma-3-1b")
@@ -362,29 +372,190 @@ def write_outputs(scoreboard: Mapping[str, Any], out: Path) -> str:
     return markdown
 
 
+def render_phase1(scoreboard: Mapping[str, Any]) -> str:
+    def median(metrics, name):
+        metric = metrics.get(name)
+        return f"{metric['median']:.2f}" if metric else "–"
+
+    evidence = ("Hardware timing on generated fixtures." if scoreboard["evidence_kind"] == "hardware"
+                else "Hardware measurements pending.")
+    lines = [MARKER, "## Code, OCR & Video Matrix", "", evidence, "",
+             "| Workload | Model | Status | TTFT ms | Decode tok/s | Peak MLX GB | Task score |",
+             "|---|---|---|---:|---:|---:|---|"]
+    for row in scoreboard["workloads"]:
+        summary = row.get("summary")
+        cell = f"| {row['workload']} | {row['model_id']} | {row['status']} | "
+        if summary is None:
+            lines.append(cell + "– | – | – | – |")
+            continue
+        correct = row["correctness"]
+        if "cold" in summary:
+            metrics = summary["reused"]
+            ttft = f"{median(summary['cold'], 'ttft_ms')} → {median(metrics, 'ttft_ms')}"
+            score = f"{correct['exact_edit_runs']['reused']}/{correct['scored_runs_per_mode']} exact edits"
+            if replay := correct.get("untimed_prompt_lookup_replay"):
+                score += f", {replay['accepted']}/{replay['proposed']} drafts accepted in replay"
+        elif "turn_1" in summary:
+            metrics = summary["turn_1"]
+            ttft = f"{median(metrics, 'ttft_ms')} / {median(summary['turn_2'], 'ttft_ms')}"
+            score = f"{correct['timestamps_within_one_second']}/{correct['timestamps_scored']} within 1 second"
+            shape = row.get("workload_spec", {})
+            if shape.get("source_frame_count", 0) > shape.get("frames", 0):
+                score += f" ({shape['frames']} frames sampled over {shape['source_duration_seconds']:g} s)"
+        else:
+            metrics = summary
+            ttft = median(metrics, "ttft_ms")
+            if "matched_cells" in correct:
+                score = f"{correct['matched_cells']}/{correct['cells_scored']} exact cells"
+            else:
+                score = (f"{correct['schema_valid_runs']}/{row['workload_spec']['repetitions']} valid JSON, "
+                         f"{correct['expected_tool_call_runs']} exact calls")
+        lines.append(cell + f"{ttft} | {median(metrics, 'decode_tokens_per_second')} | "
+                     f"{median(metrics, 'peak_memory_gb')} | {score} |")
+    lines.extend(["", "Code TTFT shows cold → reused prefix. Video TTFT shows turn 1 / turn 2. "
+                  "Other code columns use the reused prefix, and other video columns use turn 1."])
+    reasons: dict[str, list[str]] = {}
+    for row in scoreboard["workloads"]:
+        if "reason" in row:
+            reasons.setdefault(row["reason"], []).append(row["workload"])
+    if reasons:
+        lines.append("")
+    for reason, workloads in reasons.items():
+        lines.append(f"- {', '.join(workloads)}: {reason}")
+    return "\n".join(lines) + "\n"
+
+
+def run_phase1(args, out: Path) -> int:
+    from benchmarks.benchmark_mlx_phase1 import admit_hardware
+
+    ladder = load_model_ladder(args.ladder)
+    selected = tuple(args.workloads.split(",")) if args.workloads else PHASE1_WORKLOADS
+    runs = [{"workload": workload, "model_id": phase1_model(ladder, workload)["model_id"],
+             "status": "pending"} for workload in selected]
+    out.mkdir(parents=True, exist_ok=True)
+    if (out / "scoreboard.json").exists() or any(out.glob("mlx_phase1_*.json")):
+        raise ScoreboardError("Phase 1 output directory already contains benchmark evidence; choose a new one")
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    scoreboard = {
+        "schema_version": 1, "suite": "phase1", "evidence_kind": "unmeasured",
+        "captured_at_utc": datetime.now(timezone.utc).isoformat(), "revision": revision,
+        "source_sha256": {
+            name: hashlib.sha256((ROOT / "benchmarks" / name).read_bytes()).hexdigest()
+            for name in ("scoreboard.py", "benchmark_mlx_phase1.py", "benchmark_mlx_lm.py",
+                         "phase1_fixtures.py", "commoncompute_model_ladder.py", "mlx_video_tower.py")
+        },
+        "ladder_sha256": hashlib.sha256(args.ladder.read_bytes()).hexdigest(),
+        "workloads": runs,
+    }
+
+    def save() -> str:
+        (out / "scoreboard.json").write_text(json.dumps(scoreboard, indent=2, allow_nan=False) + "\n")
+        markdown = render_phase1(scoreboard)
+        (out / "scoreboard.md").write_text(markdown)
+        return markdown
+
+    for index, row in enumerate(runs):
+        workload = row["workload"]
+        try:
+            admit_hardware()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            for pending in runs[index:]:
+                pending.update(status="blocked", reason=str(exc))
+            save()
+            break
+
+        receipt = out / f"mlx_phase1_{workload}.json"
+        command = [sys.executable, "-m", "benchmarks.benchmark_mlx_phase1",
+                   "--workload", workload, "--ladder", str(args.ladder.resolve()),
+                   "--model-root", str(args.model_root.expanduser().absolute()), "--output", str(receipt),
+                   "--prefix-tokens", str(args.prefix_tokens), "--frames", str(args.frames),
+                   "--warmups", str(args.warmups), "--repetitions", str(args.repetitions)]
+        if workload == "video-timestamp-grounding" and args.video_duration_seconds is not None:
+            command.extend(["--video-duration-seconds", str(args.video_duration_seconds)])
+        if workload == "video-timestamp-grounding" and args.video_pairs_per_batch is not None:
+            command.extend(["--video-pairs-per-batch", str(args.video_pairs_per_batch)])
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=False)
+        if result.returncode != 0 or not receipt.is_file():
+            tail = (result.stderr or result.stdout).strip().splitlines()[-3:]
+            row.update(status="failed", reason=" / ".join(tail) or f"worker exited {result.returncode}")
+            save()
+            continue
+
+        report = json.loads(receipt.read_text())
+        scoreboard["evidence_kind"] = "hardware"
+        scoreboard["hardware"] = report["hardware"]
+        correctness = report["correctness"]
+        deterministic = (correctness["repetition_token_invariance"]
+                         and correctness.get("cold_reused_exact_token_parity", True))
+        row.update(status="measured" if deterministic else "parity failed", receipt=receipt.name,
+                   runner=report["runner"], workload_spec=report["workload"],
+                   summary=report["summary"], correctness=correctness)
+        if error := report["admission"]["after"].get("error"):
+            row.update(status="resource guard failed", reason=error)
+            for pending in runs[index + 1:]:
+                pending.update(status="blocked", reason=error)
+        save()
+        if error:
+            break
+
+    print(render_phase1(scoreboard), end="")
+    return int(any(row["status"] != "measured" for row in runs))
+
+
 def main() -> int:
+    from benchmarks.benchmark_mlx_phase1 import FRAME_COUNTS, PHASE1_REPETITIONS, PHASE1_WARMUPS, PREFIX_SIZES
+
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--suite", choices=("native", "phase1"), default="native")
     parser.add_argument("--models", default=",".join(DEFAULT_MODELS))
     parser.add_argument("--model-root", type=Path, required=True, help="approved SSD Hugging Face cache root")
-    parser.add_argument("--native-cli", type=Path, required=True)
+    parser.add_argument("--native-cli", type=Path)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--best-dir", type=Path, default=BEST_DIR)
     parser.add_argument("--ladder", type=Path, default=DEFAULT_LADDER)
     parser.add_argument("--backend", default="metal", choices=("metal", "cpu"))
     parser.add_argument("--prompt-tokens", type=int, default=512)
     parser.add_argument("--output-tokens", type=int, default=128)
-    parser.add_argument("--warmups", type=int, default=2)
-    parser.add_argument("--repetitions", type=int, default=5)
+    parser.add_argument("--warmups", type=int)
+    parser.add_argument("--repetitions", type=int)
     parser.add_argument("--profile-steps", type=int, default=32)
     parser.add_argument("--skip-control", action="store_true", help="omit the MLX-LM control")
+    parser.add_argument("--workloads", help="comma-separated Phase 1 rows; default is the full matrix")
+    parser.add_argument("--prefix-tokens", type=int, choices=PREFIX_SIZES, default=PREFIX_SIZES[0],
+                        help="Phase 1 shared-prefix repo edit shape")
+    parser.add_argument("--frames", type=int, choices=FRAME_COUNTS, default=FRAME_COUNTS[0],
+                        help="Phase 1 video fixture shape")
+    parser.add_argument("--video-duration-seconds", type=int, choices=VIDEO_DURATION_CHOICES,
+                        help="sample Phase 1 video frame pairs across a longer generated timeline")
+    parser.add_argument("--video-pairs-per-batch", type=int,
+                        help="limit the number of temporal patches per MLX video encoder call")
     args = parser.parse_args()
+
+    matrix = args.suite == "phase1"
+    if args.video_pairs_per_batch is not None and (args.video_pairs_per_batch <= 0 or not matrix):
+        parser.error("--video-pairs-per-batch requires a positive count and the Phase 1 suite")
+    args.warmups = (PHASE1_WARMUPS if matrix else 2) if args.warmups is None else args.warmups
+    args.repetitions = (PHASE1_REPETITIONS if matrix else 5) if args.repetitions is None else args.repetitions
+    if args.warmups < 0 or args.repetitions <= 0:
+        parser.error("warmups must be non-negative and repetitions positive")
+    out = args.output_dir.expanduser().resolve()
+    if matrix:
+        if args.workloads:
+            selected = [workload.strip() for workload in args.workloads.split(",")]
+            if set(selected) - set(PHASE1_WORKLOADS) or len(set(selected)) != len(selected):
+                parser.error("--workloads must list distinct Phase 1 workloads")
+            if args.video_pairs_per_batch is not None and "video-timestamp-grounding" not in selected:
+                parser.error("--video-pairs-per-batch requires the video workload")
+            args.workloads = ",".join(selected)
+        return run_phase1(args, out)
+    if args.native_cli is None:
+        parser.error("the native suite requires --native-cli")
 
     # MLX-LM loads the tokenizer that builds the shared prompt; import lazily
     # so the scoring functions stay importable without it.
     from benchmarks.benchmark_lokahi_native import _load_tokenizer
     from benchmarks.benchmark_mlx_lm import _prompt_tokens
 
-    out = args.output_dir.expanduser().resolve()
     out.mkdir(parents=True, exist_ok=True)
     ladder = load_model_ladder(args.ladder)
     root = args.model_root.expanduser().resolve()

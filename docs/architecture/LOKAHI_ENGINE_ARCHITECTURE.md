@@ -10,9 +10,9 @@ supported production lane.
 This document describes Lōkahi itself: a standalone adaptive per-Mac LLM
 inference engine shared by its CLI, local service, embedding API, and external
 integrations. The public product boundary is specified in
-[`STANDALONE_RUNTIME.md`](STANDALONE_RUNTIME.md). Common Compute is the first
+[`STANDALONE_RUNTIME.md`](../STANDALONE_RUNTIME.md). Common Compute is the first
 proving-ground integration; its provider, fleet, XPC, billing, and network
-boundaries are specified in [`COMMON_COMPUTE_RUNTIME.md`](COMMON_COMPUTE_RUNTIME.md).
+boundaries are specified in [`COMMON_COMPUTE_RUNTIME.md`](../COMMON_COMPUTE_RUNTIME.md).
 The capability-driven model contract, Common Compute catalog bridge, family
 lowerings, and GPT-OSS specialization are frozen in
 [`MODEL_ADAPTIVE_ARCHITECTURE.md`](MODEL_ADAPTIVE_ARCHITECTURE.md).
@@ -60,7 +60,7 @@ ANE boundary, and a strict full-resident `maximum_speed` profile. The equation
 defines the remaining multi-term target planner.
 
 The concrete maximum-speed parameters and native performance route are in
-[`MAXIMUM_SPEED_RUNTIME.md`](MAXIMUM_SPEED_RUNTIME.md).
+[`MAXIMUM_SPEED_RUNTIME.md`](../MAXIMUM_SPEED_RUNTIME.md).
 
 ## 2. Non-negotiable invariants
 
@@ -727,7 +727,7 @@ The public residency preference is `auto`, `full`, or `paged`. `auto` chooses
 full residency when safe and may page only with explicit spill permission;
 `full` rejects if all weights cannot fit; `paged` forces a bounded warm-weight
 window on an approved SSD. The concrete decision remains `full` or `paged`.
-See [`DYNAMIC_SSD_RESIDENCY.md`](DYNAMIC_SSD_RESIDENCY.md).
+See [`DYNAMIC_SSD_RESIDENCY.md`](../DYNAMIC_SSD_RESIDENCY.md).
 
 ### 14.1 Cold representation
 

@@ -8,6 +8,7 @@ fixture, so the C++ and Python sides agree on the schema. No hardware claim.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from copy import deepcopy
 from pathlib import Path
@@ -113,6 +114,44 @@ def test_attribution_reads_real_profile_output(native_cli, tmp_path):
     names = {row["name"] for row in result["decode_per_token"]["sections"]}
     assert {"qkv", "attention", "lm_head"} <= names
     assert "| Section |" in render_attribution(result)
+
+
+def test_legacy_packed_profile_zero_attention_bytes():
+    profile = _profile()
+    for phase in ("prefill", "decode"):
+        next(s for s in profile[phase]["sections"] if s["name"] == "attention")["bytes"] = 0
+    result = attribute(profile, peak_bandwidth("Apple M1"))
+    attention = next(s for s in result["decode_per_token"]["sections"] if s["name"] == "attention")
+    assert attention["bytes"] is None and attention["peak_fraction"] is None
+    assert "incomplete traffic estimate" in render_attribution(result)
+
+
+@pytest.mark.parametrize("backend", ["cpu", pytest.param("metal", marks=pytest.mark.skipif(
+    "metal" not in os.environ.get("LOKAHI_TEST_BACKENDS", "").split(","), reason="Metal backend required"))])
+def test_packed_hybrid_attention_keeps_time_when_traffic_is_partial(native_cli, tmp_path, backend):
+    from lokahi.fixtures import TinyQwen35Spec, write_tiny_qwen35
+
+    spec = TinyQwen35Spec(num_hidden_layers=4, full_attention_interval=2)
+    model = write_tiny_qwen35(tmp_path / "hybrid", spec)
+    args = [native_cli, "profile", "--backend", backend, "--model", model, "--tokens", "4,5,6,7",
+            "--max-new", "2", "--warmups", "0"]
+    for cache in ("paged-f16", "tq2_5"):
+        profile = json.loads(subprocess.check_output([*args, "--kv-cache", cache], text=True))
+        raw = next(s for s in profile["decode"]["sections"] if s["name"] == "attention")
+        # Recurrence contributes a positive estimate in both modes, even when
+        # conventional attention lacks an estimate for its compressed KV.
+        assert profile["kv_cache"] == cache and raw["bytes"] > 0
+        assert raw["bytes_complete"] == (cache == "paged-f16")
+        result = attribute(profile, peak_bandwidth("Apple M1"))
+        phase = result["decode_per_token"]
+        attention = next(s for s in phase["sections"] if s["name"] == "attention")
+        assert attention["seconds"] > 0
+        if cache == "tq2_5":
+            assert attention["recoverable_seconds"] is None and attention["achieved_gb_per_second"] is None
+            assert phase["achieved_gb_per_second"] is None and phase["ranked_by"] == "seconds"
+            assert "incomplete traffic estimate" in render_attribution(result)
+        else:
+            assert phase["achieved_gb_per_second"] > 0 and phase["ranked_by"] == "recoverable_seconds"
 
 
 def test_compare_to_best_uses_a_noise_threshold():

@@ -37,7 +37,7 @@ generated analytic fixture.
 ## Hardware evidence
 
 Raw record:
-[`apple_m1_phase_program_v1.json`](../benchmarks/results/apple_m1_phase_program_v1.json)
+[`apple_m1_phase_program_v1.json`](../../benchmarks/results/apple_m1_phase_program_v1.json)
 
 ```text
 chip / memory:          Apple M1 / 16 GiB unified memory
