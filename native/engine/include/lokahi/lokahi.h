@@ -69,6 +69,84 @@ int lokahi_model_spill_prefix_v1(lokahi_model* model, const char* directory, uin
 int lokahi_model_try_prefetch_prefix_v1(lokahi_model* model, int32_t* submitted);
 int lokahi_model_restore_prefix_v1(lokahi_model* model);
 
+/* Dynamic 3-axis governor policy (Memory <-> Storage <-> Speed) and live OS
+ * telemetry. Decisions are pure functions of (policy, telemetry) and apply
+ * safely between model steps without invalidating live leases. */
+typedef enum {
+  LOKAHI_OBJECTIVE_MAX_SPEED = 0,
+  LOKAHI_OBJECTIVE_BALANCED = 1,
+  LOKAHI_OBJECTIVE_MIN_RAM = 2,
+  LOKAHI_OBJECTIVE_MIN_STORAGE = 3,
+  LOKAHI_OBJECTIVE_CUSTOM = 4
+} lokahi_policy_objective_v1;
+
+typedef enum {
+  LOKAHI_MEMORY_PRESSURE_NORMAL = 0,
+  LOKAHI_MEMORY_PRESSURE_WARN = 1,
+  LOKAHI_MEMORY_PRESSURE_CRITICAL = 2
+} lokahi_memory_pressure_v1;
+
+typedef enum {
+  LOKAHI_THERMAL_NOMINAL = 0,
+  LOKAHI_THERMAL_FAIR = 1,
+  LOKAHI_THERMAL_SERIOUS = 2,
+  LOKAHI_THERMAL_CRITICAL = 3
+} lokahi_thermal_state_v1;
+
+typedef enum {
+  LOKAHI_KV_TIER_FP16 = 0,
+  LOKAHI_KV_TIER_TQ3_5 = 1,
+  LOKAHI_KV_TIER_TQ2_5 = 2
+} lokahi_kv_tier_v1;
+
+typedef enum {
+  LOKAHI_DRAFT_NONE = 0,
+  LOKAHI_DRAFT_PROMPT_LOOKUP = 1,
+  LOKAHI_DRAFT_MTP = 2,
+  LOKAHI_DRAFT_ANE = 3
+} lokahi_draft_mode_v1;
+
+typedef struct {
+  uint64_t ram_budget_bytes; /* UINT64_MAX = unlimited */
+  uint64_t ssd_budget_bytes; /* 0 = forbid NVMe spill and persistent ANE caches; UINT64_MAX = unlimited */
+  lokahi_policy_objective_v1 objective;
+  float w_ram;
+  float w_ssd;
+  float w_speed;
+} lokahi_policy_v1;
+
+typedef struct {
+  uint64_t proc_available_memory_bytes;
+  uint64_t process_rss_bytes;
+  uint64_t live_ram_bytes;
+  uint64_t live_ssd_bytes;
+  lokahi_memory_pressure_v1 memory_pressure;
+  lokahi_thermal_state_v1 thermal_state;
+  double nvme_read_gb_s;
+  int32_t has_live_os_telemetry;
+} lokahi_telemetry_v1;
+
+typedef struct {
+  lokahi_kv_tier_v1 kv_tier;
+  uint32_t fp16_tail_tokens;
+  uint32_t max_video_frames;
+  uint32_t max_video_pixels; /* 0 = model default */
+  int32_t spill_cold_kv;
+  int32_t drop_cold_kv;
+  int32_t allow_ane_cache;
+  lokahi_draft_mode_v1 draft_mode;
+  int32_t admit_new_request;
+  uint64_t effective_ram_budget_bytes;
+} lokahi_governor_decision_v1;
+
+/* Samples live OS memory availability, footprint, memory pressure, and thermal state. */
+int lokahi_telemetry_sample_v1(lokahi_telemetry_v1* out_telemetry);
+
+/* Evaluates safe between-step governor actions. If `telemetry` is NULL, live OS
+ * telemetry is sampled automatically. */
+int lokahi_governor_evaluate_v1(const lokahi_policy_v1* policy, const lokahi_telemetry_v1* telemetry,
+                                lokahi_governor_decision_v1* out_decision);
+
 int32_t lokahi_abi_version(void);
 const char* lokahi_last_error(void);
 

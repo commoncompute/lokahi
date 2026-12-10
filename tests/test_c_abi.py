@@ -60,6 +60,74 @@ def _check(lib, code):
     assert code == 0, lib.lokahi_last_error().decode()
 
 
+class GovernorPolicy(ctypes.Structure):
+    _fields_ = [
+        ("ram_budget_bytes", ctypes.c_uint64),
+        ("ssd_budget_bytes", ctypes.c_uint64),
+        ("objective", ctypes.c_int32),
+        ("w_ram", ctypes.c_float),
+        ("w_ssd", ctypes.c_float),
+        ("w_speed", ctypes.c_float),
+    ]
+
+
+class GovernorTelemetry(ctypes.Structure):
+    _fields_ = [
+        ("proc_available_memory_bytes", ctypes.c_uint64),
+        ("process_rss_bytes", ctypes.c_uint64),
+        ("live_ram_bytes", ctypes.c_uint64),
+        ("live_ssd_bytes", ctypes.c_uint64),
+        ("memory_pressure", ctypes.c_int32),
+        ("thermal_state", ctypes.c_int32),
+        ("nvme_read_gb_s", ctypes.c_double),
+        ("has_live_os_telemetry", ctypes.c_int32),
+    ]
+
+
+class GovernorDecision(ctypes.Structure):
+    _fields_ = [
+        ("kv_tier", ctypes.c_int32),
+        ("fp16_tail_tokens", ctypes.c_uint32),
+        ("max_video_frames", ctypes.c_uint32),
+        ("max_video_pixels", ctypes.c_uint32),
+        ("spill_cold_kv", ctypes.c_int32),
+        ("drop_cold_kv", ctypes.c_int32),
+        ("allow_ane_cache", ctypes.c_int32),
+        ("draft_mode", ctypes.c_int32),
+        ("admit_new_request", ctypes.c_int32),
+        ("effective_ram_budget_bytes", ctypes.c_uint64),
+    ]
+
+
+def test_governor_policy_and_telemetry_through_abi(lib):
+    gib = 1024 ** 3
+    telemetry = GovernorTelemetry()
+    _check(lib, lib.lokahi_telemetry_sample_v1(ctypes.byref(telemetry)))
+    assert telemetry.process_rss_bytes > 0
+    if sys.platform == "darwin":
+        assert telemetry.has_live_os_telemetry == 1
+        assert telemetry.proc_available_memory_bytes > 0
+
+    decision = GovernorDecision()
+    # Live evaluation (telemetry=NULL) succeeds under an explicit 11 GiB budget.
+    balanced = GovernorPolicy(11 * gib, 4 * gib, 1, 0.0, 0.0, 0.0)
+    _check(lib, lib.lokahi_governor_evaluate_v1(ctypes.byref(balanced), None, ctypes.byref(decision)))
+    assert decision.effective_ram_budget_bytes <= 11 * gib
+
+    # Synthetic critical memory pressure + zero SSD budget -> tq2_5, drop cold KV, no ANE cache.
+    no_ssd = GovernorPolicy(11 * gib, 0, 1, 0.0, 0.0, 0.0)
+    crit = GovernorTelemetry(128 * 1024 * 1024, 10 * gib, 10 * gib, 0, 2, 0, 0.0, 1)
+    _check(lib, lib.lokahi_governor_evaluate_v1(ctypes.byref(no_ssd), ctypes.byref(crit), ctypes.byref(decision)))
+    assert decision.kv_tier == 2  # tq2_5
+    assert decision.fp16_tail_tokens == 16
+    assert decision.spill_cold_kv == 0 and decision.drop_cold_kv == 1
+    assert decision.allow_ane_cache == 0 and decision.draft_mode == 0 and decision.admit_new_request == 0
+
+    # Invalid custom weights fail closed.
+    bad = GovernorPolicy(11 * gib, 4 * gib, 4, 0.0, 0.0, 0.0)
+    assert lib.lokahi_governor_evaluate_v1(ctypes.byref(bad), ctypes.byref(crit), ctypes.byref(decision)) != 0
+
+
 def test_abi_version_and_errors(lib):
     assert lib.lokahi_abi_version() == 2
     handle = ctypes.c_void_p()

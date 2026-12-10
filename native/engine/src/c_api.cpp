@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "json.h"
+#include "governor.h"
 #include "kv_spill.h"
 #include "lokahi/lokahi.h"
 #include "model.h"
@@ -150,6 +151,72 @@ int lokahi_model_restore_prefix_v1(lokahi_model* model) {
   return guarded([&] {
     if (!model) throw std::invalid_argument("missing prefix restore model");
     model->model->restore_spilled_prefix();
+  });
+}
+
+int lokahi_telemetry_sample_v1(lokahi_telemetry_v1* out_telemetry) {
+  return guarded([&] {
+    if (!out_telemetry) throw std::invalid_argument("null telemetry output");
+    const lokahi::SystemTelemetry t = lokahi::sample_system_telemetry();
+    out_telemetry->proc_available_memory_bytes = t.proc_available_memory_bytes;
+    out_telemetry->process_rss_bytes = t.process_rss_bytes;
+    out_telemetry->live_ram_bytes = t.live_ram_bytes;
+    out_telemetry->live_ssd_bytes = t.live_ssd_bytes;
+    out_telemetry->memory_pressure = static_cast<lokahi_memory_pressure_v1>(t.memory_pressure);
+    out_telemetry->thermal_state = static_cast<lokahi_thermal_state_v1>(t.thermal_state);
+    out_telemetry->nvme_read_gb_s = t.nvme_read_gb_s;
+    out_telemetry->has_live_os_telemetry = t.has_live_os_telemetry ? 1 : 0;
+  });
+}
+
+int lokahi_governor_evaluate_v1(const lokahi_policy_v1* policy, const lokahi_telemetry_v1* telemetry,
+                                lokahi_governor_decision_v1* out_decision) {
+  return guarded([&] {
+    if (!policy || !out_decision) throw std::invalid_argument("null governor argument");
+    if (policy->objective < LOKAHI_OBJECTIVE_MAX_SPEED || policy->objective > LOKAHI_OBJECTIVE_CUSTOM) {
+      throw std::invalid_argument("unknown governor policy objective");
+    }
+    lokahi::LokahiPolicy p;
+    p.ram_budget_bytes = policy->ram_budget_bytes;
+    p.ssd_budget_bytes = policy->ssd_budget_bytes;
+    p.objective = static_cast<lokahi::PolicyObjective>(policy->objective);
+    p.w_ram = policy->w_ram;
+    p.w_ssd = policy->w_ssd;
+    p.w_speed = policy->w_speed;
+
+    lokahi::SystemTelemetry t;
+    if (telemetry) {
+      if (telemetry->memory_pressure < LOKAHI_MEMORY_PRESSURE_NORMAL ||
+          telemetry->memory_pressure > LOKAHI_MEMORY_PRESSURE_CRITICAL) {
+        throw std::invalid_argument("unknown memory pressure state");
+      }
+      if (telemetry->thermal_state < LOKAHI_THERMAL_NOMINAL ||
+          telemetry->thermal_state > LOKAHI_THERMAL_CRITICAL) {
+        throw std::invalid_argument("unknown thermal state");
+      }
+      t.proc_available_memory_bytes = telemetry->proc_available_memory_bytes;
+      t.process_rss_bytes = telemetry->process_rss_bytes;
+      t.live_ram_bytes = telemetry->live_ram_bytes;
+      t.live_ssd_bytes = telemetry->live_ssd_bytes;
+      t.memory_pressure = static_cast<lokahi::MemoryPressure>(telemetry->memory_pressure);
+      t.thermal_state = static_cast<lokahi::ThermalState>(telemetry->thermal_state);
+      t.nvme_read_gb_s = telemetry->nvme_read_gb_s;
+      t.has_live_os_telemetry = telemetry->has_live_os_telemetry != 0;
+    } else {
+      t = lokahi::sample_system_telemetry();
+    }
+
+    const lokahi::GovernorDecision d = lokahi::RuntimeGovernor::evaluate(p, t);
+    out_decision->kv_tier = static_cast<lokahi_kv_tier_v1>(d.kv_tier);
+    out_decision->fp16_tail_tokens = d.fp16_tail_tokens;
+    out_decision->max_video_frames = d.max_video_frames;
+    out_decision->max_video_pixels = d.max_video_pixels;
+    out_decision->spill_cold_kv = d.spill_cold_kv ? 1 : 0;
+    out_decision->drop_cold_kv = d.drop_cold_kv ? 1 : 0;
+    out_decision->allow_ane_cache = d.allow_ane_cache ? 1 : 0;
+    out_decision->draft_mode = static_cast<lokahi_draft_mode_v1>(d.draft_mode);
+    out_decision->admit_new_request = d.admit_new_request ? 1 : 0;
+    out_decision->effective_ram_budget_bytes = d.effective_ram_budget_bytes;
   });
 }
 

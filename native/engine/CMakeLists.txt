@@ -69,7 +69,7 @@ if(LOKAHI_METAL)
             -DSYMBOL=kTurboQuantAttentionSource -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake
     DEPENDS ${LOKAHI_PAGED_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_text.cmake
     COMMENT "Embedding Metal paged attention")
-  list(APPEND LOKAHI_CORE_SOURCES src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm
+  list(APPEND LOKAHI_CORE_SOURCES src/governor_darwin.mm src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm
        src/metal/gpu_cores.cpp ${LOKAHI_SHADER_HEADER} ${LOKAHI_PAGED_SHADER_HEADER})
   if(LOKAHI_CHECK_METAL_SHADERS)
     add_custom_target(lokahi_shader_check ALL
@@ -95,7 +95,7 @@ find_package(Threads REQUIRED)
 target_link_libraries(lokahi_core PUBLIC Threads::Threads)
 if(LOKAHI_METAL)
   target_compile_definitions(lokahi_core PUBLIC LOKAHI_WITH_METAL=1)
-  set_source_files_properties(src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm
+  set_source_files_properties(src/governor_darwin.mm src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm
                               PROPERTIES COMPILE_FLAGS "-fobjc-arc")
   target_link_libraries(lokahi_core PUBLIC "-framework Foundation" "-framework Metal" "-framework IOKit"
                         "-framework CoreFoundation" "-framework AVFoundation" "-framework VideoToolbox" "-framework CoreVideo"

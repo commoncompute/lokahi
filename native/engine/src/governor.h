@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -113,5 +114,120 @@ class InferenceAllocator {
 
 template <class T>
 using InferenceVector = std::vector<T, InferenceAllocator<T>>;
+
+enum class PolicyObjective : uint8_t {
+  max_speed = 0,
+  balanced = 1,
+  min_ram = 2,
+  min_storage = 3,
+  custom = 4,
+};
+
+enum class MemoryPressure : uint8_t {
+  normal = 0,
+  warn = 1,
+  critical = 2,
+};
+
+enum class ThermalState : uint8_t {
+  nominal = 0,
+  fair = 1,
+  serious = 2,
+  critical = 3,
+};
+
+enum class KvTier : uint8_t {
+  fp16 = 0,
+  tq3_5 = 1,
+  tq2_5 = 2,
+};
+
+enum class DraftMode : uint8_t {
+  none = 0,
+  prompt_lookup = 1,
+  mtp = 2,
+  ane_draft = 3,
+};
+
+struct LokahiPolicy {
+  uint64_t ram_budget_bytes = std::numeric_limits<uint64_t>::max();
+  uint64_t ssd_budget_bytes = std::numeric_limits<uint64_t>::max();
+  PolicyObjective objective = PolicyObjective::balanced;
+  float w_ram = 0.34f;
+  float w_ssd = 0.33f;
+  float w_speed = 0.33f;
+
+  static LokahiPolicy from_objective(
+      PolicyObjective objective,
+      uint64_t ram_budget_bytes = std::numeric_limits<uint64_t>::max(),
+      uint64_t ssd_budget_bytes = std::numeric_limits<uint64_t>::max());
+
+  // Validates weights and normalizes non-custom presets.
+  LokahiPolicy normalized() const;
+};
+
+struct SystemTelemetry {
+  uint64_t proc_available_memory_bytes = 0;
+  uint64_t process_rss_bytes = 0;
+  uint64_t live_ram_bytes = 0;
+  uint64_t live_ssd_bytes = 0;
+  MemoryPressure memory_pressure = MemoryPressure::normal;
+  ThermalState thermal_state = ThermalState::nominal;
+  double nvme_read_gb_s = 0.0;
+  bool has_live_os_telemetry = false;
+};
+
+struct GovernorDecision {
+  KvTier kv_tier = KvTier::fp16;
+  uint32_t fp16_tail_tokens = 64;
+  uint32_t max_video_frames = 256;
+  uint32_t max_video_pixels = 0;  // 0 means model default.
+  bool spill_cold_kv = false;
+  bool drop_cold_kv = false;
+  bool allow_ane_cache = true;
+  DraftMode draft_mode = DraftMode::prompt_lookup;
+  bool admit_new_request = true;
+  uint64_t effective_ram_budget_bytes = std::numeric_limits<uint64_t>::max();
+};
+
+// Samples live OS memory availability, footprint, memory pressure, and thermal state.
+SystemTelemetry sample_system_telemetry();
+
+// Thread-safe dynamic 3-axis governor (Memory <-> Storage <-> Speed).
+// Policy updates and evaluations happen between steps and never invalidate live leases.
+class RuntimeGovernor {
+ public:
+  explicit RuntimeGovernor(LokahiPolicy policy = {},
+                           std::shared_ptr<ByteBudget> ram_budget = {},
+                           std::shared_ptr<ByteBudget> ssd_budget = {});
+
+  LokahiPolicy policy() const;
+  // Updates policy and attempts to apply new RAM/SSD limits to attached ByteBudgets.
+  // Returns false (preserving the prior policy and all live leases) if a budget
+  // reduction would fall below live reservations.
+  bool set_policy(const LokahiPolicy& policy);
+
+  // Updates rolling EWMA of NVMe pread throughput (GB/s).
+  void record_nvme_read(uint64_t bytes, double seconds);
+  double nvme_read_gb_s() const;
+
+  // Deterministic evaluation for a given telemetry snapshot (ideal for testing & simulation).
+  static GovernorDecision evaluate(const LokahiPolicy& policy, const SystemTelemetry& telemetry);
+  GovernorDecision evaluate(const SystemTelemetry& telemetry) const;
+
+  // Samples live OS telemetry + attached ByteBudget counters and evaluates safe between-step actions.
+  GovernorDecision evaluate_live() const;
+
+ private:
+  mutable std::mutex mutex_;
+  LokahiPolicy policy_;
+  std::shared_ptr<ByteBudget> ram_budget_;
+  std::shared_ptr<ByteBudget> ssd_budget_;
+  double nvme_read_gb_s_ = 0.0;
+};
+
+namespace detail {
+ThermalState sample_darwin_thermal_state();
+}  // namespace detail
 
 }  // namespace lokahi

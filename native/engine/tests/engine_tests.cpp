@@ -16,6 +16,7 @@
 #include <unistd.h>
 
 #include "decoder.h"
+#include "governor.h"
 #include "half.h"
 #include "json.h"
 #include "quant.h"
@@ -1642,6 +1643,97 @@ void test_kv_cache_option() {
   EXPECT(f32 == 256.0 * (4.0 * 2 * 24 + 4.0 * 2 * 100 * 4) && f16 == 256.0 * (4.0 * 2 * 24 + 2.0 * 2 * 100 * 4));
 }
 
+void test_dynamic_governor() {
+  constexpr uint64_t kGiB = 1024ull * 1024ull * 1024ull;
+
+  // Live telemetry sampling on macOS should return live OS memory headroom and footprint.
+  const SystemTelemetry live = sample_system_telemetry();
+  EXPECT(live.process_rss_bytes > 0);
+#if defined(__APPLE__)
+  EXPECT(live.has_live_os_telemetry);
+  EXPECT(live.proc_available_memory_bytes > 0);
+#endif
+
+  // Preset & custom policy normalization/validation.
+  const LokahiPolicy speed = LokahiPolicy::from_objective(PolicyObjective::max_speed, 16 * kGiB, 8 * kGiB);
+  EXPECT(std::fabs((speed.w_ram + speed.w_ssd + speed.w_speed) - 1.0f) < 1e-5f);
+  LokahiPolicy bad_custom;
+  bad_custom.objective = PolicyObjective::custom;
+  bad_custom.w_ram = bad_custom.w_ssd = bad_custom.w_speed = 0.0f;
+  EXPECT(throws([&] { (void)bad_custom.normalized(); }));
+  bad_custom.w_ram = -1.0f;
+  EXPECT(throws([&] { (void)bad_custom.normalized(); }));
+
+  // Max speed under comfortable headroom: FP16 KV, wide tail, MTP drafting, full video frames.
+  SystemTelemetry t;
+  t.live_ram_bytes = 2 * kGiB;
+  t.live_ssd_bytes = 0;
+  t.memory_pressure = MemoryPressure::normal;
+  t.thermal_state = ThermalState::nominal;
+  const GovernorDecision d_speed = RuntimeGovernor::evaluate(speed, t);
+  EXPECT(d_speed.kv_tier == KvTier::fp16 && d_speed.fp16_tail_tokens == 128);
+  EXPECT(d_speed.draft_mode == DraftMode::mtp && d_speed.max_video_frames == 256);
+  EXPECT(!d_speed.spill_cold_kv && !d_speed.drop_cold_kv && d_speed.allow_ane_cache && d_speed.admit_new_request);
+
+  // Simulated 16 GB Mac (11 GiB RAM budget): moderate -> warn -> critical pressure transitions.
+  const LokahiPolicy balanced = LokahiPolicy::from_objective(PolicyObjective::balanced, 11 * kGiB, 4 * kGiB);
+  t.live_ram_bytes = 6 * kGiB;  // ~54.5% -> moderate
+  const GovernorDecision d_mod = RuntimeGovernor::evaluate(balanced, t);
+  EXPECT(d_mod.kv_tier == KvTier::tq3_5 && d_mod.max_video_frames == 128 && !d_mod.spill_cold_kv);
+
+  t.live_ram_bytes = 8 * kGiB;  // ~72.7% -> high
+  const GovernorDecision d_high = RuntimeGovernor::evaluate(balanced, t);
+  EXPECT(d_high.kv_tier == KvTier::tq3_5 && d_high.fp16_tail_tokens == 32);
+  EXPECT(d_high.spill_cold_kv && !d_high.drop_cold_kv && d_high.max_video_frames == 64);
+
+  t.live_ram_bytes = 10 * kGiB;  // ~90.9% -> critical with SSD headroom
+  t.memory_pressure = MemoryPressure::critical;
+  const GovernorDecision d_crit = RuntimeGovernor::evaluate(balanced, t);
+  EXPECT(d_crit.kv_tier == KvTier::tq2_5 && d_crit.fp16_tail_tokens == 16);
+  EXPECT(d_crit.spill_cold_kv && !d_crit.drop_cold_kv && d_crit.draft_mode == DraftMode::none);
+  EXPECT(d_crit.max_video_frames == 32 && d_crit.max_video_pixels == 256u * 256u && !d_crit.admit_new_request);
+
+  // Zero SSD budget forbids NVMe spill and persistent ANE caches, dropping cold KV on critical pressure.
+  const LokahiPolicy no_ssd = LokahiPolicy::from_objective(PolicyObjective::balanced, 11 * kGiB, 0);
+  const GovernorDecision d_no_ssd = RuntimeGovernor::evaluate(no_ssd, t);
+  EXPECT(!d_no_ssd.spill_cold_kv && d_no_ssd.drop_cold_kv && !d_no_ssd.allow_ane_cache);
+
+  // Thermal serious routes drafting to ANE when allowed, or disables drafting when ANE cache is forbidden.
+  SystemTelemetry warm;
+  warm.live_ram_bytes = 2 * kGiB;
+  warm.thermal_state = ThermalState::serious;
+  EXPECT(RuntimeGovernor::evaluate(balanced, warm).draft_mode == DraftMode::ane_draft);
+  EXPECT(RuntimeGovernor::evaluate(no_ssd, warm).draft_mode == DraftMode::none);
+  warm.thermal_state = ThermalState::critical;
+  EXPECT(RuntimeGovernor::evaluate(balanced, warm).draft_mode == DraftMode::none);
+
+  // Effective RAM budget respects live OS available memory ceiling.
+  SystemTelemetry os_tight;
+  os_tight.live_ram_bytes = 8 * kGiB;
+  os_tight.proc_available_memory_bytes = 1 * kGiB;
+  os_tight.has_live_os_telemetry = true;
+  const GovernorDecision d_os = RuntimeGovernor::evaluate(balanced, os_tight);
+  EXPECT(d_os.effective_ram_budget_bytes == 9 * kGiB);
+  EXPECT(d_os.kv_tier == KvTier::tq3_5 && d_os.spill_cold_kv);
+
+  // RuntimeGovernor attached to ByteBudgets refuses reductions below live leases without mutating state.
+  auto ram = std::make_shared<ByteBudget>(1024, "ram");
+  auto ssd = std::make_shared<ByteBudget>(1024, "ssd");
+  RuntimeGovernor gov(LokahiPolicy::from_objective(PolicyObjective::balanced, 1024, 1024), ram, ssd);
+  ByteBudget::Lease ram_lease(ram, 512);
+  ByteBudget::Lease ssd_lease(ssd, 256);
+  EXPECT(!gov.set_policy(LokahiPolicy::from_objective(PolicyObjective::min_ram, 256, 1024)));
+  EXPECT(gov.policy().ram_budget_bytes == 1024 && gov.policy().objective == PolicyObjective::balanced);
+  EXPECT(!gov.set_policy(LokahiPolicy::from_objective(PolicyObjective::min_storage, 768, 128)));
+  EXPECT(gov.policy().ram_budget_bytes == 1024 && gov.policy().ssd_budget_bytes == 1024);
+  EXPECT(gov.set_policy(LokahiPolicy::from_objective(PolicyObjective::min_ram, 512, 256)));
+  EXPECT(gov.policy().ram_budget_bytes == 512 && gov.policy().ssd_budget_bytes == 256);
+  gov.record_nvme_read(1000000000ull, 0.25);  // 4.0 GB/s
+  EXPECT(std::fabs(gov.nvme_read_gb_s() - 4.0) < 1e-6);
+  gov.record_nvme_read(1000000000ull, 0.50);  // 2.0 GB/s -> EWMA = 0.7*4 + 0.3*2 = 3.4
+  EXPECT(std::fabs(gov.nvme_read_gb_s() - 3.4) < 1e-6);
+}
+
 int main() {
   test_json();
   test_half();
@@ -1672,6 +1764,7 @@ int main() {
   test_qwen2_vl_config();
   test_qwen2_5_vl_window_order();
   test_qwen3_5_vision_config();
+  test_dynamic_governor();
   if (g_failures) {
     std::fprintf(stderr, "%d expectation(s) failed\n", g_failures);
     return 1;
