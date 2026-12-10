@@ -61,12 +61,12 @@ def tiny(tmp_path_factory):
     return directory, Gemma3Reference.load(directory), Tokenizer.from_file(str(directory / "tokenizer.json"))
 
 
-def _prompt_ids(reference, messages) -> list[int]:
+def _prompt_ids(reference, messages, template=CHATML_TEMPLATE, **flags) -> list[int]:
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
     env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True)
-    text = env.from_string(CHATML_TEMPLATE).render(messages=messages, add_generation_prompt=True, bos_token="",
-                                                   eos_token=EOS_TOKEN)
+    text = env.from_string(template).render(messages=messages, add_generation_prompt=True, bos_token="",
+                                            eos_token=EOS_TOKEN, **flags)
     return reference.encode(text, add_special_tokens=False).ids
 
 
@@ -202,6 +202,64 @@ def test_greedy_request_streams_the_oracle_output(native_cli, tiny, tmp_path):
     assert sum(d["generated_tokens_delta"] for d in deltas) <= len(tokens)
     assert receipt["execution"]["backend"] == "cpu" and receipt["metrics"]["maximum_batch_size"] == 1
     assert receipt["metrics"]["ttft_ms"] is not None and not server.errors
+
+
+@pytest.mark.parametrize("thinking", [None, False, True])
+def test_thinking_setting_applies_to_the_model_template(native_cli, tiny, tmp_path, thinking):
+    from shutil import copytree
+
+    directory, oracle, reference = tiny
+    fixture = tmp_path / "model"
+    copytree(directory, fixture)
+    template = CHATML_TEMPLATE + (
+        "{% if enable_thinking is defined and enable_thinking is false %}Direct answer only.\n{% endif %}"
+    )
+    tokenizer_config = fixture / "tokenizer_config.json"
+    config = json.loads(tokenizer_config.read_text())
+    config["chat_template"] = template
+    tokenizer_config.write_text(json.dumps(config))
+    flags = {} if thinking is None else {"enable_thinking": thinking}
+
+    prompt = _prompt_ids(reference, MESSAGES, template, **flags)
+    tokens = oracle.greedy(prompt, 16)
+    eos = reference.token_to_id(EOS_TOKEN)
+    if eos in tokens:
+        tokens = tokens[: tokens.index(eos) + 1]
+    server = _serve(native_cli, _config(tmp_path / "c.json", fixture, models=[
+        dict(MODEL, directory=str(fixture), **flags),
+    ]), [_start("req-template-thinking")])
+    receipt = server.streams.receipt("req-template-thinking")
+    assert receipt["status"] == "completed", receipt
+    assert receipt["usage"]["prompt_tokens"] == len(prompt)
+    assert receipt["output_text"] == reference.decode(tokens, skip_special_tokens=True)
+
+
+@pytest.mark.parametrize("backend,max_sequences", [("cpu", 1), ("metal", 2)])
+def test_mlx_eos_stops_and_is_excluded_from_usage(native_cli, tiny, tmp_path, backend, max_sequences):
+    from shutil import copytree
+
+    if backend == "metal":
+        _metal_or_skip()
+    directory, _, reference = tiny
+    prompt, tokens, _ = _expected_greedy(tiny, 16)
+    model_eos = reference.token_to_id(EOS_TOKEN)
+    end = next(i for i, token in enumerate(tokens) if i > 0 and token != model_eos
+               and token not in tokens[:i] and reference.id_to_token(token) is not None)
+    fixture = tmp_path / "model"
+    copytree(directory, fixture)
+    tokenizer_config = fixture / "tokenizer_config.json"
+    config = json.loads(tokenizer_config.read_text())
+    config["eos_token"] = reference.id_to_token(tokens[end])
+    tokenizer_config.write_text(json.dumps(config))
+
+    settings = _config(tmp_path / "c.json", fixture, backend=backend, max_sequences=max_sequences,
+                       models=[dict(MODEL, directory=str(fixture), match_mlx_eos=True)])
+    server = _serve(native_cli, settings, [_start("req-mlx-eos")])
+    receipt = server.streams.receipt("req-mlx-eos")
+    assert receipt["status"] == "completed" and receipt["finish_reason"] == "stop", receipt
+    assert receipt["output_text"] == reference.decode(tokens[:end], skip_special_tokens=True)
+    assert receipt["usage"] == {"prompt_tokens": len(prompt), "completion_tokens": end,
+                                "total_tokens": len(prompt) + end}
 
 
 def test_service_config_sets_the_kv_cache(native_cli, tiny, tmp_path):
@@ -672,6 +730,7 @@ def lib(native_cli):
 
 
 def test_c_abi_service_streams_and_frees_with_receipts(lib, tiny, tmp_path):
+    assert lib.lokahi_service_mlx_policy_version() == 1
     directory = tiny[0]
     _, _, text = _expected_greedy(tiny, 16)
     config = _config(tmp_path / "c.json", directory, text_flush_ms=0).read_bytes()

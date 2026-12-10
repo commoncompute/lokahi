@@ -39,6 +39,8 @@ struct ServiceModel {
   std::string artifact_digest;
   std::string adapter_id;  // empty accepts any
   std::string directory;   // Hugging Face snapshot (config, safetensors, tokenizer, chat template)
+  std::optional<bool> enable_thinking;  // omitted leaves the snapshot's template default
+  bool match_mlx_eos = false;           // honor tokenizer EOS and omit terminal EOS from completion usage
 };
 
 struct ServiceOptions {
@@ -63,7 +65,8 @@ struct ServiceOptions {
   std::string runtime_revision;  // 64 hex; when set, requests for another revision are rejected
   Tuning tuning;                 // LoadOptions::tuning
 
-  // {"models": [{"id", "revision", "artifact_digest", "adapter_id"?, "directory"}],
+  // {"models": [{"id", "revision", "artifact_digest", "adapter_id"?, "directory",
+  //              "enable_thinking"?, "match_mlx_eos"?}],
   //  "backend"?, "max_context"?, "kv_cache"?, "kv_page_layout"?, "kv_center_keys"?, "kv_orthogonal_sketch"?, "kv_fp16_tail"?,
   //  "kv_fp16_layers"?, "prefill_f32_inputs"?, "queue_limit"?, "max_sequences"?, "text_flush_ms"?,
   //  "runtime_revision"?, "tuning"? (an object of Tuning's fields)}
