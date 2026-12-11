@@ -41,13 +41,21 @@ class MappedFile {
 
   const uint8_t* data() const { return data_; }
   size_t size() const { return size_; }
+  size_t mapped_size() const { return mapped_size_; }
   const std::string& path() const { return path_; }
+
+  bool contains_range(const void* ptr, size_t nbytes) const {
+    const auto* p = static_cast<const uint8_t*>(ptr);
+    return data_ != nullptr && p >= data_ && nbytes <= size_ && p <= data_ + (size_ - nbytes);
+  }
+  void release_lease() noexcept { mapping_ = {}; }
 
  private:
   std::string path_;
   ByteBudget::Lease mapping_;
   uint8_t* data_ = nullptr;
   size_t size_ = 0;
+  size_t mapped_size_ = 0;
 };
 
 class Checkpoint {
@@ -59,6 +67,7 @@ class Checkpoint {
   const TensorView& get(const std::string& name) const;
   bool contains(const std::string& name) const { return find(name) != nullptr; }
   const std::map<std::string, TensorView>& tensors() const { return tensors_; }
+  const std::vector<std::shared_ptr<MappedFile>>& files() const { return files_; }
   size_t total_bytes() const;
 
  private:

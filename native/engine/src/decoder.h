@@ -329,6 +329,9 @@ struct DecoderWeights {
   // `draft_model`: a qwen3_5_mtp drafter directory whose head to load.
   static std::shared_ptr<DecoderWeights> load(const std::string& directory, const std::string& draft_model = "");
   size_t matrix_bytes() const;
+  // Drops mapped checkpoint handles and host norm vectors after a GPU backend
+  // has uploaded or zero-copy-aliased all weights, keeping shape/quant metadata.
+  void release_host_backing();
   // Whether any matrix other than an expert is MXFP4: the Metal kernels read
   // MXFP4 only for experts so far.
   bool dense_mxfp4() const;

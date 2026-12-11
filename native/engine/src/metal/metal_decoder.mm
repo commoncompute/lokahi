@@ -40,7 +40,36 @@
 @implementation LokahiBufferReservation
 @end
 
+@interface LokahiMappedFileOwner : NSObject {
+ @public
+  std::shared_ptr<lokahi::MappedFile> file;
+}
+@end
+
+@implementation LokahiMappedFileOwner
+@end
+
 namespace lokahi {
+
+MetalDeviceProfile query_metal_device_profile(id<MTLDevice> device) {
+  MetalDeviceProfile p;
+  p.gpu_cores = gpu_core_count();
+  p.apple_family = 7;
+  if (device != nil) {
+    // MTLGPUFamilyApple7 = 1007 (M1) through Apple11 = 1011 (M6 2nm N2).
+    // Querying numerically keeps builds compatible with older macOS SDK headers
+    // while detecting M5/M6 capabilities at runtime.
+    for (int fam = 7; fam <= 12; ++fam) {
+      if ([device supportsFamily:static_cast<MTLGPUFamily>(1000 + fam)]) {
+        p.apple_family = fam;
+      }
+    }
+  }
+  p.has_dynamic_caching = p.apple_family >= 9;
+  p.supports_bfloat_mma = p.apple_family >= 9;
+  p.has_gpu_neural_accelerators = p.apple_family >= 10;
+  return p;
+}
 
 id<MTLBuffer> allocate_metal_buffer(id<MTLDevice> device, size_t bytes, MTLResourceOptions options) {
   const auto& account = inference_budget();
@@ -202,17 +231,24 @@ struct UploadedWeightRegions {
   size_t allocation_bytes = 0;
 };
 
-// Packs read-only host regions into a few large GPU buffers.
+// Packs read-only host regions into a few large GPU buffers, or wraps 16-byte-
+// aligned MappedFile shards zero-copy in unified memory via newBufferWithBytesNoCopy:.
 class WeightArena {
  public:
   explicit WeightArena(id<MTLDevice> device) : device_(device) {}
+
+  void register_mapped_files(const std::vector<std::shared_ptr<MappedFile>>& files) {
+    for (const auto& f : files) {
+      if (f && f->data() != nullptr && f->mapped_size() > 0) mapped_files_.push_back(f);
+    }
+  }
 
   size_t add(const void* data, size_t bytes) {
     items_.push_back({data, bytes, {}});
     return items_.size() - 1;
   }
 
-  void finalize(UploadedWeightRegions* shared) {
+  void finalize(UploadedWeightRegions* shared, bool exclusive_owner) {
     if (shared && !shared->regions.empty()) {
       LK_CHECK(shared->device == device_ && shared->regions.size() == items_.size(),
                "metal: incompatible shared weight arena");
@@ -228,12 +264,74 @@ class WeightArena {
       return;
     }
     const size_t limit = std::min<size_t>(static_cast<size_t>([device_ maxBufferLength]), size_t(1) << 32);
+
+    // Zero-copy eligibility per MappedFile: every item referencing that shard must
+    // sit on a 16-byte boundary (required by Metal uint4/float4 device loads) and
+    // the shard must fit within a single MTLBuffer.
+    std::vector<bool> file_seen(mapped_files_.size(), false);
+    std::vector<bool> file_all_aligned(mapped_files_.size(), true);
+    std::vector<int> item_file(items_.size(), -1);
+    for (size_t idx = 0; idx < items_.size(); ++idx) {
+      const auto& item = items_[idx];
+      if (item.bytes == 0) continue;
+      for (size_t f = 0; f < mapped_files_.size(); ++f) {
+        if (mapped_files_[f]->contains_range(item.data, item.bytes)) {
+          item_file[idx] = static_cast<int>(f);
+          file_seen[f] = true;
+          if ((reinterpret_cast<uintptr_t>(item.data) & 15u) != 0 || mapped_files_[f]->mapped_size() > limit) {
+            file_all_aligned[f] = false;
+          }
+          break;
+        }
+      }
+    }
+
+    std::vector<id<MTLBuffer>> zero_copy_buffers(mapped_files_.size(), nil);
+    for (size_t f = 0; f < mapped_files_.size(); ++f) {
+      if (!file_seen[f]) continue;
+      if (file_all_aligned[f]) {
+        const auto& mf = mapped_files_[f];
+        id<MTLBuffer> zbuf = [device_ newBufferWithBytesNoCopy:const_cast<uint8_t*>(mf->data())
+                                                        length:mf->mapped_size()
+                                                       options:MTLResourceStorageModeShared |
+                                                               MTLResourceHazardTrackingModeUntracked
+                                                   deallocator:nil];
+        if (zbuf != nil) {
+          auto* owner = [LokahiMappedFileOwner new];
+          owner->file = mf;
+          static char mapped_owner_key;
+          objc_setAssociatedObject(zbuf, &mapped_owner_key, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+          zero_copy_buffers[f] = zbuf;
+          buffers_.push_back(zbuf);
+          bytes_ += mf->mapped_size();
+          continue;
+        }
+      }
+      // Shard will be copied into aligned MTLBuffers below. If this decoder
+      // exclusively owns the loaded weights, release the shard's ByteBudget lease
+      // now so inference_budget() never double-charges 2x weight bytes during load.
+      if (exclusive_owner) mapped_files_[f]->release_lease();
+    }
+
+    std::vector<size_t> to_copy;
+    to_copy.reserve(items_.size());
+    for (size_t idx = 0; idx < items_.size(); ++idx) {
+      const int f = item_file[idx];
+      if (f >= 0 && zero_copy_buffers[static_cast<size_t>(f)] != nil) {
+        const auto& mf = mapped_files_[static_cast<size_t>(f)];
+        const auto off = static_cast<NSUInteger>(static_cast<const uint8_t*>(items_[idx].data) - mf->data());
+        items_[idx].ref = {zero_copy_buffers[static_cast<size_t>(f)], off};
+      } else {
+        to_copy.push_back(idx);
+      }
+    }
+
     size_t i = 0;
-    while (i < items_.size()) {
+    while (i < to_copy.size()) {
       size_t total = 0;
       size_t j = i;
-      while (j < items_.size() && total + align_up(items_[j].bytes, 256) <= limit) {
-        total += align_up(items_[j].bytes, 256);
+      while (j < to_copy.size() && total + align_up(items_[to_copy[j]].bytes, 256) <= limit) {
+        total += align_up(items_[to_copy[j]].bytes, 256);
         ++j;
       }
       LK_CHECK(j > i, "metal: tensor exceeds maxBufferLength");
@@ -243,9 +341,10 @@ class WeightArena {
       uint8_t* base = static_cast<uint8_t*>([buffer contents]);
       size_t offset = 0;
       for (size_t k = i; k < j; ++k) {
-        std::memcpy(base + offset, items_[k].data, items_[k].bytes);
-        items_[k].ref = {buffer, offset};
-        offset += align_up(items_[k].bytes, 256);
+        auto& item = items_[to_copy[k]];
+        if (item.bytes > 0) std::memcpy(base + offset, item.data, item.bytes);
+        item.ref = {buffer, offset};
+        offset += align_up(item.bytes, 256);
       }
       buffers_.push_back(buffer);
       bytes_ += total;
@@ -268,6 +367,7 @@ class WeightArena {
     BufRef ref;
   };
   id<MTLDevice> device_;
+  std::vector<std::shared_ptr<MappedFile>> mapped_files_;
   std::vector<Item> items_;
   std::vector<id<MTLBuffer>> buffers_;
   size_t bytes_ = 0;
@@ -370,11 +470,15 @@ class DecoderMetal final : public Model {
       device_ = shared && shared->device ? shared->device : MTLCreateSystemDefaultDevice();
       LK_CHECK(device_ != nil, "metal: no Metal device");
       queue_ = [device_ newCommandQueue];
-      gpu_cores_ = gpu_core_count();
+      profile_ = query_metal_device_profile(device_);
+      gpu_cores_ = profile_.gpu_cores;
       library_ = compile_kernels(device_);
       check_fragment_layout(device_, queue_, library_);
       validate();
       upload(shared);
+      if (shared == nullptr && w_.use_count() == 1) {
+        w_->release_host_backing();
+      }
       if (uses_paged_kv(kv_mode_)) {
         if (sequences_ > 1) paged_slot_info_.resize(static_cast<size_t>(sequences_));
         retain_hybrid_prefix_ = options.reuse_paged_prefix && c_.has_linear();
@@ -1024,6 +1128,8 @@ class DecoderMetal final : public Model {
 
   void upload(UploadedWeightRegions* shared) {
     WeightArena arena(device_);
+    if (w_->checkpoint) arena.register_mapped_files(w_->checkpoint->files());
+    if (w_->mtp && w_->mtp->checkpoint) arena.register_mapped_files(w_->mtp->checkpoint->files());
     std::vector<std::pair<GpuLinear*, std::array<size_t, 3>>> linear_fix;
     std::vector<std::pair<BufRef*, size_t>> vector_fix;
     auto add_vector = [&](std::span<const float> v, BufRef* target) {
@@ -1185,7 +1291,7 @@ class DecoderMetal final : public Model {
       add_vector(w_->mtp->hidden_norm, &mtp_hidden_norm_);
       add_vector(w_->mtp->final_norm, &mtp_final_norm_);
     }
-    arena.finalize(shared);
+    arena.finalize(shared, shared == nullptr && w_.use_count() == 1);
     staged_.clear();  // the arena has copied the staged expert stacks
     for (auto& [target, ids] : expert_fix_) {
       target->words = arena.get(ids[0]);
@@ -3258,7 +3364,8 @@ class DecoderMetal final : public Model {
   id<MTLCommandQueue> queue_ = nil;
   id<MTLLibrary> library_ = nil;
   const Tuning tuning_;  // dispatch thresholds (LoadOptions::tuning)
-  int gpu_cores_ = 8;   // gpu_core_count(), for sizing decode attention
+  MetalDeviceProfile profile_;
+  int gpu_cores_ = 8;   // profile_.gpu_cores, for sizing decode attention
   std::map<std::string, id<MTLComputePipelineState>> pipelines_;
 
   GpuLinear embed_, lm_head_, embed_per_layer_, per_layer_model_proj_;

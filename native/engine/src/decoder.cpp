@@ -1570,6 +1570,48 @@ size_t DecoderWeights::matrix_bytes() const {
   return total;
 }
 
+void DecoderWeights::release_host_backing() {
+  checkpoint.reset();
+  final_norm = {};
+  per_layer_proj_norm = {};
+  for (auto& l : layers) {
+    l.attn_norm = {};
+    l.attn_post_norm = {};
+    l.mlp_norm = {};
+    l.mlp_post_norm = {};
+    l.q_norm = {};
+    l.k_norm = {};
+    l.q_bias = {};
+    l.k_bias = {};
+    l.v_bias = {};
+    l.o_bias = {};
+    l.sinks = {};
+    l.router_bias = {};
+    l.expert_gate_bias = {};
+    l.expert_up_bias = {};
+    l.expert_down_bias = {};
+    l.router_correction = {};
+    l.router_input_scale = {};
+    l.per_expert_scale = {};
+    l.mlp_post_norm_1 = {};
+    l.expert_norm = {};
+    l.expert_post_norm = {};
+    l.q_a_norm = {};
+    l.kv_a_norm = {};
+    l.conv = {};
+    l.decay_rate = {};
+    l.dt_bias = {};
+    l.linear_norm = {};
+    l.per_layer_norm = {};
+  }
+  if (mtp) {
+    mtp->checkpoint.reset();
+    mtp->embedding_norm = {};
+    mtp->hidden_norm = {};
+    mtp->final_norm = {};
+  }
+}
+
 bool DecoderWeights::dense_mxfp4() const {
   if (embed.quant.mxfp4() || lm_head.quant.mxfp4() || embed_per_layer.quant.mxfp4() ||
       per_layer_model_proj.quant.mxfp4()) {

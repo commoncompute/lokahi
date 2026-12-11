@@ -89,24 +89,32 @@ MappedFile::MappedFile(const std::string& path) : path_(path) {
   }
   size_ = static_cast<size_t>(st.st_size);
   if (size_ > 0) {
+    mapped_size_ = page_aligned_bytes(size_);
     try {
-      mapping_ = ByteBudget::Lease(inference_budget(), page_aligned_bytes(size_));
+      mapping_ = ByteBudget::Lease(inference_budget(), mapped_size_);
     } catch (...) {
       ::close(fd);
       throw;
     }
-    void* mapped = ::mmap(nullptr, size_, PROT_READ, MAP_PRIVATE, fd, 0);
+    // Map copy-on-write with PROT_READ | PROT_WRITE over the O_RDONLY fd so
+    // Metal's newBufferWithBytesNoCopy: can pin/wire aligned regions directly
+    // in unified memory without modifying the file or dirtying pages.
+    void* mapped = ::mmap(nullptr, mapped_size_, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+    if (mapped == MAP_FAILED) {
+      mapped = ::mmap(nullptr, mapped_size_, PROT_READ, MAP_PRIVATE, fd, 0);
+    }
     if (mapped == MAP_FAILED) {
       ::close(fd);
       fail("cannot mmap " + path + ": " + std::strerror(errno));
     }
+    ::madvise(mapped, mapped_size_, MADV_SEQUENTIAL);
     data_ = static_cast<uint8_t*>(mapped);
   }
   ::close(fd);
 }
 
 MappedFile::~MappedFile() {
-  if (data_ != nullptr) ::munmap(data_, size_);
+  if (data_ != nullptr) ::munmap(data_, mapped_size_);
 }
 
 std::string read_text_file(const std::string& path) {

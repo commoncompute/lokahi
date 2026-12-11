@@ -6,9 +6,12 @@
 
 #include <string>
 
+#include "metal/gpu_cores.h"
+
 namespace lokahi {
 
 std::string ns_error(NSError* error);
+MetalDeviceProfile query_metal_device_profile(id<MTLDevice> device);
 
 // Reserve owned buffers before creation; release after the last Metal
 // command or owner drops the buffer. No-copy views use the source's lease.

@@ -112,7 +112,7 @@ def write_safetensors(
         chunks.append(raw)
         offset += len(raw)
     encoded = json.dumps(header, separators=(",", ":")).encode("utf-8")
-    encoded += b" " * ((-len(encoded)) % 8)
+    encoded += b" " * (-(8 + len(encoded)) % 16)
     with open(path, "wb") as handle:
         handle.write(struct.pack("<Q", len(encoded)))
         handle.write(encoded)

@@ -15,6 +15,12 @@ typedef NSUInteger MTLResourceUsage;
 enum { MTLResourceUsageRead = 1 };
 typedef NSUInteger MTLArgumentBuffersTier;
 enum { MTLArgumentBuffersTier2 = 1 };
+typedef NSInteger MTLGPUFamily;
+enum {
+  MTLGPUFamilyApple7 = 1007,
+  MTLGPUFamilyApple8 = 1008,
+  MTLGPUFamilyApple9 = 1009,
+};
 @protocol MTLResource
 @end
 @protocol MTLBuffer <MTLResource>
@@ -36,8 +42,15 @@ enum { MTLArgumentBuffersTier2 = 1 };
 - (void)useResources:(const id<MTLResource>*)resources count:(NSUInteger)count usage:(MTLResourceUsage)usage;
 - (void)endEncoding;
 @end
+@protocol MTLBlitCommandEncoder
+- (void)copyFromBuffer:(id<MTLBuffer>)sourceBuffer sourceOffset:(NSUInteger)sourceOffset
+              toBuffer:(id<MTLBuffer>)destinationBuffer destinationOffset:(NSUInteger)destinationOffset
+                  size:(NSUInteger)size;
+- (void)endEncoding;
+@end
 @protocol MTLCommandBuffer
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder;
+- (id<MTLBlitCommandEncoder>)blitCommandEncoder;
 - (void)commit;
 - (void)waitUntilCompleted;
 - (MTLCommandBufferStatus)status;
@@ -72,6 +85,7 @@ enum MTLMathMode { MTLMathModeSafe };
 - (NSUInteger)maxBufferLength;
 - (MTLArgumentBuffersTier)argumentBuffersSupport;
 - (BOOL)hasUnifiedMemory;
+- (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily;
 - (NSString*)name;
 @end
 id<MTLDevice> MTLCreateSystemDefaultDevice(void);

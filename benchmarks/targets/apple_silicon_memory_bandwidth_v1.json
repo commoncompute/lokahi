@@ -21,6 +21,10 @@
     {"chip": "Apple M4 Pro", "gb_per_second": 273},
     {"chip": "Apple M4 Max", "gpu_cores": 32, "gb_per_second": 410},
     {"chip": "Apple M4 Max", "gpu_cores": 40, "gb_per_second": 546},
-    {"chip": "Apple M5", "gb_per_second": 153}
+    {"chip": "Apple M5", "gb_per_second": 153},
+    {"chip": "Apple M5 Pro", "gb_per_second": 307},
+    {"chip": "Apple M5 Max", "gpu_cores": 32, "gb_per_second": 460},
+    {"chip": "Apple M5 Max", "gpu_cores": 40, "gb_per_second": 614},
+    {"chip": "Apple M6", "gpu_cores": 12, "gb_per_second": 170}
   ]
 }
