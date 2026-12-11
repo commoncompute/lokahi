@@ -206,6 +206,7 @@ struct CapacitySnapshot {
   uint64_t incoming_new_tokens = 0;
   uint64_t incoming_max_output_tokens = 0;
   uint64_t internal_ssd_free_bytes = std::numeric_limits<uint64_t>::max();
+  uint64_t internal_ssd_reserve_bytes = 40ull * 1024ull * 1024ull * 1024ull;
 };
 
 // Dynamic 3-tier capacity plan (N_active / Warm RAM / Cold NVMe) computed between steps.

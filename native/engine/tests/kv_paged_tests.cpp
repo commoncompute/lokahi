@@ -1190,6 +1190,66 @@ void test_channel_rounding_boundary() {
   }
 }
 
+void test_snapshot_serialize_and_truncate() {
+  constexpr size_t width = 64;
+  const std::array layers = {PagedKvLayer{2, width}};
+  const auto query = fixture(width, 13, 3);
+  const auto tokens = ids(160);
+
+  // 1. FP16 paged KV: full restore (sealed pages + partial tail) and mid-page truncation.
+  {
+    PagedKvCache src_cache(layers, {.max_staged = 160, .scalar_bits = 0});
+    auto src = src_cache.lookup({});
+    for (size_t i = 0; i < 150; ++i) src.stage(tokens[i], kv_fixture(width * 2, i));
+    src.accept(150);
+    expect(src.committed() == 150 && src.pages() == 3 && src.partial_tokens() == 18, "unexpected fp16 page layout");
+    const auto blob = src.serialize_snapshot();
+
+    PagedKvCache dst_cache(layers, {.max_staged = 160, .scalar_bits = 0});
+    auto full = dst_cache.deserialize_snapshot(blob, std::span(tokens).first(150));
+    expect(full.committed() == 150 && full.pages() == 3 && full.partial_tokens() == 18 && !full.shareable(),
+           "fp16 full snapshot restore mismatch");
+    expect(full.attend(0, 1, query, 0, 150) == src.attend(0, 1, query, 0, 150),
+           "fp16 full snapshot attention mismatch");
+
+    // Mid-page truncation at 40 tokens (4 sink + 36 partial rows from page 1) + continuation to 75 tokens.
+    auto trunc = dst_cache.deserialize_snapshot(blob, std::span(tokens).first(40));
+    expect(trunc.committed() == 40 && trunc.pages() == 1 && trunc.partial_tokens() == 36,
+           "fp16 mid-page truncation layout mismatch");
+    expect(trunc.attend(0, 0, query, 0, 40) == src.attend(0, 0, query, 0, 40),
+           "fp16 truncated snapshot attention mismatch");
+    for (size_t i = 40; i < 75; ++i) trunc.stage(tokens[i], kv_fixture(width * 2, i));
+    trunc.accept(35);
+    expect(trunc.committed() == 75 && trunc.attend(0, 1, query, 0, 75) == src.attend(0, 1, query, 0, 75),
+           "fp16 post-restore continuation mismatch");
+  }
+
+  // 2. TurboQuant tq3_5: compressed cold pages + FP16 tail + partial rows, plus hot-tail truncation guard.
+  {
+    const PagedKvOptions tq_opts{.fp16_tail = 32, .max_staged = 160, .scalar_bits = 3, .seed = 19, .center_keys = true};
+    PagedKvCache src_cache(layers, tq_opts);
+    auto src = src_cache.lookup({});
+    for (size_t i = 0; i < 150; ++i) src.stage(tokens[i], kv_fixture(width * 2, i));
+    src.accept(150);
+    expect(src.packed_pages() > 0 && src.partial_tokens() == 18, "tq3_5 source did not pack cold pages");
+    const auto blob = src.serialize_snapshot();
+
+    PagedKvCache dst_cache(layers, tq_opts);
+    auto full = dst_cache.deserialize_snapshot(blob, std::span(tokens).first(150));
+    expect(full.committed() == 150 && full.packed_pages() == src.packed_pages(), "tq3_5 full restore mismatch");
+    expect(full.attend(0, 0, query, 0, 150) == src.attend(0, 0, query, 0, 150), "tq3_5 full attention mismatch");
+
+    // Truncating inside the FP16 tail (140 >= last_compressed_end(68) + fp16_tail(32)) preserves 140 tokens.
+    auto hot_trunc = dst_cache.deserialize_snapshot(blob, std::span(tokens).first(140));
+    expect(hot_trunc.committed() == 140, "tq3_5 hot-tail truncation should preserve 140 tokens");
+
+    // Truncating into the already-compressed region (50 < 68 + 32) safely clamps to sink_tokens (4).
+    auto cold_clamp = dst_cache.deserialize_snapshot(blob, std::span(tokens).first(50));
+    expect(cold_clamp.committed() == PagedKvCache::sink_tokens && cold_clamp.packed_pages() == 0,
+           "tq3_5 cold-region truncation did not clamp to sink");
+  }
+}
+
 void emit_fixture(bool centered, bool orthogonal = false) {
   std::cout << std::setprecision(17) << "{\"rows\":[";
   bool first = true;
@@ -1306,6 +1366,7 @@ int main(int argc, char** argv) {
       test_retained_partial(32);
       test_retained_partial(65);
       test_fp16_layer_in_cold_page();
+      test_snapshot_serialize_and_truncate();
       std::cout << "lokahi_kv_paged_tests: all passed\n";
     }
   } catch (const std::exception& error) {

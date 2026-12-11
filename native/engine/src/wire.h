@@ -70,6 +70,8 @@ struct Start {
   Objective objective;
   Memory memory;
   std::string deployment_mode;
+  std::optional<std::string> cache_namespace;
+  std::optional<std::string> conversation_id;
 };
 
 struct Control {

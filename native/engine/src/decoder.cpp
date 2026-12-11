@@ -1659,6 +1659,81 @@ PagedKvOptions paged_kv_options(const LoadOptions& load, size_t max_context, siz
 
 bool uses_paged_kv(const std::string& mode) { return paged_kv_bits(mode) >= 0; }
 
+namespace {
+
+template <typename T>
+void append_cs_pod(std::vector<std::byte>& out, const T& value) {
+  const size_t at = out.size();
+  out.resize(at + sizeof(T));
+  std::memcpy(out.data() + at, &value, sizeof(T));
+}
+
+template <typename T>
+T read_cs_pod(std::span<const std::byte> blob, size_t& offset) {
+  LK_CHECK(offset <= blob.size() && blob.size() - offset >= sizeof(T), "truncated conversation snapshot");
+  T value{};
+  std::memcpy(&value, blob.data() + offset, sizeof(T));
+  offset += sizeof(T);
+  return value;
+}
+
+}  // namespace
+
+std::vector<std::byte> pack_conversation_state(size_t position, bool has_linear,
+                                               std::span<const std::byte> kv_blob,
+                                               std::span<const std::span<const std::byte>> recurrent) {
+  size_t total = 4 + sizeof(uint32_t) + sizeof(uint64_t) + 2 * sizeof(uint32_t) + sizeof(uint64_t) + kv_blob.size();
+  for (const auto& bank : recurrent) total += sizeof(uint64_t) + bank.size();
+  std::vector<std::byte> out;
+  out.reserve(total);
+  const std::array<char, 4> magic{'L', 'K', 'C', 'S'};
+  append_cs_pod(out, magic);
+  append_cs_pod<uint32_t>(out, 1u);
+  append_cs_pod<uint64_t>(out, static_cast<uint64_t>(position));
+  append_cs_pod<uint32_t>(out, has_linear ? 1u : 0u);
+  append_cs_pod<uint32_t>(out, static_cast<uint32_t>(recurrent.size()));
+  append_cs_pod<uint64_t>(out, static_cast<uint64_t>(kv_blob.size()));
+  if (!kv_blob.empty()) {
+    const size_t at = out.size();
+    out.resize(at + kv_blob.size());
+    std::memcpy(out.data() + at, kv_blob.data(), kv_blob.size());
+  }
+  for (const auto& bank : recurrent) {
+    append_cs_pod<uint64_t>(out, static_cast<uint64_t>(bank.size()));
+    if (!bank.empty()) {
+      const size_t at = out.size();
+      out.resize(at + bank.size());
+      std::memcpy(out.data() + at, bank.data(), bank.size());
+    }
+  }
+  return out;
+}
+
+UnpackedConversationState unpack_conversation_state(std::span<const std::byte> blob) {
+  size_t offset = 0;
+  const auto magic = read_cs_pod<std::array<char, 4>>(blob, offset);
+  LK_CHECK((magic == std::array<char, 4>{'L', 'K', 'C', 'S'}), "invalid conversation snapshot magic");
+  const uint32_t version = read_cs_pod<uint32_t>(blob, offset);
+  LK_CHECK(version == 1u, "unsupported conversation snapshot version");
+  UnpackedConversationState out;
+  out.position = static_cast<size_t>(read_cs_pod<uint64_t>(blob, offset));
+  out.has_linear = read_cs_pod<uint32_t>(blob, offset) != 0u;
+  const uint32_t num_banks = read_cs_pod<uint32_t>(blob, offset);
+  const auto kv_bytes = static_cast<size_t>(read_cs_pod<uint64_t>(blob, offset));
+  LK_CHECK(blob.size() - offset >= kv_bytes, "truncated KV payload in conversation snapshot");
+  out.kv_blob = blob.subspan(offset, kv_bytes);
+  offset += kv_bytes;
+  out.recurrent.reserve(num_banks);
+  for (uint32_t i = 0; i < num_banks; ++i) {
+    const auto bank_bytes = static_cast<size_t>(read_cs_pod<uint64_t>(blob, offset));
+    LK_CHECK(blob.size() - offset >= bank_bytes, "truncated recurrent payload in conversation snapshot");
+    out.recurrent.push_back(blob.subspan(offset, bank_bytes));
+    offset += bank_bytes;
+  }
+  LK_CHECK(offset == blob.size(), "trailing bytes in conversation snapshot");
+  return out;
+}
+
 std::vector<PagedKvLayer> paged_kv_layers(const DecoderConfig& c, int fp16_layers, std::vector<size_t>& slots) {
   std::vector<PagedKvLayer> layers;
   slots.assign(c.num_layers, std::numeric_limits<size_t>::max());
@@ -1946,6 +2021,63 @@ class DecoderCpu final : public Model {
     delta_state_.swap(delta);
     position_ = static_cast<int>(tokens);
     reused_prefix_tokens_ = position_;
+  }
+  bool supports_conversation_snapshot() const override { return paged_seq_.has_value() && !mtp_on_; }
+  bool is_hybrid_recurrent() const override { return c_.has_linear(); }
+  std::vector<std::byte> export_conversation_state() const override {
+    LK_CHECK(paged_seq_ && !mtp_on_ && !verify_n_ && injection_.empty() && active_.empty() && !rope_offset_,
+             "conversation snapshot requires an idle paged text model");
+    const std::vector<std::byte> kv = paged_seq_->serialize_snapshot();
+    std::vector<std::span<const std::byte>> recurrent;
+    for (int l = 0; l < c_.num_layers; ++l) {
+      if (!c_.is_linear(l)) continue;
+      const auto idx = static_cast<size_t>(l);
+      if (!conv_state_[idx].empty()) recurrent.push_back(std::as_bytes(std::span(conv_state_[idx])));
+      recurrent.push_back(std::as_bytes(std::span(delta_state_[idx])));
+    }
+    return pack_conversation_state(static_cast<size_t>(position_), c_.has_linear(), kv, recurrent);
+  }
+  int restore_conversation_state(std::span<const int32_t> max_prefix, std::span<const std::byte> blob) override {
+    LK_CHECK(paged_cache_ && paged_seq_ && !mtp_on_ && position_ == 0 && !verify_n_ && injection_.empty(),
+             "conversation restore requires an empty paged text model");
+    if (max_prefix.empty()) return 0;
+    validate_tokens(max_prefix.data(), static_cast<int>(max_prefix.size()));
+    const UnpackedConversationState state = unpack_conversation_state(blob);
+    LK_CHECK(state.has_linear == c_.has_linear(), "conversation snapshot hybrid architecture mismatch");
+    if (state.position == 0) return 0;
+    if (c_.has_linear() && max_prefix.size() < state.position) return 0;
+    decltype(conv_state_) conv(conv_state_.size()), delta(delta_state_.size());
+    size_t bank_idx = 0;
+    auto load_bank = [&](const InferenceVector<float>& live, InferenceVector<float>& dst) {
+      if (live.empty()) return;
+      LK_CHECK(bank_idx < state.recurrent.size(), "incomplete recurrent banks in conversation snapshot");
+      const auto src = state.recurrent[bank_idx++];
+      LK_CHECK(src.size() == live.size() * sizeof(float), "recurrent bank size mismatch in conversation snapshot");
+      dst.resize(live.size());
+      std::memcpy(dst.data(), src.data(), src.size());
+    };
+    for (int l = 0; l < c_.num_layers; ++l) {
+      if (!c_.is_linear(l)) continue;
+      const auto idx = static_cast<size_t>(l);
+      load_bank(conv_state_[idx], conv[idx]);
+      load_bank(delta_state_[idx], delta[idx]);
+    }
+    LK_CHECK(bank_idx == state.recurrent.size(), "unexpected recurrent banks in conversation snapshot");
+    auto restored_kv = paged_cache_->deserialize_snapshot(state.kv_blob, max_prefix);
+    if (c_.has_linear() && restored_kv.committed() != state.position) return 0;
+    const int restored = static_cast<int>(restored_kv.committed());
+    paged_seq_.emplace(std::move(restored_kv));
+    if (c_.has_linear()) {
+      for (int l = 0; l < c_.num_layers; ++l) {
+        if (!c_.is_linear(l)) continue;
+        const auto idx = static_cast<size_t>(l);
+        conv_state_[idx].swap(conv[idx]);
+        delta_state_[idx].swap(delta[idx]);
+      }
+    }
+    position_ = restored;
+    reused_prefix_tokens_ = restored;
+    return restored;
   }
   void set_kv_budget(KvBudgetResource resource, size_t bytes) override {
     LK_CHECK(paged_cache_, "KV budgets require a paged cache");

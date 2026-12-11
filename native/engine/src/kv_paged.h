@@ -141,6 +141,9 @@ class PagedKvCache {
     // Benchmark checkpoints cover sealed text pages. The caller binds the
     // ordered digests to the exact model, options, runtime and prompt prefix.
     std::vector<KvPageView> sealed_text_pages() const;
+    // Arbitrary-position conversation snapshot covering all sealed pages
+    // (FP16 or packed TurboQuant) plus any private partial tail rows.
+    std::vector<std::byte> serialize_snapshot() const;
 
     // Flat FP16 row in layer/head order, K then V per head. Layer aliases
     // contribute no rows and value aliases contribute only K.
@@ -198,6 +201,7 @@ class PagedKvCache {
   // from this cache to copy matching FP16 rows into a private partial block.
   Sequence lookup(std::span<const int32_t> input, const Sequence* retained = nullptr) const;
   Sequence load_sealed_pages(size_t tokens, std::span<const std::string> digests, const KvSpillStore& store) const;
+  Sequence deserialize_snapshot(std::span<const std::byte> blob, std::span<const int32_t> prefix_tokens) const;
 
  private:
   std::shared_ptr<Index> index_;

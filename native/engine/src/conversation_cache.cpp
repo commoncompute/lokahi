@@ -376,19 +376,23 @@ void ConversationCache::erase_entry_locked(std::list<Entry>::iterator it) noexce
 }
 
 void ConversationCache::park_warm(std::string_view namespace_id, std::span<const int32_t> tokens,
-                                  std::vector<std::byte> payload) {
+                                  std::vector<std::byte> payload, std::string_view conversation_id) {
   if (namespace_id.empty() || tokens.empty() || payload.empty()) return;
   std::lock_guard lock(mutex_);
-  // Replace any existing entry with identical (namespace_id, tokens).
+  // Replace any existing entry for the same conversation_id (when given) or identical token prefix.
   for (auto it = entries_.begin(); it != entries_.end(); ++it) {
-    if (it->namespace_id == namespace_id && it->tokens.size() == tokens.size() &&
-        std::equal(it->tokens.begin(), it->tokens.end(), tokens.begin())) {
+    if (it->namespace_id != namespace_id) continue;
+    const bool same_conv = !conversation_id.empty() && it->conversation_id == conversation_id;
+    const bool same_tokens = it->tokens.size() == tokens.size() &&
+                             std::equal(it->tokens.begin(), it->tokens.end(), tokens.begin());
+    if (same_conv || same_tokens) {
       erase_entry_locked(it);
       break;
     }
   }
   Entry e;
   e.namespace_id = std::string(namespace_id);
+  e.conversation_id = std::string(conversation_id);
   e.tokens.assign(tokens.begin(), tokens.end());
   e.tier = Tier::Warm;
   warm_bytes_ += payload.size();
@@ -399,20 +403,25 @@ void ConversationCache::park_warm(std::string_view namespace_id, std::span<const
 }
 
 std::optional<ConversationLookup> ConversationCache::lookup_longest_prefix(
-    std::string_view namespace_id, std::span<const int32_t> prompt_tokens) {
+    std::string_view namespace_id, std::span<const int32_t> prompt_tokens, bool allow_partial_prefix,
+    std::string_view conversation_id) {
   if (namespace_id.empty() || prompt_tokens.empty()) return std::nullopt;
   std::lock_guard lock(mutex_);
   auto best = entries_.end();
   size_t best_len = 0;
+  bool best_same_conv = false;
   for (auto it = entries_.begin(); it != entries_.end(); ++it) {
     // Strict tenant isolation: never cross-match across different namespaces.
     if (it->namespace_id != namespace_id) continue;
     const size_t limit = std::min(it->tokens.size(), prompt_tokens.size());
     size_t matched = 0;
     while (matched < limit && it->tokens[matched] == prompt_tokens[matched]) ++matched;
-    // Only reuse an entry when its full parked prefix matches the incoming prompt.
-    if (matched == it->tokens.size() && matched > best_len) {
+    const bool eligible = allow_partial_prefix ? (matched > 0) : (matched == it->tokens.size() && matched > 0);
+    if (!eligible) continue;
+    const bool same_conv = !conversation_id.empty() && it->conversation_id == conversation_id;
+    if (matched > best_len || (matched == best_len && same_conv && !best_same_conv)) {
       best_len = matched;
+      best_same_conv = same_conv;
       best = it;
     }
   }

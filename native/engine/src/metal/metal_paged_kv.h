@@ -32,6 +32,11 @@ class MetalPagedKv {
   void load_dense_prefix(size_t tokens, std::span<const std::string> pages, const KvSpillStore& store) {
     restore_checkpoint(cache_.load_sealed_pages(tokens, pages, store));
   }
+  std::vector<std::byte> serialize_snapshot() const { return seq_.serialize_snapshot(); }
+  size_t restore_snapshot(std::span<const std::byte> blob, std::span<const int32_t> prefix_tokens) {
+    restore_checkpoint(cache_.deserialize_snapshot(blob, prefix_tokens));
+    return seq_.committed();
+  }
   auto checkpoint_next_append() const { return seq_.checkpoint_next_append(); }
   void rollback_append(size_t position, std::unique_ptr<PagedKvCache::Sequence> boundary);
   void prepare(size_t position, size_t rows);

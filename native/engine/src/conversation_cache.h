@@ -94,13 +94,20 @@ class ConversationCache {
 
   // Parks a completed conversation turn in Tier 1 Warm RAM.
   // Empty `namespace_id` or empty `tokens` is a no-op (fail-closed privacy).
+  // When `conversation_id` is non-empty, supersedes any earlier parked turn for
+  // `(namespace_id, conversation_id)` while leaving sibling conversations intact.
   void park_warm(std::string_view namespace_id, std::span<const int32_t> tokens,
-                 std::vector<std::byte> payload);
+                 std::vector<std::byte> payload, std::string_view conversation_id = {});
 
   // Finds the longest prefix match strictly inside `namespace_id`.
+  // When `allow_partial_prefix` is false (e.g. hybrid recurrent models), only full
+  // entry prefixes (`matched == entry.tokens.size()`) are eligible; when true (pure
+  // attention models), any shared prefix (`matched >= 1`) can be restored and truncated.
   // If the match is Cold on SSD, decrypts and verifies it into RAM before returning.
   std::optional<ConversationLookup> lookup_longest_prefix(std::string_view namespace_id,
-                                                          std::span<const int32_t> prompt_tokens);
+                                                          std::span<const int32_t> prompt_tokens,
+                                                          bool allow_partial_prefix = false,
+                                                          std::string_view conversation_id = {});
 
   // Demotes LRU Warm entries to encrypted Cold SSD until at least `target_bytes` of RAM
   // are freed (or no Warm entries remain / no spill dir is configured). Returns bytes freed.
@@ -128,6 +135,7 @@ class ConversationCache {
 
   struct Entry {
     std::string namespace_id;
+    std::string conversation_id;
     std::vector<int32_t> tokens;
     Tier tier = Tier::Warm;
     std::vector<std::byte> warm_payload;

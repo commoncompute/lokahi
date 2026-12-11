@@ -27,6 +27,7 @@
 
 #include "common.h"
 #include "decoder_kernels_source.h"
+#include "kv_spill.h"
 #include "metal/metal_common.h"
 #include "metal/gpu_cores.h"
 #include "metal/metal_paged_kv.h"
@@ -588,17 +589,115 @@ class DecoderMetal final : public Model {
     paged_->restore_spilled_prefix();
   }
   SealedTextPrefix sealed_text_prefix() const override {
-    LK_CHECK(paged_ && !mtp_on_ && !c_.has_linear() && !verify_n_ && injection_.empty() && active_.empty() && !rope_offset_,
-             "checkpoint requires an idle dense text model");
-    return {paged_->dense_prefix_pages(), {}};
+    @autoreleasepool {
+      const_cast<DecoderMetal*>(this)->drain();
+      LK_CHECK(paged_ && !mtp_on_ && !verify_n_ && injection_.empty() && active_.empty() && !rope_offset_,
+               "checkpoint requires an idle text model");
+      SealedTextPrefix snapshot{paged_->dense_prefix_pages(), {}};
+      recurrent_snapshot_ = capture_recurrent_bytes(snapshot.recurrent);
+      return snapshot;
+    }
   }
   void load_text_prefix(size_t tokens, std::span<const std::string> pages, std::span<const std::string> recurrent,
                         const KvSpillStore& store) override {
-    LK_CHECK(paged_ && !mtp_on_ && !c_.has_linear() && recurrent.empty() && !position_ && !verify_n_ && injection_.empty(),
-             "restore requires an empty dense text model");
-    paged_->load_dense_prefix(tokens, pages, store);
-    position_ = static_cast<int>(tokens);
-    reused_prefix_tokens_ = position_;
+    @autoreleasepool {
+      drain();
+      LK_CHECK(paged_ && !mtp_on_ && !position_ && !verify_n_ && injection_.empty(),
+               "restore requires an empty text model");
+      std::vector<std::byte> storage;
+      std::vector<std::span<const std::byte>> spans;
+      if (c_.has_linear()) {
+        size_t expected = 0;
+        size_t total_bytes = 0;
+        for (int l = 0; l < c_.num_layers; ++l) {
+          if (!c_.is_linear(l)) continue;
+          if (history_slot_bytes_ > 0) {
+            ++expected;
+            total_bytes += history_slot_bytes_;
+          }
+          ++expected;
+          total_bytes += state_slot_bytes_;
+        }
+        LK_CHECK(recurrent.size() == expected, "recurrent checkpoint bank count mismatch");
+        storage.resize(total_bytes);
+        spans.reserve(expected);
+        size_t off = 0, idx = 0;
+        for (int l = 0; l < c_.num_layers; ++l) {
+          if (!c_.is_linear(l)) continue;
+          if (history_slot_bytes_ > 0) {
+            store.read(recurrent[idx++], {storage.data() + off, history_slot_bytes_});
+            spans.emplace_back(storage.data() + off, history_slot_bytes_);
+            off += history_slot_bytes_;
+          }
+          store.read(recurrent[idx++], {storage.data() + off, state_slot_bytes_});
+          spans.emplace_back(storage.data() + off, state_slot_bytes_);
+          off += state_slot_bytes_;
+        }
+      } else {
+        LK_CHECK(recurrent.empty(), "unexpected recurrent checkpoint banks for dense model");
+      }
+      paged_->load_dense_prefix(tokens, pages, store);
+      if (c_.has_linear()) upload_recurrent_spans(tokens, spans);
+      position_ = static_cast<int>(tokens);
+      parity_ = 0;
+      reused_prefix_tokens_ = position_;
+      sequence_state_[static_cast<size_t>(current_)] = SequenceState{position_, rope_offset_, parity_};
+    }
+  }
+  bool supports_conversation_snapshot() const override { return paged_.has_value() && !mtp_on_; }
+  bool is_hybrid_recurrent() const override { return c_.has_linear(); }
+  std::vector<std::byte> export_conversation_state() const override {
+    @autoreleasepool {
+      const_cast<DecoderMetal*>(this)->drain();
+      LK_CHECK(paged_ && !mtp_on_ && !verify_n_ && injection_.empty() && active_.empty() && !rope_offset_,
+               "conversation snapshot requires an idle paged text model");
+      const std::vector<std::byte> kv = paged_->serialize_snapshot();
+      std::vector<std::span<const std::byte>> recurrent_spans;
+      const std::vector<std::byte> recurrent_bytes = capture_recurrent_bytes(recurrent_spans);
+      (void)recurrent_bytes;
+      return pack_conversation_state(static_cast<size_t>(position_), c_.has_linear(), kv, recurrent_spans);
+    }
+  }
+  int restore_conversation_state(std::span<const int32_t> max_prefix, std::span<const std::byte> blob) override {
+    @autoreleasepool {
+      drain();
+      LK_CHECK(paged_ && !mtp_on_ && position_ == 0 && !verify_n_ && injection_.empty(),
+               "conversation restore requires an empty paged text model");
+      if (max_prefix.empty()) return 0;
+      validate_tokens(max_prefix.data(), static_cast<int>(max_prefix.size()));
+      const UnpackedConversationState state = unpack_conversation_state(blob);
+      LK_CHECK(state.has_linear == c_.has_linear(), "conversation snapshot hybrid architecture mismatch");
+      if (state.position == 0) return 0;
+      if (c_.has_linear() && max_prefix.size() < state.position) return 0;
+      if (c_.has_linear()) {
+        size_t expected = 0;
+        for (int l = 0; l < c_.num_layers; ++l) {
+          if (!c_.is_linear(l)) continue;
+          if (history_slot_bytes_ > 0) {
+            LK_CHECK(expected < state.recurrent.size() && state.recurrent[expected].size() == history_slot_bytes_,
+                     "recurrent conv bank mismatch in conversation snapshot");
+            ++expected;
+          }
+          LK_CHECK(expected < state.recurrent.size() && state.recurrent[expected].size() == state_slot_bytes_,
+                   "recurrent delta bank mismatch in conversation snapshot");
+          ++expected;
+        }
+        LK_CHECK(expected == state.recurrent.size(), "unexpected recurrent banks in conversation snapshot");
+      } else {
+        LK_CHECK(state.recurrent.empty(), "unexpected recurrent banks for dense model");
+      }
+      const size_t restored = paged_->restore_snapshot(state.kv_blob, max_prefix);
+      if (c_.has_linear() && restored != state.position) {
+        paged_->reset();
+        return 0;
+      }
+      if (c_.has_linear()) upload_recurrent_spans(restored, state.recurrent);
+      position_ = static_cast<int>(restored);
+      parity_ = 0;
+      reused_prefix_tokens_ = position_;
+      sequence_state_[static_cast<size_t>(current_)] = SequenceState{position_, rope_offset_, parity_};
+      return position_;
+    }
   }
   const std::vector<int32_t>& eos_token_ids() const override { return c_.eos_token_ids; }
 
@@ -3414,6 +3513,114 @@ class DecoderMetal final : public Model {
     }
   }
 
+  std::vector<std::byte> capture_recurrent_bytes(std::vector<std::span<const std::byte>>& spans) const {
+    spans.clear();
+    if (!c_.has_linear()) return {};
+    size_t total_bytes = 0;
+    size_t num_banks = 0;
+    for (int l = 0; l < c_.num_layers; ++l) {
+      if (!c_.is_linear(l)) continue;
+      if (history_slot_bytes_ > 0) {
+        total_bytes += history_slot_bytes_;
+        ++num_banks;
+      }
+      total_bytes += state_slot_bytes_;
+      ++num_banks;
+    }
+    if (total_bytes == 0) return {};
+    id<MTLBuffer> staging = allocate_metal_buffer(device_, total_bytes, MTLResourceStorageModeShared);
+    LK_CHECK(staging != nil, "metal: recurrent snapshot staging allocation failed");
+    const size_t bank = state_buffer(position_);
+    id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    size_t off = 0;
+    for (int l = 0; l < c_.num_layers; ++l) {
+      const GpuLayer& G = layers_[static_cast<size_t>(l)];
+      if (!G.linear) continue;
+      if (history_slot_bytes_ > 0) {
+        [blit copyFromBuffer:G.conv_history[bank]
+                sourceOffset:history_offset()
+                    toBuffer:staging
+           destinationOffset:off
+                        size:history_slot_bytes_];
+        off += history_slot_bytes_;
+      }
+      [blit copyFromBuffer:G.delta_state[bank]
+              sourceOffset:state_offset()
+                  toBuffer:staging
+         destinationOffset:off
+                      size:state_slot_bytes_];
+      off += state_slot_bytes_;
+    }
+    [blit endEncoding];
+    [cb commit];
+    const_cast<DecoderMetal*>(this)->wait(cb);
+
+    std::vector<std::byte> out(total_bytes);
+    std::memcpy(out.data(), [staging contents], total_bytes);
+    spans.reserve(num_banks);
+    off = 0;
+    for (int l = 0; l < c_.num_layers; ++l) {
+      if (!c_.is_linear(l)) continue;
+      if (history_slot_bytes_ > 0) {
+        spans.emplace_back(out.data() + off, history_slot_bytes_);
+        off += history_slot_bytes_;
+      }
+      spans.emplace_back(out.data() + off, state_slot_bytes_);
+      off += state_slot_bytes_;
+    }
+    return out;
+  }
+
+  void upload_recurrent_spans(size_t target_position, std::span<const std::span<const std::byte>> banks) {
+    if (!c_.has_linear()) {
+      LK_CHECK(banks.empty(), "metal: dense model takes no recurrent banks");
+      return;
+    }
+    size_t total_bytes = 0;
+    for (const auto& b : banks) total_bytes += b.size();
+    if (total_bytes == 0) return;
+    id<MTLBuffer> staging = allocate_metal_buffer(device_, total_bytes, MTLResourceStorageModeShared);
+    LK_CHECK(staging != nil, "metal: recurrent restore staging allocation failed");
+    auto* dst = static_cast<std::byte*>([staging contents]);
+    size_t off = 0;
+    for (const auto& b : banks) {
+      if (!b.empty()) std::memcpy(dst + off, b.data(), b.size());
+      off += b.size();
+    }
+    const size_t bank = target_position % 2;  // parity_ is set to 0 at restore
+    id<MTLCommandBuffer> cb = [queue_ commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    off = 0;
+    size_t idx = 0;
+    for (int l = 0; l < c_.num_layers; ++l) {
+      const GpuLayer& G = layers_[static_cast<size_t>(l)];
+      if (!G.linear) continue;
+      if (history_slot_bytes_ > 0) {
+        LK_CHECK(idx < banks.size() && banks[idx].size() == history_slot_bytes_, "metal: conv bank size mismatch");
+        [blit copyFromBuffer:staging
+                sourceOffset:off
+                    toBuffer:G.conv_history[bank]
+           destinationOffset:history_offset()
+                        size:history_slot_bytes_];
+        off += history_slot_bytes_;
+        ++idx;
+      }
+      LK_CHECK(idx < banks.size() && banks[idx].size() == state_slot_bytes_, "metal: delta bank size mismatch");
+      [blit copyFromBuffer:staging
+              sourceOffset:off
+                  toBuffer:G.delta_state[bank]
+         destinationOffset:state_offset()
+                      size:state_slot_bytes_];
+      off += state_slot_bytes_;
+      ++idx;
+    }
+    LK_CHECK(idx == banks.size(), "metal: unexpected recurrent bank count");
+    [blit endEncoding];
+    [cb commit];
+    wait(cb);
+  }
+
   void run_paged_prefill(std::span<const int32_t> tokens) {
     size_t begin = 0;
     size_t packed_pages = 0;
@@ -3592,6 +3799,7 @@ class DecoderMetal final : public Model {
   std::vector<PagedSlotInfo> paged_slot_info_;
   bool retain_hybrid_prefix_ = false;
   std::optional<HybridPrefix> hybrid_prefix_;
+  mutable std::vector<std::byte> recurrent_snapshot_;
   size_t paged_flash_dispatches_ = 0;
   int position_ = 0;
 

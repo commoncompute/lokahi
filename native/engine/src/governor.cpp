@@ -436,7 +436,7 @@ GovernorDecision RuntimeGovernor::evaluate_live() const {
 
 CapacityPlan RuntimeGovernor::plan_capacity(const LokahiPolicy& raw_policy, const CapacitySnapshot& snap,
                                             const SystemTelemetry& telemetry) {
-  constexpr uint64_t kMinInternalSsdReserve = 40ull * 1024ull * 1024ull * 1024ull;
+  const uint64_t min_ssd_reserve = snap.internal_ssd_reserve_bytes;
   const LokahiPolicy p = raw_policy.normalized();
   const GovernorDecision d = evaluate(p, telemetry);
 
@@ -445,12 +445,12 @@ CapacityPlan RuntimeGovernor::plan_capacity(const LokahiPolicy& raw_policy, cons
   plan.fp16_tail_tokens = d.fp16_tail_tokens;
   const uint32_t slot_cap = std::max<uint32_t>(1, snap.max_slots);
 
-  // Enforce both explicit ssd_budget_bytes and the 40 GiB internal-SSD free-space reserve.
+  // Enforce both explicit ssd_budget_bytes and the internal-SSD free-space reserve (default 40 GiB).
   uint64_t usable_ssd_cap = p.ssd_budget_bytes;
   if (snap.internal_ssd_free_bytes != std::numeric_limits<uint64_t>::max()) {
     const uint64_t free_above_reserve =
-        snap.internal_ssd_free_bytes > kMinInternalSsdReserve
-            ? (snap.internal_ssd_free_bytes - kMinInternalSsdReserve)
+        snap.internal_ssd_free_bytes > min_ssd_reserve
+            ? (snap.internal_ssd_free_bytes - min_ssd_reserve)
             : 0ull;
     const uint64_t reserve_cap =
         (snap.cold_ssd_bytes > std::numeric_limits<uint64_t>::max() - free_above_reserve)

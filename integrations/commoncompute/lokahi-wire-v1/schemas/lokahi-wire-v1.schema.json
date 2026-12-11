@@ -147,7 +147,9 @@
         "sampling": {"$ref": "#/$defs/sampling"},
         "objective": {"$ref": "#/$defs/objective"},
         "memory": {"$ref": "#/$defs/memory"},
-        "deployment_mode": {"const": "supported"}
+        "deployment_mode": {"const": "supported"},
+        "cache_namespace": {"$ref": "#/$defs/identifier"},
+        "conversation_id": {"$ref": "#/$defs/identifier"}
       }
     },
     "control": {

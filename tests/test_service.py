@@ -776,3 +776,150 @@ def test_page_limit_rejects_inexact_config(native_cli, tiny, tmp_path, value):
     path = _config(tmp_path / "invalid.json", tiny[0], backend="cpu", kv_cache="paged-f16", kv_page_budget_bytes=value)
     result = subprocess.run([native_cli, "serve", "--config", path], input=b"", capture_output=True)
     assert result.returncode != 0
+
+
+@pytest.mark.parametrize("arch", ["gemma3", "qwen3_5"])
+@pytest.mark.parametrize("backend", ["cpu", "metal"])
+def test_multiturn_conversation_cache_warm_and_encrypted_cold_ssd(arch, backend, tmp_path):
+    if backend == "metal" and "metal" not in os.environ.get("LOKAHI_TEST_BACKENDS", "cpu").split(","):
+        pytest.skip("metal backend not enabled in LOKAHI_TEST_BACKENDS")
+
+    from lokahi.fixtures.chat_model import CHATML_TEMPLATE, EOS_TOKEN, SPECIAL_TOKENS, VOCAB_SIZE, tokenizer_json
+    from lokahi.fixtures.qwen35_tiny import TinyQwen35Spec, write_tiny_qwen35
+
+    model_dir = tmp_path / f"model-{arch}"
+    if arch == "gemma3":
+        write_tiny_chat_model(model_dir, seed=7)
+    else:
+        eos = 256 + SPECIAL_TOKENS.index(EOS_TOKEN)
+        write_tiny_qwen35(model_dir, TinyQwen35Spec(vocab_size=VOCAB_SIZE, seed=7, extra={"eos_token_id": [eos]}))
+        (model_dir / "tokenizer.json").write_text(json.dumps(tokenizer_json(), ensure_ascii=False), encoding="utf-8")
+        (model_dir / "tokenizer_config.json").write_text(
+            json.dumps({"chat_template": CHATML_TEMPLATE, "bos_token": None, "eos_token": EOS_TOKEN}),
+            encoding="utf-8",
+        )
+
+    lib_path = ROOT / "native" / "engine" / "build" / ("liblokahi.dylib" if sys.platform == "darwin" else "liblokahi.so")
+    if not lib_path.exists():
+        pytest.skip("shared library not built")
+    lib = ctypes.CDLL(str(lib_path))
+
+    class GovernorPolicy(ctypes.Structure):
+        _fields_ = [
+            ("ram_budget_bytes", ctypes.c_uint64),
+            ("ssd_budget_bytes", ctypes.c_uint64),
+            ("objective", ctypes.c_uint8),
+            ("w_ram", ctypes.c_float),
+            ("w_ssd", ctypes.c_float),
+            ("w_speed", ctypes.c_float),
+        ]
+
+    ENVELOPE = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t)
+    lib.lokahi_service_create.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(ctypes.c_void_p)]
+    lib.lokahi_service_create.restype = ctypes.c_int32
+    lib.lokahi_service_free.argtypes = [ctypes.c_void_p]
+    lib.lokahi_service_start.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t, ENVELOPE, ctypes.c_void_p]
+    lib.lokahi_service_start.restype = ctypes.c_int32
+    lib.lokahi_service_set_policy_v1.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(GovernorPolicy), ctypes.POINTER(ctypes.c_int32)
+    ]
+    lib.lokahi_service_set_policy_v1.restype = ctypes.c_int32
+    lib.lokahi_service_erase_namespace_v1.argtypes = [
+        ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint64)
+    ]
+    lib.lokahi_service_erase_namespace_v1.restype = ctypes.c_int32
+    lib.lokahi_last_error.restype = ctypes.c_char_p
+
+    spill_dir = tmp_path / f"spill-{arch}-{backend}"
+    spill_dir.mkdir()
+    sys_msg = {"role": "system", "content": "You are Lōkahi, a fast Apple Silicon assistant running locally on Mac."}
+    turn1_msgs = [sys_msg, {"role": "user", "content": "Summarize unified memory in one short phrase."}]
+
+    cfg_bytes = json.dumps({
+        "models": [dict(MODEL, directory=str(model_dir))],
+        "backend": backend,
+        "runtime_revision": RUNTIME,
+        "max_context": 512,
+        "max_sequences": 1 if backend == "cpu" else 2,
+        "ram_budget_bytes": 2 * 1024 ** 3,
+        "ssd_budget_bytes": 512 * 1024 ** 2,
+        "ssd_reserve_bytes": 1024 * 1024,
+        "kv_spill_dir": str(spill_dir),
+    }).encode("utf-8")
+
+    streams = Streams()
+    lock = threading.Lock()
+    events: dict[str, threading.Event] = {}
+
+    @ENVELOPE
+    def sink(_ctx, data, length):
+        raw = ctypes.string_at(data, length)
+        with lock:
+            doc = streams.add(raw)
+            ev = events.get(doc["request_id"])
+            if doc["message_type"] == "receipt" and ev is not None:
+                ev.set()
+
+    def call(service, req_id: str, messages: list[dict], **extra) -> dict:
+        ev = threading.Event()
+        with lock:
+            events[req_id] = ev
+        payload = json.dumps(_start(req_id, max_output=6, messages=messages, **extra)).encode("utf-8")
+        assert lib.lokahi_service_start(service, payload, len(payload), sink, None) == 0, lib.lokahi_last_error()
+        assert ev.wait(60)
+        receipt = streams.receipt(req_id)
+        assert receipt["status"] == "completed", receipt
+        return receipt
+
+    svc = ctypes.c_void_p()
+    assert lib.lokahi_service_create(cfg_bytes, len(cfg_bytes), ctypes.byref(svc)) == 0, lib.lokahi_last_error()
+    try:
+        # Turn 1: parks conversation state in Warm RAM under c_tenant_alpha / conv_1.
+        r1 = call(svc, "t1", turn1_msgs, cache_namespace="c_tenant_alpha", conversation_id="conv_1")
+        turn2_msgs = turn1_msgs + [
+            {"role": "assistant", "content": r1["output_text"]},
+            {"role": "user", "content": "Now give one detail about NVMe."},
+        ]
+
+        # Fresh uncached baseline (no cache_namespace) for Turn 2 output reference.
+        r2_uncached = call(svc, "t2-uncached", turn2_msgs)
+
+        # Turn 2 Warm RAM hit under c_tenant_alpha / conv_1.
+        r2_warm = call(svc, "t2-warm", turn2_msgs, cache_namespace="c_tenant_alpha", conversation_id="conv_1")
+        if backend == "cpu":
+            assert r2_warm["output_text"] == r2_uncached["output_text"]
+
+        # Re-park Turn 1 state under conv_cold, then tighten RAM slider below weights to force
+        # immediate encrypted Cold SSD demotion (.lokahi.enc), then restore budget and resume Turn 2!
+        _ = call(svc, "t1-cold", turn1_msgs, cache_namespace="c_tenant_alpha", conversation_id="conv_cold")
+        unload = ctypes.c_int32(-1)
+        tight = GovernorPolicy(1, 512 * 1024 ** 2, 1, 0.0, 0.0, 0.0)
+        assert lib.lokahi_service_set_policy_v1(svc, ctypes.byref(tight), ctypes.byref(unload)) == 0
+        assert unload.value == 1
+        enc_files = list(spill_dir.glob("*.lokahi.enc"))
+        assert len(enc_files) >= 1, "expected encrypted Cold SSD spill blobs on RAM slider contraction"
+
+        generous = GovernorPolicy(2 * 1024 ** 3, 512 * 1024 ** 2, 1, 0.0, 0.0, 0.0)
+        assert lib.lokahi_service_set_policy_v1(svc, ctypes.byref(generous), ctypes.byref(unload)) == 0
+        assert unload.value == 0
+
+        # Cold SSD hit must decrypt & produce the EXACT bit-identical output of the Warm RAM hit!
+        r2_cold = call(svc, "t2-cold", turn2_msgs, cache_namespace="c_tenant_alpha", conversation_id="conv_cold")
+        assert r2_cold["output_text"] == r2_warm["output_text"]
+
+        # Sibling conversation in same namespace reuses shared system prompt cleanly.
+        sibling_msgs = [sys_msg, {"role": "user", "content": "Different sibling question."}]
+        r_sib_uncached = call(svc, "sib-uncached", sibling_msgs)
+        r_sib_cached = call(svc, "sib-cached", sibling_msgs, cache_namespace="c_tenant_alpha", conversation_id="conv_2")
+        if backend == "cpu":
+            assert r_sib_cached["output_text"] == r_sib_uncached["output_text"]
+
+        # Explicit cryptographic namespace erasure wipes both Warm RAM and Cold SSD blobs.
+        assert lib.lokahi_service_set_policy_v1(svc, ctypes.byref(tight), ctypes.byref(unload)) == 0
+        assert len(list(spill_dir.glob("*.lokahi.enc"))) >= 1
+        erased = ctypes.c_uint64(0)
+        assert lib.lokahi_service_erase_namespace_v1(svc, b"c_tenant_alpha", ctypes.byref(erased)) == 0
+        assert erased.value >= 2
+        assert list(spill_dir.glob("*.lokahi.enc")) == []
+    finally:
+        lib.lokahi_service_free(svc)

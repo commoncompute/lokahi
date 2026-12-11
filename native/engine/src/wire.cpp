@@ -468,7 +468,8 @@ Start read_start(const Value& v) {
   exact(v, "start",
         {"schema_version", "message_type", "request_id", "task_id", "operation", "runtime_revision",
          "created_at_unix_ms", "deadline_unix_ms", "model", "messages", "sampling", "objective", "memory",
-         "deployment_mode"});
+         "deployment_mode"},
+        {"cache_namespace", "conversation_id"});
   Start s;
   s.request_id = as_identifier(field(v, "request_id"), "request_id");
   s.task_id = as_identifier(field(v, "task_id"), "task_id");
@@ -498,6 +499,12 @@ Start read_start(const Value& v) {
   s.objective = read_objective(field(v, "objective"));
   s.memory = read_memory(field(v, "memory"));
   s.deployment_mode = as_enum(field(v, "deployment_mode"), {"supported"}, "deployment_mode must be supported in v1");
+  if (const Value* ns = member(v, "cache_namespace")) {
+    s.cache_namespace = as_identifier(*ns, "cache_namespace");
+  }
+  if (const Value* cid = member(v, "conversation_id")) {
+    s.conversation_id = as_identifier(*cid, "conversation_id");
+  }
   return s;
 }
 
@@ -895,7 +902,10 @@ std::string encode(const Start& s) {
     memory.integer("max_resident_weight_bytes", *s.memory.max_resident_weight_bytes);
   }
   memory.string("ssd_offload", s.memory.ssd_offload).close();
-  w.string("deployment_mode", s.deployment_mode).close();
+  w.string("deployment_mode", s.deployment_mode);
+  if (s.cache_namespace) w.string("cache_namespace", *s.cache_namespace);
+  if (s.conversation_id) w.string("conversation_id", *s.conversation_id);
+  w.close();
   validate(out);
   // Swift compares strings by canonical equivalence, so its uniqueness check
   // also rejects stop strings that differ only in normalization.

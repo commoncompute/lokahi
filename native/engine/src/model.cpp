@@ -267,6 +267,14 @@ void Model::load_text_prefix(size_t, std::span<const std::string>, std::span<con
   throw Error(std::string(backend()) + ": text KV checkpoints are unavailable");
 }
 
+std::vector<std::byte> Model::export_conversation_state() const {
+  throw Error(std::string(backend()) + ": conversation snapshots are unavailable");
+}
+
+int Model::restore_conversation_state(std::span<const int32_t>, std::span<const std::byte>) {
+  throw Error(std::string(backend()) + ": conversation snapshots are unavailable");
+}
+
 std::vector<int32_t> Model::decode_batch(const std::vector<BatchStep>&) {
   throw Error(std::string(backend()) + ": batched decoding is not supported on this backend");
 }

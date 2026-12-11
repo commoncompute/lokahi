@@ -358,6 +358,18 @@ std::vector<PagedKvLayer> paged_kv_layers(const DecoderConfig& c, int fp16_layer
 int paged_kv_bits(const std::string& mode);
 PagedKvOptions paged_kv_options(const LoadOptions& load, size_t max_context, size_t max_staged);
 
+struct UnpackedConversationState {
+  size_t position = 0;
+  bool has_linear = false;
+  std::span<const std::byte> kv_blob;
+  std::vector<std::span<const std::byte>> recurrent;
+};
+
+std::vector<std::byte> pack_conversation_state(size_t position, bool has_linear,
+                                               std::span<const std::byte> kv_blob,
+                                               std::span<const std::span<const std::byte>> recurrent);
+UnpackedConversationState unpack_conversation_state(std::span<const std::byte> blob);
+
 namespace traffic {
 double linear(const Linear& weights, int n);           // weights, inputs, outputs
 double embed(const Linear& embed, int n);              // n gathered rows, outputs

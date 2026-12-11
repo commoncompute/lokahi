@@ -149,6 +149,7 @@ def _validate_start(value: Mapping[str, Any]) -> None:
             "runtime_revision", "created_at_unix_ms", "deadline_unix_ms", "model",
             "messages", "sampling", "objective", "memory", "deployment_mode",
         ),
+        optional=("cache_namespace", "conversation_id"),
     )
     _identifier(value["request_id"], "request_id")
     _identifier(value["task_id"], "task_id")
@@ -230,6 +231,10 @@ def _validate_start(value: Mapping[str, Any]) -> None:
         raise ContractError("ssd_offload must be disabled in v1")
     if value["deployment_mode"] != "supported":
         raise ContractError("deployment_mode must be supported in v1")
+    if "cache_namespace" in value:
+        _identifier(value["cache_namespace"], "cache_namespace")
+    if "conversation_id" in value:
+        _identifier(value["conversation_id"], "conversation_id")
 
 
 def _validate_control(value: Mapping[str, Any]) -> None:

@@ -295,6 +295,9 @@ size_t MetalPagedKv::reuse_prefix(std::span<const int32_t> tokens) {
 
 void MetalPagedKv::restore_checkpoint(PagedKvCache::Sequence sequence) {
   seq_ = std::move(sequence);
+  pages_.clear();
+  attention_resources_.clear();
+  resource_encoder_ = nil;
   scratch_start_.reset();
   mapped_packed_pages_.reset();
 }

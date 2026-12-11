@@ -140,6 +140,8 @@ public struct LokahiStartRequestV1: Codable, Equatable, Sendable {
     public let objective: LokahiObjectiveV1
     public let memory: LokahiMemoryPolicyV1
     public let deploymentMode: String
+    public var cacheNamespace: String? = nil
+    public var conversationID: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
@@ -152,6 +154,8 @@ public struct LokahiStartRequestV1: Codable, Equatable, Sendable {
         case deadlineUnixMilliseconds = "deadline_unix_ms"
         case model, messages, sampling, objective, memory
         case deploymentMode = "deployment_mode"
+        case cacheNamespace = "cache_namespace"
+        case conversationID = "conversation_id"
     }
 }
 
@@ -365,7 +369,7 @@ public enum LokahiWireDecoderV1 {
             "schema_version", "message_type", "request_id", "task_id", "operation",
             "runtime_revision", "created_at_unix_ms", "deadline_unix_ms", "model",
             "messages", "sampling", "objective", "memory", "deployment_mode",
-        ])
+        ], optional: ["cache_namespace", "conversation_id"])
         try exact(try child(object, "model"), "model", required: [
             "id", "revision", "artifact_digest", "adapter_id", "quantization",
         ])
@@ -456,7 +460,9 @@ public enum LokahiWireDecoderV1 {
               request.createdAtUnixMilliseconds >= 0,
               request.deadlineUnixMilliseconds > request.createdAtUnixMilliseconds,
               request.deadlineUnixMilliseconds - request.createdAtUnixMilliseconds <= 86_400_000,
-              request.deploymentMode == "supported" else {
+              request.deploymentMode == "supported",
+              request.cacheNamespace.map(validIdentifier) ?? true,
+              request.conversationID.map(validIdentifier) ?? true else {
             throw LokahiWireContractError.invalidValue("start envelope")
         }
         guard validIdentifier(request.model.id),

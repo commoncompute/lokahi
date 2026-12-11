@@ -147,11 +147,13 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
   };
   options.ram_budget_bytes = byte_limit("ram_budget_bytes");
   options.ssd_budget_bytes = byte_limit("ssd_budget_bytes");
+  options.ssd_reserve_bytes = byte_limit("ssd_reserve_bytes");
   options.kv_page_budget_bytes = byte_limit("kv_page_budget_bytes");
   options.kv_private_row_budget_bytes = byte_limit("kv_private_row_budget_bytes");
   options.kv_backing_budget_bytes = byte_limit("kv_backing_budget_bytes");
   if (const auto* directory = config.find("kv_backing_dir")) options.kv_backing_dir = directory->as_string();
   if (const auto* spill_dir = config.find("kv_spill_dir")) options.kv_spill_dir = spill_dir->as_string();
+  if (const Json* cc = config.find("conversation_cache")) options.conversation_cache = cc->as_bool();
   if (const Json* ttl = config.find("conversation_ttl_seconds")) {
     options.conversation_ttl_seconds = ttl->as_number();
     LK_CHECK(options.conversation_ttl_seconds >= 0.0, "conversation_ttl_seconds must be non-negative");
@@ -215,6 +217,7 @@ struct Service::Impl {
                ram, ssd),
       conversations(options.kv_spill_dir) {
     options.max_sequences = resolve_auto_sequences(options);
+    options.conversation_cache = options.conversation_cache || !options.kv_spill_dir.empty();
     const InferenceBudgetScope memory(ram);
     LoadOptions load;
     load.backend = options.backend;
@@ -234,8 +237,33 @@ struct Service::Impl {
     load.kv_fp16_layers = options.kv_fp16_layers;
     load.max_sequences = options.max_sequences;
     load.tuning = options.tuning;
+    std::vector<std::string> auto_kv_candidates;
+    if (options.conversation_cache && options.kv_cache == "auto" && options.kv_backing_dir.empty()) {
+      const GovernorDecision dec = governor.evaluate_live();
+      if (dec.kv_tier == KvTier::tq2_5) auto_kv_candidates.push_back("tq2_5");
+      else if (dec.kv_tier == KvTier::tq3_5) auto_kv_candidates.push_back("tq3_5");
+      auto_kv_candidates.push_back("paged-f16");
+      auto_kv_candidates.push_back("auto");
+    }
     for (const ServiceModel& m : options.models) {
-      models.push_back(std::make_unique<LoadedModel>(m, load));
+      if (auto_kv_candidates.empty()) {
+        models.push_back(std::make_unique<LoadedModel>(m, load));
+      } else {
+        std::unique_ptr<LoadedModel> loaded;
+        for (size_t idx = 0; idx < auto_kv_candidates.size(); ++idx) {
+          LoadOptions trial = load;
+          trial.kv_cache = auto_kv_candidates[idx];
+          try {
+            loaded = std::make_unique<LoadedModel>(m, trial);
+            break;
+          } catch (const ByteBudgetExceeded&) {
+            throw;
+          } catch (const Error&) {
+            if (idx + 1 == auto_kv_candidates.size()) throw;
+          }
+        }
+        models.push_back(std::move(loaded));
+      }
       models.back()->busy.assign(static_cast<size_t>(options.max_sequences), false);
     }
     worker = std::thread([this] {
@@ -417,7 +445,8 @@ struct Service::Impl {
         running.push_back(r);
       }
       auto outcome = run(*r);
-      if (r->output_memory && uses_paged_kv(options.kv_cache)) r->model->model->reset();
+      if (r->output_memory && uses_paged_kv(r->model->model->kv_cache())) r->model->model->reset();
+      apply_live_capacity_plan(/*active_chats=*/0);
       finish(*r, std::move(outcome));
       release(r);
       ram->set_limit(service_limit);
@@ -553,10 +582,23 @@ struct Service::Impl {
     budget_draining.store(unload_required, std::memory_order_relaxed);
 
     // Immediately reclaim Warm/Cold cached conversations according to the new budget.
+    apply_live_capacity_plan(/*active_chats=*/0);
+    cv.notify_all();
+    return unload_required;
+  }
+
+  void apply_live_capacity_plan(size_t active_chats) {
+    if (options.conversation_ttl_seconds > 0.0) {
+      (void)conversations.expire_idle(options.conversation_ttl_seconds);
+    }
     const ConversationCacheStats cs = conversations.stats();
+    if (cs.warm_bytes == 0 && cs.cold_bytes == 0) return;
+    size_t total_weights = 0;
+    for (const auto& m : models) total_weights += m->model->weight_bytes();
     CapacitySnapshot snap;
     snap.weight_bytes = total_weights;
     snap.max_slots = static_cast<uint32_t>(options.max_sequences);
+    snap.active_chats = static_cast<uint32_t>(active_chats);
     snap.warm_kv_bytes = cs.warm_bytes;
     snap.cold_ssd_bytes = cs.cold_bytes;
     if (!options.kv_spill_dir.empty()) {
@@ -564,12 +606,105 @@ struct Service::Impl {
       const auto sp = std::filesystem::space(options.kv_spill_dir, ec);
       if (!ec) snap.internal_ssd_free_bytes = sp.available;
     }
+    if (options.ssd_reserve_bytes.has_value()) {
+      snap.internal_ssd_reserve_bytes = static_cast<uint64_t>(*options.ssd_reserve_bytes);
+    }
     const CapacityPlan plan = governor.plan_capacity_live(snap);
     if (plan.evict_warm_to_ssd_bytes > 0) (void)conversations.demote_lru_warm_to_cold(plan.evict_warm_to_ssd_bytes);
     if (plan.drop_warm_bytes > 0) (void)conversations.drop_lru_warm(plan.drop_warm_bytes);
     if (plan.evict_cold_ssd_bytes > 0) (void)conversations.evict_lru_cold(plan.evict_cold_ssd_bytes);
-    cv.notify_all();
-    return unload_required;
+  }
+
+  bool can_cache_request(const Request& r, const Model& model) const {
+    return options.conversation_cache && r.start.deployment_mode != "sealed" &&
+           r.start.cache_namespace.has_value() && !r.start.cache_namespace->empty() &&
+           model.supports_conversation_snapshot();
+  }
+
+  int restore_cached_prefix(const Request& r, Model& model) {
+    if (!can_cache_request(r, model) || r.prompt.size() <= 1) return 0;
+    if (options.conversation_ttl_seconds > 0.0) {
+      (void)conversations.expire_idle(options.conversation_ttl_seconds);
+    }
+    const std::string_view ns = *r.start.cache_namespace;
+    const std::string_view cid = r.start.conversation_id ? std::string_view(*r.start.conversation_id)
+                                                         : std::string_view{};
+    const auto max_prefix = std::span<const int32_t>(r.prompt.data(), r.prompt.size() - 1);
+    int restored = 0;
+    if (auto hit = conversations.lookup_longest_prefix(ns, max_prefix, !model.is_hybrid_recurrent(), cid)) {
+      restored = model.restore_conversation_state(max_prefix, hit->payload);
+    }
+    if (!model.is_hybrid_recurrent()) return restored;
+
+    // Hybrid recurrent models (Gated DeltaNet) cannot roll recurrent state backward when a
+    // reasoning chat template strips `<think>...</think>` on subsequent turns. Checkpoint:
+    //  1) the shared system prompt (`#sys`) once per namespace when starting from 0, and
+    //  2) the generation-prompt-free dialogue prefix (`<cid>#prompt`), which remains an exact
+    //     prefix of every subsequent turn even when `<think>` tags are stripped.
+    if (restored == 0 && r.start.messages.size() >= 2 && r.start.messages.front().role == "system") {
+      try {
+        ChatTemplateContext sys_ctx = r.model->context;
+        sys_ctx.add_generation_prompt = false;
+        const std::string sa = r.model->chat_template.render(
+            {{r.start.messages.front().role, r.start.messages.front().content}, {"user", "A_LOKAHI_PROBE"}}, sys_ctx);
+        const std::string sb = r.model->chat_template.render(
+            {{r.start.messages.front().role, r.start.messages.front().content}, {"user", "B_LOKAHI_PROBE"}}, sys_ctx);
+        size_t common = 0;
+        const size_t limit = std::min(sa.size(), sb.size());
+        while (common < limit && sa[common] == sb[common]) ++common;
+        while (common > 0 && (static_cast<unsigned char>(sa[common]) & 0xC0) == 0x80) --common;
+        std::vector<int32_t> sys_tokens = r.model->tokenizer.encode(sa.substr(0, common), false);
+        while (!sys_tokens.empty() &&
+               (sys_tokens.size() >= r.prompt.size() ||
+                !std::equal(sys_tokens.begin(), sys_tokens.end(), r.prompt.begin()))) {
+          sys_tokens.pop_back();
+        }
+        if (sys_tokens.size() >= 16) {
+          (void)model.prefill(r.prompt.data(), static_cast<int>(sys_tokens.size()));
+          conversations.park_warm(ns, sys_tokens, model.export_conversation_state(), "#sys");
+          restored = static_cast<int>(sys_tokens.size());
+        }
+      } catch (...) {
+      }
+    }
+    if (!cid.empty()) {
+      try {
+        ChatTemplateContext nogen_ctx = r.model->context;
+        nogen_ctx.add_generation_prompt = false;
+        std::vector<ChatMessage> msgs;
+        msgs.reserve(r.start.messages.size());
+        for (const wire::Message& m : r.start.messages) msgs.push_back({m.role, m.content});
+        const std::string nogen_text = r.model->chat_template.render(msgs, nogen_ctx);
+        const std::vector<int32_t> nogen_tokens = r.model->tokenizer.encode(nogen_text, false);
+        if (nogen_tokens.size() > static_cast<size_t>(restored) &&
+            nogen_tokens.size() < r.prompt.size() &&
+            std::equal(nogen_tokens.begin(), nogen_tokens.end(), r.prompt.begin())) {
+          const int step_n = static_cast<int>(nogen_tokens.size()) - restored;
+          (void)model.prefill(r.prompt.data() + restored, step_n);
+          const std::string prompt_key = std::string(cid) + "#prompt";
+          conversations.park_warm(ns, nogen_tokens, model.export_conversation_state(), prompt_key);
+          restored = static_cast<int>(nogen_tokens.size());
+        }
+      } catch (...) {
+      }
+    }
+    return restored;
+  }
+
+  void park_completed_turn(const Request& r, const Model& model, const std::vector<int32_t>& generated_tokens) {
+    if (!can_cache_request(r, model)) return;
+    const size_t pos = static_cast<size_t>(std::max(0, model.position()));
+    if (pos < r.prompt.size() || pos == 0) return;
+    const size_t extra = std::min(pos - r.prompt.size(), generated_tokens.size());
+    if (r.prompt.size() + extra != pos) return;
+    std::vector<int32_t> committed;
+    committed.reserve(pos);
+    committed.insert(committed.end(), r.prompt.begin(), r.prompt.end());
+    committed.insert(committed.end(), generated_tokens.begin(),
+                     generated_tokens.begin() + static_cast<std::ptrdiff_t>(extra));
+    const std::string_view cid = r.start.conversation_id ? std::string_view(*r.start.conversation_id)
+                                                         : std::string_view{};
+    conversations.park_warm(*r.start.cache_namespace, committed, model.export_conversation_state(), cid);
   }
 
   size_t erase_namespace(std::string_view namespace_id) {
@@ -610,7 +745,9 @@ struct Service::Impl {
     int64_t generated = 0;
     try {
       model.reset();
-      tokens = model.generate(r.prompt, static_cast<int>(r.start.objective.max_output_tokens), g.sampling, true,
+      const int restored = restore_cached_prefix(r, model);
+      const std::vector<int32_t> delta(r.prompt.begin() + restored, r.prompt.end());
+      tokens = model.generate(delta, static_cast<int>(r.start.objective.max_output_tokens), g.sampling, true,
                               &timing, [&](int32_t token) {
                                 if (++generated == 1) g.finish_prefill();
                                 return g.on_token(token);
@@ -619,7 +756,15 @@ struct Service::Impl {
       const char* stage = r.sent_text.empty() ? "running" : "partial_output";
       return failed_outcome(r, execution_error(error, stage), g.queue_ms, generated, timing);
     }
-    return g.complete(tokens, timing);
+    Outcome out = g.complete(tokens, timing);
+    if (out.status == "completed") {
+      try {
+        park_completed_turn(r, model, tokens);
+      } catch (...) {
+        // Caching is an optimization; never fail an already completed user response.
+      }
+    }
+    return out;
   }
 
   // ---- batched execution --------------------------------------------------------
@@ -690,10 +835,12 @@ struct Service::Impl {
     try {
       m.model->select_sequence(slot->sequence);
       m.model->reset();
+      const int restored = restore_cached_prefix(*r, *m.model);
       const auto output_limit = static_cast<size_t>(r->start.objective.max_output_tokens);
       slot->tokens.reserve(output_limit);
       slot->timing.token_times.reserve(output_limit);
-      const float* logits = m.model->prefill(r->prompt.data(), static_cast<int>(r->prompt.size()));
+      const float* logits = m.model->prefill(r->prompt.data() + restored,
+                                             static_cast<int>(r->prompt.size()) - restored);
       slot->g->finish_prefill();
       token = sample_token(logits, m.model->vocab_size(), slot->g->sampling, 0);
     } catch (const std::exception& error) {
@@ -786,10 +933,22 @@ struct Service::Impl {
   }
 
   void end(Slot& slot, Outcome out) {
-    if (uses_paged_kv(options.kv_cache)) {
-      slot.r->model->model->select_sequence(slot.sequence);
+    slot.r->model->model->select_sequence(slot.sequence);
+    if (out.status == "completed") {
+      try {
+        park_completed_turn(*slot.r, *slot.r->model->model, slot.tokens);
+      } catch (...) {
+      }
+    }
+    if (uses_paged_kv(slot.r->model->model->kv_cache())) {
       slot.r->model->model->reset();
     }
+    size_t active_remaining = 0;
+    for (bool b : slot.r->model->busy) {
+      if (b) ++active_remaining;
+    }
+    if (active_remaining > 0) --active_remaining;
+    apply_live_capacity_plan(active_remaining);
     out.metrics.maximum_batch_size = slot.largest_batch;
     finish(*slot.r, std::move(out));
     slot.r->model->busy[static_cast<size_t>(slot.sequence)] = false;
@@ -940,6 +1099,10 @@ void Service::control(std::string_view document) { impl_->control(document); }
 void Service::wait_idle() { impl_->wait_idle(); }
 bool Service::set_policy(const LokahiPolicy& policy) { return impl_->set_policy(policy); }
 size_t Service::erase_namespace(std::string_view namespace_id) { return impl_->erase_namespace(namespace_id); }
+
+ConversationCacheStats Service::conversation_cache_stats() const {
+  return impl_->conversations.stats();
+}
 
 ServiceMemoryPeaks Service::memory_peaks() const {
   return {impl_->ram->peak(), impl_->ssd->peak(), peak_rss_bytes()};

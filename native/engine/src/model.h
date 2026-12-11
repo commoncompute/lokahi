@@ -277,6 +277,11 @@ class Model {
   virtual SealedTextPrefix sealed_text_prefix() const;
   virtual void load_text_prefix(size_t tokens, std::span<const std::string> pages,
                                 std::span<const std::string> recurrent, const KvSpillStore& store);
+  // Multi-turn conversation state export/restore (paged KV + optional Gated DeltaNet banks).
+  virtual bool supports_conversation_snapshot() const { return false; }
+  virtual bool is_hybrid_recurrent() const { return false; }
+  virtual std::vector<std::byte> export_conversation_state() const;
+  virtual int restore_conversation_state(std::span<const int32_t> max_prefix, std::span<const std::byte> blob);
   virtual int sequence() const { return 0; }
   virtual std::vector<int32_t> decode_batch(const std::vector<BatchStep>& steps);
   virtual const float* batch_logits() const { return nullptr; }

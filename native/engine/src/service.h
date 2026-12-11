@@ -26,6 +26,7 @@
 #include <string_view>
 #include <vector>
 
+#include "conversation_cache.h"
 #include "governor.h"
 #include "model.h"
 
@@ -52,9 +53,11 @@ struct ServiceOptions {
   std::optional<size_t> kv_page_budget_bytes, kv_backing_budget_bytes, kv_private_row_budget_bytes;
   std::string kv_backing_dir;
   std::string kv_spill_dir;      // Private local SSD directory for encrypted Cold conversation spill.
+  bool conversation_cache = false;  // Enable multi-turn Warm RAM (+ Cold SSD when kv_spill_dir is set) caching.
   double conversation_ttl_seconds = 600.0;  // Idle TTL before cached Warm/Cold chats are securely erased.
   std::optional<size_t> ram_budget_bytes;  // Inference allocation ceiling across the service.
   std::optional<size_t> ssd_budget_bytes;  // Live SSD ceiling across the service.
+  std::optional<size_t> ssd_reserve_bytes;  // Minimum SSD free-space reserve (defaults to 40 GiB).
   std::string kv_page_layout = "standard";
   bool kv_center_keys = false;
   bool kv_orthogonal_sketch = false;
@@ -113,6 +116,9 @@ class Service {
 
   // Securely wipes and erases all cached Warm/Cold KV state for `namespace_id`.
   size_t erase_namespace(std::string_view namespace_id);
+
+  // Live Warm RAM and Encrypted Cold SSD conversation cache counters.
+  ConversationCacheStats conversation_cache_stats() const;
 
   // Diagnostic only. The process RSS is measured separately from reservations.
   ServiceMemoryPeaks memory_peaks() const;

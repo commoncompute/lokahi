@@ -200,6 +200,27 @@ std::span<const uint16_t> halves(const std::byte* row, size_t count) {
   return {reinterpret_cast<const uint16_t*>(row), count};
 }
 
+uint32_t snapshot_flags(const PagedKvOptions& o) {
+  return (o.channel_keys ? 1u : 0u) | (o.center_keys ? 2u : 0u) | (o.correct_page_values ? 4u : 0u) |
+         (o.orthogonal_sketch ? 8u : 0u) | (o.layer_major ? 16u : 0u);
+}
+
+template <typename T>
+void append_pod(std::vector<std::byte>& out, const T& value) {
+  const size_t at = out.size();
+  out.resize(at + sizeof(T));
+  std::memcpy(out.data() + at, &value, sizeof(T));
+}
+
+template <typename T>
+T read_pod(std::span<const std::byte> blob, size_t& offset) {
+  LK_CHECK(offset <= blob.size() && blob.size() - offset >= sizeof(T), "truncated paged KV snapshot");
+  T value{};
+  std::memcpy(&value, blob.data() + offset, sizeof(T));
+  offset += sizeof(T);
+  return value;
+}
+
 }  // namespace
 
 struct PagedKvCache::Index {
@@ -814,6 +835,170 @@ PagedKvCache::Sequence PagedKvCache::load_sealed_pages(size_t tokens, std::span<
     state.branch.pages.push_back({std::move(node), std::move(page), begin});
   }
   state.branch.committed = tokens;
+  return result;
+}
+
+std::vector<std::byte> PagedKvCache::Sequence::serialize_snapshot() const {
+  LK_CHECK(staged() == 0 && !state_->spill_store, "paged KV snapshot requires an idle resident sequence");
+  const Index& index = *state_->index;
+  const size_t row_bytes = checked_mul(index.half_words, sizeof(uint16_t));
+  size_t total_bytes = 4 + sizeof(uint32_t) + 3 * sizeof(uint64_t) + sizeof(int32_t) + sizeof(uint32_t) +
+                       2 * sizeof(uint64_t);
+  for (const Slot& slot : state_->branch.pages) {
+    const auto& view = slot.page->view;
+    LK_CHECK(view.bytes != nullptr, "paged KV snapshot encountered an unresident page");
+    total_bytes = checked_add(total_bytes, checked_add(sizeof(uint32_t) + 4 + sizeof(uint64_t), view.payload_bytes));
+  }
+  total_bytes = checked_add(total_bytes,
+                            checked_mul(state_->branch.partial.size(), checked_add(sizeof(int32_t), row_bytes)));
+
+  std::vector<std::byte> out;
+  out.reserve(total_bytes);
+  const std::array<char, 4> magic{'L', 'K', 'K', 'V'};
+  append_pod(out, magic);
+  append_pod<uint32_t>(out, 1u);
+  append_pod<uint64_t>(out, static_cast<uint64_t>(state_->branch.committed));
+  append_pod<uint64_t>(out, static_cast<uint64_t>(index.half_words));
+  append_pod<uint64_t>(out, static_cast<uint64_t>(index.packed_page_bytes));
+  append_pod<int32_t>(out, static_cast<int32_t>(index.options.scalar_bits));
+  append_pod<uint32_t>(out, snapshot_flags(index.options));
+  append_pod<uint64_t>(out, static_cast<uint64_t>(state_->branch.pages.size()));
+  append_pod<uint64_t>(out, static_cast<uint64_t>(state_->branch.partial.size()));
+  for (const Slot& slot : state_->branch.pages) {
+    const auto& view = slot.page->view;
+    append_pod<uint32_t>(out, static_cast<uint32_t>(view.tokens));
+    const std::array<uint8_t, 4> meta{static_cast<uint8_t>(view.compressed ? 1u : 0u), 0u, 0u, 0u};
+    append_pod(out, meta);
+    append_pod<uint64_t>(out, static_cast<uint64_t>(view.payload_bytes));
+    const size_t at = out.size();
+    out.resize(at + view.payload_bytes);
+    std::memcpy(out.data() + at, view.bytes.get(), view.payload_bytes);
+  }
+  for (const Token& token : state_->branch.partial) {
+    append_pod<int32_t>(out, token.id);
+    const size_t at = out.size();
+    out.resize(at + row_bytes);
+    std::memcpy(out.data() + at, token.data(), row_bytes);
+  }
+  return out;
+}
+
+PagedKvCache::Sequence PagedKvCache::deserialize_snapshot(std::span<const std::byte> blob,
+                                                          std::span<const int32_t> prefix_tokens) const {
+  size_t offset = 0;
+  const auto magic = read_pod<std::array<char, 4>>(blob, offset);
+  LK_CHECK((magic == std::array<char, 4>{'L', 'K', 'K', 'V'}), "invalid paged KV snapshot magic");
+  const uint32_t version = read_pod<uint32_t>(blob, offset);
+  LK_CHECK(version == 1u, "unsupported paged KV snapshot version");
+  const auto saved_committed = static_cast<size_t>(read_pod<uint64_t>(blob, offset));
+  const auto saved_half_words = static_cast<size_t>(read_pod<uint64_t>(blob, offset));
+  const auto saved_packed_bytes = static_cast<size_t>(read_pod<uint64_t>(blob, offset));
+  const int32_t saved_bits = read_pod<int32_t>(blob, offset);
+  const uint32_t saved_flags = read_pod<uint32_t>(blob, offset);
+  const auto num_pages = static_cast<size_t>(read_pod<uint64_t>(blob, offset));
+  const auto num_partial = static_cast<size_t>(read_pod<uint64_t>(blob, offset));
+
+  LK_CHECK(saved_half_words == index_->half_words && saved_packed_bytes == index_->packed_page_bytes &&
+               saved_bits == index_->options.scalar_bits && saved_flags == snapshot_flags(index_->options) &&
+               saved_committed <= index_->options.max_context,
+           "paged KV snapshot configuration mismatch");
+
+  struct ParsedPage {
+    size_t tokens;
+    bool compressed;
+    size_t payload_bytes;
+    const std::byte* data;
+  };
+  const size_t row_bytes = checked_mul(index_->half_words, sizeof(uint16_t));
+  std::vector<ParsedPage> parsed_pages;
+  parsed_pages.reserve(num_pages);
+  size_t sum_tokens = 0;
+  size_t last_compressed_end = 0;
+  bool saw_uncompressed_after_sink = false;
+  for (size_t i = 0; i < num_pages; ++i) {
+    const size_t tokens = read_pod<uint32_t>(blob, offset);
+    const auto meta = read_pod<std::array<uint8_t, 4>>(blob, offset);
+    const bool compressed = meta[0] != 0;
+    const auto payload_bytes = static_cast<size_t>(read_pod<uint64_t>(blob, offset));
+    const size_t expected_tokens = i == 0 ? sink_tokens : page_tokens;
+    LK_CHECK(tokens == expected_tokens, "invalid page length in paged KV snapshot");
+    LK_CHECK(!(i == 0 && compressed), "sink page cannot be compressed in paged KV snapshot");
+    LK_CHECK(!compressed || (index_->options.scalar_bits > 0 && !saw_uncompressed_after_sink),
+             "invalid compressed page ordering in paged KV snapshot");
+    if (i > 0 && !compressed) saw_uncompressed_after_sink = true;
+    const size_t expected_bytes = compressed ? index_->packed_page_bytes : checked_mul(tokens, row_bytes);
+    LK_CHECK(payload_bytes == expected_bytes && blob.size() - offset >= payload_bytes,
+             "invalid page payload size in paged KV snapshot");
+    parsed_pages.push_back({tokens, compressed, payload_bytes, blob.data() + offset});
+    offset += payload_bytes;
+    sum_tokens = checked_add(sum_tokens, tokens);
+    if (compressed) last_compressed_end = sum_tokens;
+  }
+  const size_t partial_limit = num_pages == 0 ? sink_tokens : page_tokens;
+  LK_CHECK(num_partial < partial_limit && checked_add(sum_tokens, num_partial) == saved_committed,
+           "paged KV snapshot token count mismatch");
+  const size_t partial_record_bytes = checked_add(sizeof(int32_t), row_bytes);
+  LK_CHECK(blob.size() - offset == checked_mul(num_partial, partial_record_bytes),
+           "paged KV snapshot trailing size mismatch");
+  const std::byte* partial_base = blob.data() + offset;
+
+  size_t target = std::min<size_t>(saved_committed, prefix_tokens.size());
+  if (index_->options.scalar_bits > 0 && last_compressed_end > 0 &&
+      target < checked_add(last_compressed_end, index_->options.fp16_tail)) {
+    target = std::min<size_t>(target, sink_tokens);
+  }
+
+  auto result = lookup({});
+  result.isolate();
+  if (target == 0) return result;
+
+  auto& state = *result.state_;
+  size_t pos = 0;
+  for (const ParsedPage& p : parsed_pages) {
+    if (pos >= target) break;
+    if (pos + p.tokens <= target) {
+      size_t allocation = 0;
+      auto memory = allocate_page(p.payload_bytes, allocation, index_->allocations);
+      std::memcpy(memory.get(), p.data, p.payload_bytes);
+      auto page = std::make_shared<Page>(
+          Page{{std::move(memory), p.payload_bytes, allocation, p.tokens, p.compressed, pos}, nullptr});
+      auto node = std::make_shared<Node>();
+      if (p.compressed) {
+        node->compressed = page;
+        ++state.next_uncompressed;
+      } else {
+        node->half = page;
+      }
+      pos += p.tokens;
+      state.branch.pages.push_back({std::move(node), std::move(page), pos});
+    } else {
+      LK_CHECK(!p.compressed, "cannot split a compressed TurboQuant page mid-block");
+      const size_t rem = target - pos;
+      state.branch.partial.reserve(rem);
+      std::vector<uint16_t> row_buf(index_->half_words);
+      for (size_t r = 0; r < rem; ++r) {
+        std::memcpy(row_buf.data(), p.data + r * row_bytes, row_bytes);
+        LK_CHECK(finite_fp16(row_buf) && prefix_tokens[pos + r] >= 0, "invalid truncated row in paged KV snapshot");
+        state.branch.partial.push_back({prefix_tokens[pos + r], index_->allocate_row(row_buf.data()), {}});
+      }
+      pos += rem;
+      break;
+    }
+  }
+  if (pos < target) {
+    const size_t rem = target - pos;
+    LK_CHECK(rem <= num_partial, "paged KV snapshot partial tail underrun");
+    state.branch.partial.reserve(rem);
+    std::vector<uint16_t> row_buf(index_->half_words);
+    for (size_t r = 0; r < rem; ++r) {
+      const std::byte* rec = partial_base + r * partial_record_bytes;
+      std::memcpy(row_buf.data(), rec + sizeof(int32_t), row_bytes);
+      LK_CHECK(finite_fp16(row_buf) && prefix_tokens[pos + r] >= 0, "invalid partial row in paged KV snapshot");
+      state.branch.partial.push_back({prefix_tokens[pos + r], index_->allocate_row(row_buf.data()), {}});
+    }
+    pos += rem;
+  }
+  state.branch.committed = pos;
   return result;
 }
 
