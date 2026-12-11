@@ -31,6 +31,7 @@
 #include "metal/metal_common.h"
 #include "metal/gpu_cores.h"
 #include "metal/metal_paged_kv.h"
+#include "metal/metal_weight_io.h"
 
 @interface LokahiBufferReservation : NSObject {
  @public
@@ -258,7 +259,7 @@ class WeightArena {
     return items_.size() - 1;
   }
 
-  void finalize(UploadedWeightRegions* shared, bool exclusive_owner) {
+  void finalize(UploadedWeightRegions* shared, bool exclusive_owner, bool allow_zero_copy = true) {
     if (shared && !shared->regions.empty()) {
       LK_CHECK(shared->device == device_ && shared->regions.size() == items_.size(),
                "metal: incompatible shared weight arena");
@@ -299,7 +300,7 @@ class WeightArena {
     std::vector<id<MTLBuffer>> zero_copy_buffers(mapped_files_.size(), nil);
     for (size_t f = 0; f < mapped_files_.size(); ++f) {
       if (!file_seen[f]) continue;
-      if (file_all_aligned[f]) {
+      if (allow_zero_copy && file_all_aligned[f]) {
         const auto& mf = mapped_files_[f];
         id<MTLBuffer> zbuf = [device_ newBufferWithBytesNoCopy:const_cast<uint8_t*>(mf->data())
                                                         length:mf->mapped_size()
@@ -485,6 +486,8 @@ class DecoderMetal final : public Model {
         prefill_f32_inputs_(c_.num_experts == 0 && options.prefill_f32_inputs.value_or(
             !c_.has_linear() && options.kv_cache == "tq2_5" && options.kv_center_keys &&
             options.kv_page_layout == "standard" && !options.kv_orthogonal_sketch)),
+        max_resident_weight_bytes_(options.max_resident_weight_bytes),
+        weight_prefetch_distance_(options.weight_prefetch_distance),
         tuning_(options.tuning) {
     @autoreleasepool {
       device_ = shared && shared->device ? shared->device : MTLCreateSystemDefaultDevice();
@@ -549,7 +552,31 @@ class DecoderMetal final : public Model {
   }
   double kv_bytes() const { return kv_f16_ ? 2.0 : 4.0; }
   int position() const override { return position_; }
-  size_t weight_bytes() const override { return w_->matrix_bytes(); }
+  size_t weight_bytes() const override { return total_matrix_bytes_; }
+  size_t resident_weight_bytes() const override {
+    return weight_streaming_active() ? device_weight_bytes_ : total_matrix_bytes_;
+  }
+  std::optional<WeightStreamStats> weight_stream_stats() const override {
+    if (!weight_streaming_active()) return std::nullopt;
+    WeightStreamStats st;
+    st.active = true;
+    st.moe_expert_streaming = moe_streaming_;
+    st.rolling_layer_streaming = rolling_slots_ > 0;
+    st.using_metal_io_queue = weight_io_ && (weight_io_->used_metal_io_queue() || weight_io_->has_metal_io_queue());
+    st.budget_bytes = max_resident_weight_bytes_.value_or(0);
+    st.resident_weight_bytes = device_weight_bytes_;
+    st.total_weight_bytes = total_matrix_bytes_;
+    st.pinned_layers = rolling_slots_ > 0 ? pinned_layers_ : static_cast<size_t>(c_.num_layers);
+    st.rolling_slots = rolling_slots_;
+    st.expert_cache_slots = moe_cache_ ? moe_cache_->capacity_slots() : 0;
+    st.bytes_loaded = weight_io_ ? weight_io_->bytes_loaded() : 0;
+    st.rolling_layer_loads = rolling_layer_loads_;
+    st.expert_hits = moe_expert_hits_;
+    st.expert_misses = moe_expert_misses_;
+    st.io_seconds = weight_io_ ? weight_io_->io_seconds() : 0.0;
+    st.stall_seconds = weight_io_ ? weight_io_->stall_seconds() : 0.0;
+    return st;
+  }
 
   int max_sequences() const override { return sequences_; }
   int sequence() const override { return current_; }
@@ -1014,7 +1041,9 @@ class DecoderMetal final : public Model {
   std::vector<int32_t> generate(const std::vector<int32_t>& prompt, int max_new, const SamplingParams& sampling,
                                 bool stop_at_eos, GenerationTiming* timing, const TokenCallback& on_token,
                                 std::vector<float>* first_logits) override {
-    if (paged_) return Model::generate(prompt, max_new, sampling, stop_at_eos, timing, on_token, first_logits);
+    if (paged_ || weight_streaming_active()) {
+      return Model::generate(prompt, max_new, sampling, stop_at_eos, timing, on_token, first_logits);
+    }
     std::vector<int32_t> out;
     if (first_logits) first_logits->clear();
     if (max_new <= 0) return out;
@@ -1245,10 +1274,95 @@ class DecoderMetal final : public Model {
     expert_fix_.push_back({target, ids});
   }
 
+  bool weight_streaming_active() const noexcept { return moe_streaming_ || rolling_slots_ > 0; }
+
+  FileSlice locate_file_slice(const void* ptr, size_t bytes, size_t dst_offset) const {
+    if (bytes == 0) return {};
+    LK_CHECK(w_->checkpoint != nullptr, "metal: weight streaming requires a file-backed checkpoint");
+    for (const auto& mf : w_->checkpoint->files()) {
+      if (mf && mf->contains_range(ptr, bytes)) {
+        const auto off = static_cast<uint64_t>(static_cast<const uint8_t*>(ptr) - mf->data());
+        return FileSlice{mf->path(), off, bytes, dst_offset};
+      }
+    }
+    throw Error("metal: streamed weight tensor does not map to a checkpoint file shard");
+  }
+
+  static size_t linear_slot_bytes(const Linear& l) {
+    if (l.rows == 0 || l.cols == 0) return 0;
+    const size_t words = static_cast<size_t>(l.rows * l.words_per_row()) * 4;
+    const size_t scales = static_cast<size_t>(l.rows * l.groups_per_row()) * 2;
+    return align_up(words, 256) + 2 * align_up(scales, 256);
+  }
+
+  size_t estimate_layer_matrix_bytes(const DecoderLayer& L, int layer) const {
+    size_t b = 0;
+    if (c_.is_linear(layer)) {
+      if (L.in_proj_qkvz.rows > 0) {
+        b += linear_slot_bytes(L.in_proj_qkvz) + linear_slot_bytes(L.in_proj_ba);
+      } else {
+        b += linear_slot_bytes(L.in_proj_qkv) + linear_slot_bytes(L.in_proj_z) +
+             linear_slot_bytes(L.in_proj_b) + linear_slot_bytes(L.in_proj_a);
+      }
+      b += linear_slot_bytes(L.out_proj);
+    } else {
+      b += linear_slot_bytes(L.q_proj) + linear_slot_bytes(L.o_proj);
+      if (!c_.shares_kv(layer) && !c_.mla()) b += linear_slot_bytes(L.k_proj);
+      if (!c_.shares_kv(layer) && !c_.k_eq_v(layer) && !c_.mla()) b += linear_slot_bytes(L.v_proj);
+      if (c_.attn_gate_proj) b += linear_slot_bytes(L.attn_gate);
+    }
+    if (c_.per_layer_input > 0) {
+      b += linear_slot_bytes(L.per_layer_gate) + linear_slot_bytes(L.per_layer_proj);
+    }
+    if (!c_.is_moe(layer) || c_.experts_beside_mlp) {
+      b += linear_slot_bytes(L.gate_proj) + linear_slot_bytes(L.up_proj) + linear_slot_bytes(L.down_proj);
+    }
+    return b;
+  }
+
+  GpuLinear add_rolling_linear(const Linear& l, id<MTLBuffer> buf, size_t& cursor, std::vector<FileSlice>& slices) {
+    GpuLinear g;
+    g.rows = static_cast<int>(l.rows);
+    g.cols = static_cast<int>(l.cols);
+    g.bits = l.quant.bits;
+    g.group = l.quant.group_size;
+    g.bf16 = l.scale_dtype == DType::BF16;
+    const size_t words = static_cast<size_t>(l.rows * l.words_per_row()) * 4;
+    const size_t scales = static_cast<size_t>(l.rows * l.groups_per_row()) * 2;
+    g.words = {buf, cursor};
+    slices.push_back(locate_file_slice(l.words, words, cursor));
+    cursor += align_up(words, 256);
+    g.scales = {buf, cursor};
+    slices.push_back(locate_file_slice(l.scales, scales, cursor));
+    cursor += align_up(scales, 256);
+    g.biases = {buf, cursor};
+    slices.push_back(locate_file_slice(l.biases, scales, cursor));
+    cursor += align_up(scales, 256);
+    return g;
+  }
+
   void upload(UploadedWeightRegions* shared) {
+    total_matrix_bytes_ = w_->matrix_bytes();
+    const bool want_stream =
+        shared == nullptr && max_resident_weight_bytes_.has_value() && *max_resident_weight_bytes_ < total_matrix_bytes_;
+    if (want_stream && w_->checkpoint) {
+      for (const auto& mf : w_->checkpoint->files()) {
+        if (mf) validate_ssd_weight_path(mf->path());
+      }
+    }
+    const bool try_moe_stream = want_stream && c_.num_experts > 0;
+    const bool try_rolling_stream = want_stream && c_.num_experts == 0 && !c_.mla();
+    if (want_stream && !try_moe_stream && !try_rolling_stream) {
+      throw ByteBudgetExceeded("metal: max_resident_weight_bytes (" +
+                               std::to_string(*max_resident_weight_bytes_) +
+                               ") is below checkpoint weight bytes (" + std::to_string(total_matrix_bytes_) + ")");
+    }
+
     WeightArena arena(device_);
-    if (w_->checkpoint) arena.register_mapped_files(w_->checkpoint->files());
-    if (w_->mtp && w_->mtp->checkpoint) arena.register_mapped_files(w_->mtp->checkpoint->files());
+    if (!want_stream) {
+      if (w_->checkpoint) arena.register_mapped_files(w_->checkpoint->files());
+      if (w_->mtp && w_->mtp->checkpoint) arena.register_mapped_files(w_->mtp->checkpoint->files());
+    }
     std::vector<std::pair<GpuLinear*, std::array<size_t, 3>>> linear_fix;
     std::vector<std::pair<BufRef*, size_t>> vector_fix;
     auto add_vector = [&](std::span<const float> v, BufRef* target) {
@@ -1301,10 +1415,56 @@ class DecoderMetal final : public Model {
     // The MTP head's layer, when it runs here, follows the decoder's.
     const bool mtp = w_->mtp.has_value() && mtp_refused_.empty();
     layers_.resize(w_->layers.size() + (mtp ? 1 : 0));
+
+    // Pre-plan dense rolling-layer window when requested.
+    RollingLayerPlan rolling_plan{};
+    if (try_rolling_stream) {
+      std::vector<size_t> layer_bytes(w_->layers.size(), 0);
+      size_t backbone_est = linear_slot_bytes(w_->embed) + (w_->tied_lm_head ? 0 : linear_slot_bytes(w_->lm_head)) +
+                            linear_slot_bytes(w_->embed_per_layer) + linear_slot_bytes(w_->per_layer_model_proj);
+      backbone_est += align_up(w_->final_norm.size() * sizeof(float), 256) + 8192;
+      for (size_t i = 0; i < w_->layers.size(); ++i) {
+        const DecoderLayer& L = w_->layers[i];
+        layer_bytes[i] = estimate_layer_matrix_bytes(L, static_cast<int>(i));
+        // 1D norms/taps stay pinned in the arena.
+        for (const auto* vec : {&L.attn_norm, &L.mlp_norm, &L.attn_post_norm, &L.mlp_post_norm, &L.q_norm, &L.k_norm,
+                                &L.q_bias, &L.k_bias, &L.v_bias, &L.o_bias, &L.sinks, &L.conv, &L.decay_rate,
+                                &L.dt_bias, &L.linear_norm, &L.per_layer_norm}) {
+          if (!vec->empty()) backbone_est += align_up(vec->size() * sizeof(float), 256);
+        }
+      }
+      if (mtp) {
+        backbone_est += linear_slot_bytes(w_->mtp->fc) +
+                        estimate_layer_matrix_bytes(w_->mtp->layer, c_.num_layers) + 16384;
+      }
+      rolling_plan = plan_rolling_layers(backbone_est, layer_bytes, *max_resident_weight_bytes_,
+                                         weight_prefetch_distance_);
+      if (rolling_plan.rolling_slots > 0) {
+        pinned_layers_ = rolling_plan.pinned_layers;
+        rolling_slots_ = rolling_plan.rolling_slots;
+        unpinned_layer_slices_.resize(w_->layers.size());
+        for (size_t s = 0; s < rolling_slots_; ++s) {
+          rolling_bufs_[s] = allocate_metal_buffer(
+              device_, std::max<size_t>(rolling_plan.slot_bytes, 256),
+              MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked);
+          LK_CHECK(rolling_bufs_[s] != nil, "metal: rolling layer slot allocation failed");
+        }
+        weight_io_ = std::make_unique<MetalWeightIO>(device_);
+      }
+    }
+
     for (size_t i = 0; i < layers_.size(); ++i) {
       const DecoderLayer& L = i < w_->layers.size() ? w_->layers[i] : w_->mtp->layer;
       GpuLayer& G = layers_[i];
       const int layer = static_cast<int>(i);
+      const bool unpinned_dense = rolling_slots_ > 0 && i < w_->layers.size() && i >= pinned_layers_;
+      id<MTLBuffer> roll_buf = unpinned_dense ? rolling_bufs_[(i - pinned_layers_) % rolling_slots_] : nil;
+      size_t roll_cursor = 0;
+      auto bind_lin = [&](const Linear& lin, GpuLinear* target) -> GpuLinear {
+        if (unpinned_dense) return add_rolling_linear(lin, roll_buf, roll_cursor, unpinned_layer_slices_[i]);
+        return add_linear(arena, lin, linear_fix, target);
+      };
+
       G.head_dim = c_.head_dim_of(layer);
       G.kv_heads = c_.kv_heads_of(layer);
       G.inter = c_.intermediate_of(layer);
@@ -1315,21 +1475,21 @@ class DecoderMetal final : public Model {
       if (G.linear) {
         G.grouped = L.in_proj_qkvz.rows > 0;
         if (G.grouped) {
-          G.in_qkvz = add_linear(arena, L.in_proj_qkvz, linear_fix, &G.in_qkvz);
-          G.in_ba = add_linear(arena, L.in_proj_ba, linear_fix, &G.in_ba);
+          G.in_qkvz = bind_lin(L.in_proj_qkvz, &G.in_qkvz);
+          G.in_ba = bind_lin(L.in_proj_ba, &G.in_ba);
         } else {
-          G.in_qkv = add_linear(arena, L.in_proj_qkv, linear_fix, &G.in_qkv);
-          G.in_z = add_linear(arena, L.in_proj_z, linear_fix, &G.in_z);
-          G.in_b = add_linear(arena, L.in_proj_b, linear_fix, &G.in_b);
-          G.in_a = add_linear(arena, L.in_proj_a, linear_fix, &G.in_a);
+          G.in_qkv = bind_lin(L.in_proj_qkv, &G.in_qkv);
+          G.in_z = bind_lin(L.in_proj_z, &G.in_z);
+          G.in_b = bind_lin(L.in_proj_b, &G.in_b);
+          G.in_a = bind_lin(L.in_proj_a, &G.in_a);
         }
-        G.out_proj = add_linear(arena, L.out_proj, linear_fix, &G.out_proj);
+        G.out_proj = bind_lin(L.out_proj, &G.out_proj);
       } else {
-        G.q = add_linear(arena, L.q_proj, linear_fix, &G.q);
-        if (G.own_kv && !c_.mla()) G.k = add_linear(arena, L.k_proj, linear_fix, &G.k);
-        if (G.own_kv && !G.k_eq_v && !c_.mla()) G.v = add_linear(arena, L.v_proj, linear_fix, &G.v);
-        G.o = add_linear(arena, L.o_proj, linear_fix, &G.o);
-        if (c_.attn_gate_proj) G.attn_gate = add_linear(arena, L.attn_gate, linear_fix, &G.attn_gate);
+        G.q = bind_lin(L.q_proj, &G.q);
+        if (G.own_kv && !c_.mla()) G.k = bind_lin(L.k_proj, &G.k);
+        if (G.own_kv && !G.k_eq_v && !c_.mla()) G.v = bind_lin(L.v_proj, &G.v);
+        G.o = bind_lin(L.o_proj, &G.o);
+        if (c_.attn_gate_proj) G.attn_gate = bind_lin(L.attn_gate, &G.attn_gate);
       }
       add_optional(L.conv, &G.conv_taps);
       add_optional(L.decay_rate, &G.decay_rate);
@@ -1368,20 +1528,24 @@ class DecoderMetal final : public Model {
         if (c_.shared_expert_gate) {
           G.shared_expert_gate = add_linear(arena, L.shared_expert_gate, linear_fix, &G.shared_expert_gate);
         }
-        add_experts(arena, L.expert_gate, &G.expert_gate);
-        add_experts(arena, L.expert_up, &G.expert_up);
-        add_experts(arena, L.expert_down, &G.expert_down);
+        if (!try_moe_stream || i >= w_->layers.size()) {
+          add_experts(arena, L.expert_gate, &G.expert_gate);
+          add_experts(arena, L.expert_up, &G.expert_up);
+          add_experts(arena, L.expert_down, &G.expert_down);
+        }
       }
       add_optional(L.router_bias, &G.router_bias);
       add_optional(L.router_correction, &G.router_correction);
-      add_optional(L.expert_gate_bias, &G.expert_gate.bias);
-      add_optional(L.expert_up_bias, &G.expert_up.bias);
-      add_optional(L.expert_down_bias, &G.expert_down.bias);
+      if (!try_moe_stream || i >= w_->layers.size() || !G.moe) {
+        add_optional(L.expert_gate_bias, &G.expert_gate.bias);
+        add_optional(L.expert_up_bias, &G.expert_up.bias);
+        add_optional(L.expert_down_bias, &G.expert_down.bias);
+      }
       add_optional(L.o_bias, &G.o_bias);
       add_optional(L.sinks, &G.sinks);
       if (c_.per_layer_input > 0) {
-        G.pl_gate = add_linear(arena, L.per_layer_gate, linear_fix, &G.pl_gate);
-        G.pl_proj = add_linear(arena, L.per_layer_proj, linear_fix, &G.pl_proj);
+        G.pl_gate = bind_lin(L.per_layer_gate, &G.pl_gate);
+        G.pl_proj = bind_lin(L.per_layer_proj, &G.pl_proj);
       }
       add_optional(L.per_layer_norm, &G.pl_norm);
       add_optional(L.router_input_scale, &G.router_input_scale);
@@ -1390,9 +1554,9 @@ class DecoderMetal final : public Model {
       add_optional(L.expert_norm, &G.expert_norm);
       add_optional(L.expert_post_norm, &G.expert_post_norm);
       if (!G.moe || c_.experts_beside_mlp) {
-        G.gate = add_linear(arena, L.gate_proj, linear_fix, &G.gate);
-        G.up = add_linear(arena, L.up_proj, linear_fix, &G.up);
-        G.down = add_linear(arena, L.down_proj, linear_fix, &G.down);
+        G.gate = bind_lin(L.gate_proj, &G.gate);
+        G.up = bind_lin(L.up_proj, &G.up);
+        G.down = bind_lin(L.down_proj, &G.down);
       }
       add_vector(L.attn_norm, &G.attn_norm);
       add_vector(L.mlp_norm, &G.mlp_norm);
@@ -1410,7 +1574,7 @@ class DecoderMetal final : public Model {
       add_vector(w_->mtp->hidden_norm, &mtp_hidden_norm_);
       add_vector(w_->mtp->final_norm, &mtp_final_norm_);
     }
-    arena.finalize(shared, shared == nullptr && w_.use_count() == 1);
+    arena.finalize(shared, shared == nullptr && w_.use_count() == 1, /*allow_zero_copy=*/!want_stream);
     staged_.clear();  // the arena has copied the staged expert stacks
     for (auto& [target, ids] : expert_fix_) {
       target->words = arena.get(ids[0]);
@@ -1428,7 +1592,140 @@ class DecoderMetal final : public Model {
     for (auto& [target, id] : vector_fix) *target = arena.get(id);
     for (auto& [target, source] : placeholders) *target = *source;
     if (tied_) lm_head_ = embed_;
-    device_weight_bytes_ = arena.bytes();
+
+    if (try_moe_stream) {
+      setup_moe_expert_streamer(arena.bytes());
+      device_weight_bytes_ = arena.bytes() + [moe_cache_buf_ length];
+    } else if (rolling_slots_ > 0) {
+      device_weight_bytes_ = arena.bytes() + rolling_slots_ * [rolling_bufs_[0] length];
+      LK_CHECK(device_weight_bytes_ <= *max_resident_weight_bytes_,
+               "metal: rolling residency exceeded max_resident_weight_bytes");
+    } else {
+      device_weight_bytes_ = arena.bytes();
+    }
+  }
+
+  void setup_moe_expert_streamer(size_t pinned_arena_bytes) {
+    const size_t budget = *max_resident_weight_bytes_;
+    if (budget <= pinned_arena_bytes) {
+      throw ByteBudgetExceeded("metal: max_resident_weight_bytes (" + std::to_string(budget) +
+                               ") is below pinned MoE backbone (" + std::to_string(pinned_arena_bytes) + " bytes)");
+    }
+    int ref_layer = -1;
+    size_t moe_layer_count = 0;
+    for (size_t i = 0; i < w_->layers.size(); ++i) {
+      if (c_.is_moe(static_cast<int>(i))) {
+        if (ref_layer < 0) ref_layer = static_cast<int>(i);
+        ++moe_layer_count;
+      }
+    }
+    LK_CHECK(ref_layer >= 0, "metal: MoE model has no MoE layers");
+    const DecoderLayer& R = w_->layers[static_cast<size_t>(ref_layer)];
+    const Linear &rg = R.expert_gate[0], &ru = R.expert_up[0], &rd = R.expert_down[0];
+    const bool mxfp4_gu = rg.quant.mxfp4(), mxfp4_d = rd.quant.mxfp4();
+    const size_t gu_words = static_cast<size_t>(rg.rows * rg.words_per_row()) * 4;
+    const size_t gu_scales = static_cast<size_t>(rg.rows * rg.groups_per_row()) * (mxfp4_gu ? 1 : 2);
+    const size_t gu_biases = mxfp4_gu ? 0 : gu_scales;
+    const size_t d_words = static_cast<size_t>(rd.rows * rd.words_per_row()) * 4;
+    const size_t d_scales = static_cast<size_t>(rd.rows * rd.groups_per_row()) * (mxfp4_d ? 1 : 2);
+    const size_t d_biases = mxfp4_d ? 0 : d_scales;
+    const size_t gu_out_bias = c_.expert_bias ? static_cast<size_t>(rg.rows) * sizeof(float) : 0;
+    const size_t d_out_bias = c_.expert_bias ? static_cast<size_t>(rd.rows) * sizeof(float) : 0;
+
+    moe_part_bytes_ = {gu_words, gu_scales, gu_biases, gu_words, gu_scales, gu_biases,
+                       d_words, d_scales, d_biases, gu_out_bias, gu_out_bias, d_out_bias};
+    auto cache_bytes_for = [&](size_t slots) {
+      size_t total = 0;
+      for (size_t p = 0; p < moe_part_bytes_.size(); ++p) {
+        total += align_up(std::max<size_t>(16, slots * moe_part_bytes_[p]), 256);
+      }
+      return total;
+    };
+
+    const size_t headroom = budget - pinned_arena_bytes;
+    const size_t min_slots = static_cast<size_t>(c_.experts_per_token);
+    if (cache_bytes_for(min_slots) > headroom) {
+      throw ByteBudgetExceeded("metal: max_resident_weight_bytes (" + std::to_string(budget) +
+                               ") cannot hold pinned MoE backbone plus top-" + std::to_string(min_slots) + " experts");
+    }
+    const size_t max_slots = moe_layer_count * static_cast<size_t>(c_.num_experts);
+    size_t lo = min_slots, hi = max_slots;
+    while (lo < hi) {
+      const size_t mid = lo + (hi - lo + 1) / 2;
+      if (cache_bytes_for(mid) <= headroom) lo = mid;
+      else hi = mid - 1;
+    }
+    const size_t slots = lo;
+    const size_t total_buf = cache_bytes_for(slots);
+    moe_cache_buf_ = allocate_metal_buffer(
+        device_, total_buf, MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked);
+    LK_CHECK(moe_cache_buf_ != nil, "metal: ExpertCache buffer allocation failed");
+    std::memset([moe_cache_buf_ contents], 0, total_buf);
+
+    size_t cursor = 0;
+    for (size_t p = 0; p < moe_part_bytes_.size(); ++p) {
+      moe_region_offsets_[p] = cursor;
+      cursor += align_up(std::max<size_t>(16, slots * moe_part_bytes_[p]), 256);
+    }
+
+    moe_expert_slices_.resize(w_->layers.size());
+    if (c_.expert_bias) moe_expert_out_biases_.resize(w_->layers.size());
+    for (size_t i = 0; i < w_->layers.size(); ++i) {
+      if (!c_.is_moe(static_cast<int>(i))) continue;
+      const DecoderLayer& L = w_->layers[i];
+      GpuLayer& G = layers_[i];
+      const Linear &lg = L.expert_gate[0], &lu = L.expert_up[0], &ld = L.expert_down[0];
+      LK_CHECK(lg.rows == rg.rows && lg.cols == rg.cols && lg.quant.bits == rg.quant.bits &&
+                   lg.quant.group_size == rg.quant.group_size && lg.scale_dtype == rg.scale_dtype &&
+                   lg.quant.mxfp4() == mxfp4_gu && lu.rows == ru.rows && ld.rows == rd.rows &&
+                   ld.cols == rd.cols && ld.quant.bits == rd.quant.bits &&
+                   ld.quant.group_size == rd.quant.group_size && ld.scale_dtype == rd.scale_dtype &&
+                   ld.quant.mxfp4() == mxfp4_d,
+               "metal: heterogeneous MoE expert shapes across layers are not supported by ExpertCache");
+      auto init_exp = [&](GpuExperts& target, const Linear& first, size_t p0, size_t bias_p) {
+        target.rows = static_cast<int>(first.rows);
+        target.cols = static_cast<int>(first.cols);
+        target.bits = first.quant.bits;
+        target.group = first.quant.group_size;
+        target.bf16 = first.scale_dtype == DType::BF16;
+        target.mxfp4 = first.quant.mxfp4();
+        target.words = {moe_cache_buf_, moe_region_offsets_[p0]};
+        target.scales = {moe_cache_buf_, moe_region_offsets_[p0 + 1]};
+        target.biases = {moe_cache_buf_, moe_region_offsets_[p0 + 2]};
+        target.bias = c_.expert_bias ? BufRef{moe_cache_buf_, moe_region_offsets_[bias_p]} : placeholder_;
+      };
+      init_exp(G.expert_gate, lg, 0, 9);
+      init_exp(G.expert_up, lu, 3, 10);
+      init_exp(G.expert_down, ld, 6, 11);
+
+      auto& layer_slices = moe_expert_slices_[i];
+      layer_slices.resize(static_cast<size_t>(c_.num_experts));
+      for (int e = 0; e < c_.num_experts; ++e) {
+        const auto ue = static_cast<size_t>(e);
+        auto& es = layer_slices[ue];
+        auto rec = [&](const Linear& m, bool mxfp4, size_t p0) {
+          es[p0] = locate_file_slice(m.words, moe_part_bytes_[p0], 0);
+          es[p0 + 1] = locate_file_slice(mxfp4 ? static_cast<const void*>(m.exponents)
+                                               : static_cast<const void*>(m.scales),
+                                         moe_part_bytes_[p0 + 1], 0);
+          if (!mxfp4) es[p0 + 2] = locate_file_slice(m.biases, moe_part_bytes_[p0 + 2], 0);
+        };
+        rec(L.expert_gate[ue], mxfp4_gu, 0);
+        rec(L.expert_up[ue], mxfp4_gu, 3);
+        rec(L.expert_down[ue], mxfp4_d, 6);
+      }
+      if (c_.expert_bias) {
+        moe_expert_out_biases_[i] = {
+            std::vector<float>(L.expert_gate_bias.begin(), L.expert_gate_bias.end()),
+            std::vector<float>(L.expert_up_bias.begin(), L.expert_up_bias.end()),
+            std::vector<float>(L.expert_down_bias.begin(), L.expert_down_bias.end()),
+        };
+      }
+    }
+    moe_cache_ = std::make_unique<ExpertCache>(c_.num_layers, c_.num_experts, slots);
+    weight_io_ = std::make_unique<MetalWeightIO>(device_);
+    streamed_chosen_ = shared_buffer(static_cast<size_t>(chunk_) * static_cast<size_t>(c_.experts_per_token) * sizeof(int32_t));
+    moe_streaming_ = true;
   }
 
   id<MTLBuffer> private_buffer(size_t bytes) {
@@ -2933,8 +3230,10 @@ class DecoderMetal final : public Model {
 
   // One matrix-vector product per (token, slot) pair, for short passes.
   void encode_experts_per_pair(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, id<MTLBuffer> input,
-                               int act, int has_bias) {
+                               int act, int has_bias, size_t input_off = 0, size_t out_off = 0,
+                               id<MTLBuffer> chosen_buf = nil) {
     const int K = c_.experts_per_token, I = c_.moe_intermediate, pairs = n * K;
+    id<MTLBuffer> active_chosen = chosen_buf != nil ? chosen_buf : chosen_;
     [enc setComputePipelineState:quant_pipeline("qmv_gather_glu", G.expert_gate.format())];
     bind(enc, G.expert_gate.words, 0);
     bind(enc, G.expert_gate.scales, 1);
@@ -2942,10 +3241,10 @@ class DecoderMetal final : public Model {
     bind(enc, G.expert_up.words, 3);
     bind(enc, G.expert_up.scales, 4);
     bind(enc, G.expert_up.biases, 5);
-    bind(enc, input, 0, 6);
+    bind(enc, input, input_off, 6);
     bind(enc, expert_hidden_, 0, 7);
     bytes(enc, GatherParams{I, c_.hidden_size, K, 1, act, has_bias, c_.swiglu_limit, 0, 0}, 8);
-    bind(enc, chosen_, 0, 9);
+    bind(enc, active_chosen, 0, 9);
     bind(enc, G.expert_gate.bias, 10);
     bind(enc, G.expert_up.bias, 11);
     [enc dispatchThreadgroups:MTLSizeMake(qmv_groups(I), static_cast<NSUInteger>(pairs), 1)
@@ -2955,21 +3254,85 @@ class DecoderMetal final : public Model {
     bind(enc, G.expert_down.scales, 1);
     bind(enc, G.expert_down.biases, 2);
     bind(enc, expert_hidden_, 0, 3);
-    bind(enc, expert_out_, 0, 4);
+    bind(enc, expert_out_, out_off, 4);
     bytes(enc, GatherParams{c_.hidden_size, I, K, 0, 0, has_bias, c_.swiglu_limit, 0, 0}, 5);
-    bind(enc, chosen_, 0, 6);
+    bind(enc, active_chosen, 0, 6);
     bind(enc, G.expert_down.bias, 7);
     [enc dispatchThreadgroups:MTLSizeMake(qmv_groups(c_.hidden_size), static_cast<NSUInteger>(pairs), 1)
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
   }
 
+  void encode_streamed_experts(__strong id<MTLComputeCommandEncoder>& enc, const GpuLayer& G, size_t layer_idx, int n,
+                               id<MTLBuffer> input, int act, int has_bias) {
+    // Commit the router pass so `chosen_` is readable on the host.
+    end_encoding(enc);
+    id<MTLCommandBuffer> router_cb = active_cb_;
+    [router_cb commit];
+    wait(router_cb);
+
+    const int K = c_.experts_per_token;
+    const size_t hidden = static_cast<size_t>(c_.hidden_size);
+    const int max_rows = std::max(1, static_cast<int>(moe_cache_->capacity_slots() / static_cast<size_t>(K)));
+    const int32_t* chosen_host = static_cast<const int32_t*>([chosen_ contents]);
+    auto* cache_bytes = static_cast<uint8_t*>([moe_cache_buf_ contents]);
+
+    for (int r0 = 0; r0 < n; r0 += max_rows) {
+      const int sub_n = std::min(max_rows, n - r0);
+      const int pairs = sub_n * K;
+      auto plan = moe_cache_->plan_batch(static_cast<int>(layer_idx),
+                                         {chosen_host + r0 * K, static_cast<size_t>(pairs)});
+      moe_expert_hits_ += plan.unique_hits;
+      moe_expert_misses_ += plan.unique_misses;
+      if (!plan.misses.empty()) {
+        std::vector<FileSlice> slices;
+        slices.reserve(plan.misses.size() * 9);
+        const auto& layer_table = moe_expert_slices_[layer_idx];
+        for (const auto& miss : plan.misses) {
+          const auto& es = layer_table[static_cast<size_t>(miss.expert)];
+          for (size_t p = 0; p < 9; ++p) {
+            if (es[p].length == 0) continue;
+            FileSlice s = es[p];
+            s.dst_offset = moe_region_offsets_[p] + static_cast<size_t>(miss.slot) * moe_part_bytes_[p];
+            slices.push_back(std::move(s));
+          }
+          if (c_.expert_bias) {
+            const auto& ob = moe_expert_out_biases_[layer_idx];
+            for (size_t b = 0; b < 3; ++b) {
+              const size_t part_idx = 9 + b;
+              const size_t row_bytes = moe_part_bytes_[part_idx];
+              std::memcpy(cache_bytes + moe_region_offsets_[part_idx] + static_cast<size_t>(miss.slot) * row_bytes,
+                          reinterpret_cast<const uint8_t*>(ob[b].data()) + static_cast<size_t>(miss.expert) * row_bytes,
+                          row_bytes);
+            }
+          }
+        }
+        weight_io_->load_sync(std::move(slices), moe_cache_buf_);
+      }
+      std::memcpy([streamed_chosen_ contents], plan.remapped_slots.data(),
+                  plan.remapped_slots.size() * sizeof(int32_t));
+      active_cb_ = [queue_ commandBuffer];
+      enc = [active_cb_ computeCommandEncoder];
+      const size_t in_off = static_cast<size_t>(r0) * hidden * sizeof(float);
+      const size_t out_off = static_cast<size_t>(r0 * K) * hidden * sizeof(float);
+      encode_experts_per_pair(enc, G, sub_n, input, act, has_bias, in_off, out_off, streamed_chosen_);
+      if (r0 + sub_n < n) {
+        end_encoding(enc);
+        id<MTLCommandBuffer> sub_cb = active_cb_;
+        [sub_cb commit];
+        wait(sub_cb);
+      }
+    }
+  }
+
   // `out` = the experts of the rows in `input`, weighted (plus the shared expert).
-  void encode_experts(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, id<MTLBuffer> input,
-                      id<MTLBuffer> out) {
+  void encode_experts(__strong id<MTLComputeCommandEncoder>& enc, const GpuLayer& G, size_t layer_idx, int n,
+                      id<MTLBuffer> input, id<MTLBuffer> out) {
     const int K = c_.experts_per_token;
     const int act = c_.activation == Activation::ClampedSwiglu ? 2 : c_.activation == Activation::Silu ? 1 : 0;
     const int has_bias = c_.expert_bias ? 1 : 0;
-    if (n >= tuning_.moe_grouped_min_tokens && groupable(G.expert_gate) && groupable(G.expert_down)) {
+    if (moe_streaming_ && layer_idx < w_->layers.size()) {
+      encode_streamed_experts(enc, G, layer_idx, n, input, act, has_bias);
+    } else if (n >= tuning_.moe_grouped_min_tokens && groupable(G.expert_gate) && groupable(G.expert_down)) {
       encode_experts_grouped(enc, G, n, input, act, has_bias);
     } else {
       encode_experts_per_pair(enc, G, n, input, act, has_bias);
@@ -3281,7 +3644,7 @@ class DecoderMetal final : public Model {
       encode_router(enc, G, n, router_in_);
       section(enc, "router", profiling ? traffic::linear(L.router, n) + traffic::rows(c_.num_experts, n, 1) : 0.0);
       const double expert_bytes = profiling ? expert_traffic(L, n) : 0.0;
-      encode_experts(enc, G, n, h_, moe_out_);
+      encode_experts(enc, G, l, n, h_, moe_out_);
       section(enc, "experts", expert_bytes);
       encode_add_normed(enc, r_, moe_out_, G.expert_post_norm, n);
       section(enc, "norm", profiling ? traffic::rows(c_.hidden_size, n, 3) + 4.0 * c_.hidden_size : 0.0);
@@ -3290,7 +3653,7 @@ class DecoderMetal final : public Model {
       section(enc, "router", profiling ? traffic::linear(L.router, n) + traffic::rows(c_.num_experts, n, 1) : 0.0);
       // While profiling the router has finished here, so its choices are readable.
       const double expert_bytes = profiling ? expert_traffic(L, n) : 0.0;
-      encode_experts(enc, G, n, h_, r_);
+      encode_experts(enc, G, l, n, h_, r_);
       section(enc, "experts", expert_bytes);
     } else {
       encode_mlp(enc, G, n, fuse_mlp_add);
@@ -3329,12 +3692,74 @@ class DecoderMetal final : public Model {
     section(enc, "residual_norm", residual_bytes());
   }
 
+  void prefetch_rolling_layer(size_t l) {
+    if (rolling_slots_ == 0 || l < pinned_layers_ || l >= w_->layers.size()) return;
+    const size_t s = (l - pinned_layers_) % rolling_slots_;
+    if (rolling_loaded_layer_[s] == static_cast<int>(l)) return;
+    if (rolling_pending_[s].has_value() && rolling_pending_[s]->tag == static_cast<int>(l)) return;
+    if (rolling_pending_[s].has_value()) {
+      weight_io_->wait(*rolling_pending_[s]);
+      rolling_pending_[s].reset();
+    }
+    if (rolling_reader_cb_[s] != nil) {
+      wait(rolling_reader_cb_[s]);
+      rolling_reader_cb_[s] = nil;
+    }
+    rolling_loaded_layer_[s] = -1;
+    rolling_pending_[s] = weight_io_->submit_async(unpinned_layer_slices_[l], rolling_bufs_[s], static_cast<int>(l));
+    ++rolling_layer_loads_;
+  }
+
+  void begin_rolling_layer(__strong id<MTLComputeCommandEncoder>& enc, size_t l, size_t pass_limit_layers) {
+    if (rolling_slots_ == 0) return;
+    if (l < pinned_layers_) {
+      if (l + 1 == pinned_layers_ && pinned_layers_ < pass_limit_layers) {
+        // Flush pinned prefix to the GPU so it runs in parallel with loading the first unpinned layer.
+        prefetch_rolling_layer(pinned_layers_);
+        end_encoding(enc);
+        id<MTLCommandBuffer> pinned_cb = active_cb_;
+        [pinned_cb commit];
+        active_cb_ = [queue_ commandBuffer];
+        enc = [active_cb_ computeCommandEncoder];
+      }
+      return;
+    }
+    const size_t s = (l - pinned_layers_) % rolling_slots_;
+    if (rolling_loaded_layer_[s] != static_cast<int>(l)) {
+      if (!(rolling_pending_[s].has_value() && rolling_pending_[s]->tag == static_cast<int>(l))) {
+        prefetch_rolling_layer(l);
+      }
+      weight_io_->wait(*rolling_pending_[s]);
+      rolling_pending_[s].reset();
+      rolling_loaded_layer_[s] = static_cast<int>(l);
+    }
+    if (rolling_slots_ == 2 && l + 1 < pass_limit_layers) {
+      prefetch_rolling_layer(l + 1);
+    }
+  }
+
+  void end_rolling_layer(__strong id<MTLComputeCommandEncoder>& enc, size_t l, size_t pass_limit_layers) {
+    if (rolling_slots_ == 0 || l < pinned_layers_) return;
+    const size_t s = (l - pinned_layers_) % rolling_slots_;
+    if (l + 1 < pass_limit_layers) {
+      end_encoding(enc);
+      id<MTLCommandBuffer> cb = active_cb_;
+      [cb commit];
+      rolling_reader_cb_[s] = cb;
+      active_cb_ = [queue_ commandBuffer];
+      enc = [active_cb_ computeCommandEncoder];
+    } else {
+      rolling_tail_slot_ = static_cast<int>(s);
+    }
+  }
+
   // Encodes n tokens at positions [start, start + n) whose ids are at
   // tokens + tokens_offset. When `last`, also the final projection and argmax.
   void encode_forward(__strong id<MTLComputeCommandEncoder>& enc, id<MTLBuffer> tokens, size_t tokens_offset, int n,
                       int start, bool last, int history_index) {
     const bool profiling = profiler_ != nullptr;
     const int64_t hidden = c_.hidden_size;
+    rolling_tail_slot_ = -1;
     [enc setComputePipelineState:quant_pipeline("embed_rows", embed_)];
     bind_weights(enc, embed_, 0);
     bind(enc, tokens, tokens_offset, 3);
@@ -3372,6 +3797,10 @@ class DecoderMetal final : public Model {
     // without logits and runs them on its last row with (shared_suffix()).
     const size_t full =
         verifying_ || mtp_on_ || batched_ ? decoder_layers : static_cast<size_t>(c_.shared_suffix());
+    const size_t pass_limit_layers = (full < decoder_layers && !last) ? full : decoder_layers;
+    if (rolling_slots_ > 0 && pinned_layers_ == 0 && pass_limit_layers > 0) {
+      prefetch_rolling_layer(0);
+    }
     // A plain pass wants its final layer's keys and values for every row but
     // its output for the last row only, and only in the last chunk (as MLX's
     // lazy graph computes it); attention layers (standard or latent) that own
@@ -3380,12 +3809,15 @@ class DecoderMetal final : public Model {
     const bool tail = full == decoder_layers && !verifying_ && !mtp_on_ && !batched_ && n > 1 && plan_.empty() &&
                       c_.per_layer_input == 0 && !final_layer.linear && (c_.mla() || final_layer.own_kv);
     for (size_t l = 0; l < full; ++l) {
+      begin_rolling_layer(enc, l, pass_limit_layers);
       if (tail && l + 1 == full) {
         encode_layer(enc, l, n, start, next_norm(l), last ? Rows::Last : Rows::None);
+        end_rolling_layer(enc, l, pass_limit_layers);
         if (!last) return;
         n = 1;
       } else {
         encode_layer(enc, l, n, start, next_norm(l));
+        end_rolling_layer(enc, l, pass_limit_layers);
       }
     }
     if (full < decoder_layers) {
@@ -3399,7 +3831,11 @@ class DecoderMetal final : public Model {
           encode_copy(enc, per_layer_, per_layer_, width, static_cast<size_t>(n - 1) * width * sizeof(float), 0);
         }
       }
-      for (size_t l = full; l < decoder_layers; ++l) encode_layer(enc, l, 1, start + n - 1, next_norm(l));
+      for (size_t l = full; l < decoder_layers; ++l) {
+        begin_rolling_layer(enc, l, pass_limit_layers);
+        encode_layer(enc, l, 1, start + n - 1, next_norm(l));
+        end_rolling_layer(enc, l, pass_limit_layers);
+      }
       n = 1;
     }
     if (mtp_on_) encode_mtp_follow(enc, tokens, tokens_offset, n, start);
@@ -3722,7 +4158,9 @@ class DecoderMetal final : public Model {
       run_paged_prefill({tokens, static_cast<size_t>(n)});
       return;
     }
-    const int pass_limit = tuning_.prefill_passes_per_buffer > 0 ? tuning_.prefill_passes_per_buffer : n;
+    const int pass_limit = weight_streaming_active()
+                               ? 1
+                               : (tuning_.prefill_passes_per_buffer > 0 ? tuning_.prefill_passes_per_buffer : n);
     for (int begin = 0; begin < n;) {
       @autoreleasepool {
         active_cb_ = [queue_ commandBuffer];
@@ -3751,6 +4189,10 @@ class DecoderMetal final : public Model {
     const EncodingScope encoding{enc};
     encode_forward(enc, token_, 0, 1, pos, true, history_index);
     end_encoding(enc);
+    if (rolling_tail_slot_ >= 0) {
+      rolling_reader_cb_[static_cast<size_t>(rolling_tail_slot_)] = active_cb_;
+      rolling_tail_slot_ = -1;
+    }
     pending_.push_back(active_cb_);
     return active_cb_;
   }
@@ -3789,6 +4231,29 @@ class DecoderMetal final : public Model {
   bool kv_f16_;  // standard attention's keys and values stored as FP16
   std::string kv_mode_;
   bool prefill_f32_inputs_;
+  std::optional<size_t> max_resident_weight_bytes_;
+  int weight_prefetch_distance_ = 1;
+  size_t total_matrix_bytes_ = 0;
+  std::unique_ptr<MetalWeightIO> weight_io_;
+  // Mode 1: Sparse MoE ExpertCache streaming.
+  bool moe_streaming_ = false;
+  std::unique_ptr<ExpertCache> moe_cache_;
+  id<MTLBuffer> moe_cache_buf_ = nil;
+  id<MTLBuffer> streamed_chosen_ = nil;
+  std::array<size_t, 12> moe_part_bytes_{};
+  std::array<size_t, 12> moe_region_offsets_{};
+  std::vector<std::vector<std::array<FileSlice, 9>>> moe_expert_slices_;
+  std::vector<std::array<std::vector<float>, 3>> moe_expert_out_biases_;
+  uint64_t moe_expert_hits_ = 0, moe_expert_misses_ = 0;
+  // Mode 2: Dense / hybrid rolling layer window.
+  size_t pinned_layers_ = 0, rolling_slots_ = 0;
+  std::array<id<MTLBuffer>, 2> rolling_bufs_ = {nil, nil};
+  std::array<int, 2> rolling_loaded_layer_ = {-1, -1};
+  std::array<id<MTLCommandBuffer>, 2> rolling_reader_cb_ = {nil, nil};
+  std::array<std::optional<MetalWeightIO::PendingLoad>, 2> rolling_pending_;
+  std::vector<std::vector<FileSlice>> unpinned_layer_slices_;
+  int rolling_tail_slot_ = -1;
+  uint64_t rolling_layer_loads_ = 0;
   std::vector<size_t> paged_slots_;
   std::optional<MetalPagedKv> paged_;
   struct PagedSlotInfo {

@@ -404,7 +404,15 @@ std::vector<int32_t> Model::generate_speculative(const std::vector<int32_t>& pro
 }
 
 std::unique_ptr<Model> load_model(const std::string& directory, const LoadOptions& options) {
-  auto weights = DecoderWeights::load(directory, options.draft_model);
+  std::shared_ptr<DecoderWeights> weights;
+  if (options.max_resident_weight_bytes.has_value()) {
+    // Demand-paged checkpoint inspection only; the backend pins <= max_resident_weight_bytes
+    // against inference_budget() and unmaps the file mappings immediately after setup.
+    const InferenceBudgetScope uncharged(nullptr);
+    weights = DecoderWeights::load(directory, options.draft_model);
+  } else {
+    weights = DecoderWeights::load(directory, options.draft_model);
+  }
   std::string backend = options.backend;
   if (backend == "auto" && uses_paged_kv(options.kv_cache)) backend = "cpu";
 #if defined(LOKAHI_WITH_METAL)

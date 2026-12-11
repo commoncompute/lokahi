@@ -58,6 +58,8 @@ struct ServiceOptions {
   std::optional<size_t> ram_budget_bytes;  // Inference allocation ceiling across the service.
   std::optional<size_t> ssd_budget_bytes;  // Live SSD ceiling across the service.
   std::optional<size_t> ssd_reserve_bytes;  // Minimum SSD free-space reserve (defaults to 40 GiB).
+  std::optional<size_t> max_resident_weight_bytes;  // Optional Plane B warm weight residency cap.
+  int weight_prefetch_distance = 1;
   std::string kv_page_layout = "standard";
   bool kv_center_keys = false;
   bool kv_orthogonal_sketch = false;

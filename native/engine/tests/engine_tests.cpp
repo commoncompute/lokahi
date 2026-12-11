@@ -1862,6 +1862,108 @@ void test_conversation_cache_and_encrypted_spill() {
   std::filesystem::remove_all(dir);
 }
 
+void test_weight_streamer_and_expert_cache() {
+  // 1. Unified-memory weight budget equation:
+  //    B_weights = min(B_user, B_runtime - B_KV - B_activation - B_temporary).
+  constexpr size_t kMiB = 1024ull * 1024ull;
+  EXPECT(compute_weight_residency_budget(512 * kMiB, 2048 * kMiB, 512 * kMiB, 256 * kMiB, 128 * kMiB) == 512 * kMiB);
+  EXPECT(compute_weight_residency_budget(1500 * kMiB, 2048 * kMiB, 512 * kMiB, 256 * kMiB, 128 * kMiB) == 1152 * kMiB);
+  // Saturates cleanly to 0 when non-weight budgets exceed runtime ceiling.
+  EXPECT(compute_weight_residency_budget(512 * kMiB, 500 * kMiB, 400 * kMiB, 200 * kMiB, 100 * kMiB) == 0);
+
+  // 2. Forbidden / HDD cold-archive paths fail closed immediately without disk access.
+  EXPECT(throws([] { validate_ssd_weight_path("/Volumes/Tyler HDD/model.safetensors"); }));
+  EXPECT(throws([] { validate_ssd_weight_path("/Volumes/Tyler HDD 6TB/archive/model.safetensors"); }));
+
+  // 3. Canonical LOKAHIPK v1 pack reader + F_NOCACHE PreadRangeLoader scatter reads.
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("lokahi_weight_pack_test_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path pack_path = dir / "weights.lkp";
+  std::vector<std::byte> t0(300), t1(512);
+  for (size_t i = 0; i < t0.size(); ++i) t0[i] = static_cast<std::byte>((i * 7 + 3) & 0xff);
+  for (size_t i = 0; i < t1.size(); ++i) t1[i] = static_cast<std::byte>((i * 19 + 11) & 0xff);
+  {
+    const std::string h0 = sha256_hex(t0);
+    const std::string h1 = sha256_hex(t1);
+    const uint64_t align = 4096;
+    const uint64_t off0 = 4096;
+    const uint64_t off1 = 8192;
+    const uint64_t fsize = off1 + t1.size();
+    const std::string manifest =
+        "{\"alignment\":4096,\"data_offset\":4096,\"file_size\":" + std::to_string(fsize) +
+        ",\"format\":\"lokahi-weight-pack\",\"tensors\":["
+        "{\"length\":300,\"name\":\"expert.0\",\"offset\":4096,\"sha256\":\"" + h0 + "\"},"
+        "{\"length\":512,\"name\":\"expert.1\",\"offset\":8192,\"sha256\":\"" + h1 + "\"}],"
+        "\"version\":1}";
+    const auto mdigest = sha256_digest(std::as_bytes(std::span(manifest.data(), manifest.size())));
+    std::vector<uint8_t> file(static_cast<size_t>(fsize), 0);
+    std::memcpy(file.data(), "LOKAHIPK", 8);
+    auto write_u32 = [&](size_t at, uint32_t v) {
+      for (int b = 0; b < 4; ++b) file[at + b] = static_cast<uint8_t>((v >> (8 * b)) & 0xffu);
+    };
+    auto write_u64 = [&](size_t at, uint64_t v) {
+      for (int b = 0; b < 8; ++b) file[at + b] = static_cast<uint8_t>((v >> (8 * b)) & 0xffu);
+    };
+    write_u32(8, 1u);
+    write_u32(12, 128u);
+    write_u64(16, manifest.size());
+    write_u64(24, off0);
+    write_u64(32, fsize);
+    std::memcpy(file.data() + 40, mdigest.data(), 32);
+    std::memcpy(file.data() + 128, manifest.data(), manifest.size());
+    std::memcpy(file.data() + off0, t0.data(), t0.size());
+    std::memcpy(file.data() + off1, t1.data(), t1.size());
+    (void)align;
+    std::ofstream out(pack_path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+  }
+  {
+    NativeWeightPack pack(pack_path);
+    EXPECT(pack.alignment() == 4096 && pack.tensors().size() == 2);
+    const auto r0 = pack.read_tensor("expert.0");
+    const auto r1 = pack.read_tensor("expert.1");
+    EXPECT(r0 == t0 && r1 == t1);
+
+    PreadRangeLoader loader;
+    std::vector<std::byte> dst(1024);
+    auto fut = loader.submit_async({pack.tensor_slice("expert.1", 128), pack.tensor_slice("expert.0", 700)},
+                                   dst.data(), dst.size());
+    EXPECT(fut.get() >= 0.0);
+    EXPECT(std::memcmp(dst.data() + 128, t1.data(), t1.size()) == 0);
+    EXPECT(std::memcmp(dst.data() + 700, t0.data(), t0.size()) == 0);
+  }
+  std::filesystem::remove_all(dir);
+
+  // 4. Sparse MoE ExpertCache: batch deduplication + frequency-boosted LRU retention.
+  ExpertCache ec(/*num_layers=*/2, /*num_experts=*/8, /*capacity_slots=*/3);
+  // Multi-chat batch routes [2, 5, 2, 5] -> deduplicated to 2 unique misses (experts 2 and 5).
+  const auto p1 = ec.plan_batch(0, std::array<int32_t, 4>{2, 5, 2, 5});
+  EXPECT(p1.unique_hits == 0 && p1.unique_misses == 2 && p1.misses.size() == 2);
+  EXPECT(p1.remapped_slots[0] == p1.remapped_slots[2] && p1.remapped_slots[1] == p1.remapped_slots[3]);
+  // Repeatedly hit hub expert 2 so its frequency score rises, while filling slot 2 with expert 6.
+  const auto p2 = ec.plan_batch(0, std::array<int32_t, 2>{2, 6});
+  EXPECT(p2.unique_hits == 1 && p2.unique_misses == 1);
+  const auto p3 = ec.plan_batch(0, std::array<int32_t, 2>{2, 2});
+  EXPECT(p3.unique_hits == 1 && p3.unique_misses == 0);
+  // Now introduce cold experts 7 and 1: expert 5 and 6 should be evicted before high-frequency hub expert 2!
+  const auto p4 = ec.plan_batch(0, std::array<int32_t, 2>{7, 1});
+  EXPECT(p4.unique_misses == 2);
+  const auto p5 = ec.plan_batch(0, std::array<int32_t, 1>{2});
+  EXPECT(p5.unique_hits == 1 && p5.unique_misses == 0);
+
+  // 5. Dense rolling-layer planner: automatic maximum pinned-layer prefix + 2-slot overlap.
+  const std::array<size_t, 4> layers{100, 100, 100, 100};
+  const auto full = plan_rolling_layers(50, layers, 500, /*prefetch_distance=*/1);
+  EXPECT(full.pinned_layers == 4 && full.rolling_slots == 0);
+  // Budget 360: backbone(50) + 1 pinned(100) + 2 rolling slots(200) = 350 <= 360.
+  const auto roll2 = plan_rolling_layers(50, layers, 360, /*prefetch_distance=*/1);
+  EXPECT(roll2.pinned_layers == 1 && roll2.rolling_slots == 2 && roll2.resident_weight_bytes == 350);
+  // Below minimum (backbone 50 + 1 slot 100 = 150) fails closed with ByteBudgetExceeded.
+  EXPECT(throws([&] { (void)plan_rolling_layers(50, layers, 140, 1); }));
+}
+
 int main() {
   test_json();
   test_half();
@@ -1894,6 +1996,7 @@ int main() {
   test_qwen3_5_vision_config();
   test_dynamic_governor();
   test_conversation_cache_and_encrypted_spill();
+  test_weight_streamer_and_expert_cache();
   if (g_failures) {
     std::fprintf(stderr, "%d expectation(s) failed\n", g_failures);
     return 1;

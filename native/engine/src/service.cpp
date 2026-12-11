@@ -148,6 +148,10 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
   options.ram_budget_bytes = byte_limit("ram_budget_bytes");
   options.ssd_budget_bytes = byte_limit("ssd_budget_bytes");
   options.ssd_reserve_bytes = byte_limit("ssd_reserve_bytes");
+  options.max_resident_weight_bytes = byte_limit("max_resident_weight_bytes");
+  options.weight_prefetch_distance =
+      static_cast<int>(config.int_or("weight_prefetch_distance", options.weight_prefetch_distance));
+  LK_CHECK(options.weight_prefetch_distance >= 0, "weight_prefetch_distance must be non-negative");
   options.kv_page_budget_bytes = byte_limit("kv_page_budget_bytes");
   options.kv_private_row_budget_bytes = byte_limit("kv_private_row_budget_bytes");
   options.kv_backing_budget_bytes = byte_limit("kv_backing_budget_bytes");
@@ -236,6 +240,8 @@ struct Service::Impl {
     load.kv_fp16_tail = options.kv_fp16_tail;
     load.kv_fp16_layers = options.kv_fp16_layers;
     load.max_sequences = options.max_sequences;
+    load.max_resident_weight_bytes = options.max_resident_weight_bytes;
+    load.weight_prefetch_distance = options.weight_prefetch_distance;
     load.tuning = options.tuning;
     std::vector<std::string> auto_kv_candidates;
     if (options.conversation_cache && options.kv_cache == "auto" && options.kv_backing_dir.empty()) {
@@ -362,7 +368,7 @@ struct Service::Impl {
     if (unix_ms() >= s.deadline_unix_ms) {
       return failure("deadline-exceeded", "not_started", false, "the deadline passed before admission");
     }
-    const size_t weights = r.model->model->weight_bytes();
+    const size_t weights = r.model->model->resident_weight_bytes();
     const size_t active_service_limit = service_limit.load(std::memory_order_relaxed);
     if (budget_draining.load(std::memory_order_relaxed) || weights > active_service_limit) {
       return failure("memory-limit", "not_started", true,
@@ -577,7 +583,7 @@ struct Service::Impl {
     service_limit.store(new_limit, std::memory_order_relaxed);
 
     size_t total_weights = 0;
-    for (const auto& m : models) total_weights += m->model->weight_bytes();
+    for (const auto& m : models) total_weights += m->model->resident_weight_bytes();
     const bool unload_required = new_limit < total_weights;
     budget_draining.store(unload_required, std::memory_order_relaxed);
 
@@ -594,7 +600,7 @@ struct Service::Impl {
     const ConversationCacheStats cs = conversations.stats();
     if (cs.warm_bytes == 0 && cs.cold_bytes == 0) return;
     size_t total_weights = 0;
-    for (const auto& m : models) total_weights += m->model->weight_bytes();
+    for (const auto& m : models) total_weights += m->model->resident_weight_bytes();
     CapacitySnapshot snap;
     snap.weight_bytes = total_weights;
     snap.max_slots = static_cast<uint32_t>(options.max_sequences);

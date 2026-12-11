@@ -198,6 +198,11 @@ LoadOptions load_options(const Args& args) {
   options.reuse_paged_prefix = reuse == "1";
   options.draft_model = args.get("draft-model", "");
   options.max_sequences = args.get_int("sequences", 1);
+  options.max_resident_weight_bytes = args.unsigned_value("max-resident-weight-bytes");
+  if (args.has("weight-prefetch-distance")) {
+    options.weight_prefetch_distance = args.integer("weight-prefetch-distance");
+    LK_CHECK(options.weight_prefetch_distance >= 0, "weight-prefetch-distance must be non-negative");
+  }
   if (args.has("tuning")) options.tuning = tuning_from_json(Json::parse(read_text_file(args.get("tuning"))));
   return options;
 }
@@ -458,6 +463,27 @@ int cmd_image_geometry(const Args& args) {
   return 0;
 }
 
+std::string format_weight_stream_json(const std::optional<WeightStreamStats>& ws) {
+  if (!ws.has_value()) return "";
+  std::ostringstream out;
+  out << ",\"weight_streaming\":{"
+      << "\"mode\":\"" << (ws->moe_expert_streaming ? "moe_expert_cache" : "rolling_layers") << "\","
+      << "\"using_metal_io_queue\":" << (ws->using_metal_io_queue ? "true" : "false") << ","
+      << "\"budget_bytes\":" << ws->budget_bytes << ","
+      << "\"resident_weight_bytes\":" << ws->resident_weight_bytes << ","
+      << "\"total_weight_bytes\":" << ws->total_weight_bytes << ","
+      << "\"pinned_layers\":" << ws->pinned_layers << ","
+      << "\"rolling_slots\":" << ws->rolling_slots << ","
+      << "\"expert_cache_slots\":" << ws->expert_cache_slots << ","
+      << "\"bytes_loaded\":" << ws->bytes_loaded << ","
+      << "\"rolling_layer_loads\":" << ws->rolling_layer_loads << ","
+      << "\"expert_hits\":" << ws->expert_hits << ","
+      << "\"expert_misses\":" << ws->expert_misses << ","
+      << "\"io_seconds\":" << ws->io_seconds << ","
+      << "\"stall_seconds\":" << ws->stall_seconds << "}";
+  return out.str();
+}
+
 int cmd_info(const Args& args) {
   auto model = load_model(args.get("model"), load_options(args));
   std::string vision;
@@ -471,12 +497,13 @@ int cmd_info(const Args& args) {
     vision = ",\"vision\":{\"image_size\":" + std::to_string(encoder->fixed_size()) +
              ",\"image_token_id\":" + std::to_string(encoder->image_token_id()) + "}";
   }
+  const std::string ws = format_weight_stream_json(model->weight_stream_stats());
   std::printf(
       "{\"architecture\":\"%s\",\"backend\":\"%s\",\"device\":%s,\"vocab_size\":%d,\"max_context\":%d,"
-      "\"kv_cache\":\"%s\",\"weight_bytes\":%zu,\"mtp\":%s%s}\n",
+      "\"kv_cache\":\"%s\",\"weight_bytes\":%zu,\"mtp\":%s%s%s}\n",
       model->architecture(), model->backend(), json_string(model->device()).c_str(), model->vocab_size(),
       model->max_context(), model->kv_cache(), model->weight_bytes(), model->has_mtp() ? "true" : "false",
-      vision.c_str());
+      vision.c_str(), ws.c_str());
   return 0;
 }
 
@@ -997,14 +1024,15 @@ int cmd_bench(const Args& args) {
                         ",\"inter_token_latency\":\"mean\",\"matches_plain_greedy\":" +
                         (matches_plain ? "true" : "false") + "}"
                   : "null";
+  const std::string ws = format_weight_stream_json(model->weight_stream_stats());
   std::printf(
       "{\"runner\":\"lokahi-native-%s\",\"backend\":\"%s\",\"device\":%s,\"architecture\":\"%s\","
       "\"load_seconds\":%.6f,\"weight_bytes\":%zu,\"prompt_tokens\":%zu,\"output_tokens\":%d,"
       "\"warmups\":%d,\"repetition_token_invariance\":%s,\"speculation\":%s,\"tuning\":%s,"
-      "\"peak_memory_semantics\":\"process peak resident set size\",\"repetitions\":%s}\n",
+      "\"peak_memory_semantics\":\"process peak resident set size\"%s,\"repetitions\":%s}\n",
       model->backend(), model->backend(), json_string(model->device()).c_str(), model->architecture(), load_seconds,
       model->weight_bytes(), prompt.size(), max_new, warmups, invariant ? "true" : "false", speculated.c_str(),
-      tuning_to_json(options.tuning).c_str(), reps.str().c_str());
+      tuning_to_json(options.tuning).c_str(), ws.c_str(), reps.str().c_str());
   return invariant && matches_plain ? 0 : 1;
 }
 

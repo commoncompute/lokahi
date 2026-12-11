@@ -13,6 +13,7 @@
 #include "kv_paged.h"
 #include "sampling.h"
 #include "speculation.h"
+#include "weight_streamer.h"
 
 namespace lokahi {
 
@@ -106,6 +107,9 @@ struct LoadOptions {
   // the model holds at once over one copy of the weights (Model::
   // select_sequence, Model::decode_batch). Backends that hold one refuse more.
   int max_sequences = 1;
+  // Optional Plane B warm weight residency cap (enables MoE ExpertCache or dense rolling-layer SSD streaming).
+  std::optional<size_t> max_resident_weight_bytes;
+  int weight_prefetch_distance = 1;
   // Dispatch thresholds (Metal); the CPU reference backend ignores them.
   Tuning tuning;
 };
@@ -239,6 +243,8 @@ class Model {
   // committing that pass or decoding any answer tokens.
   size_t last_prefill_packed_pages() const { return last_prefill_packed_pages_; }
   virtual size_t weight_bytes() const = 0;
+  virtual size_t resident_weight_bytes() const { return weight_bytes(); }
+  virtual std::optional<WeightStreamStats> weight_stream_stats() const { return std::nullopt; }
   // The KV cache's storage mode.
   virtual const char* kv_cache() const { return "f32"; }
   // Single-row and multi-row packed matrix dispatches over this model instance.

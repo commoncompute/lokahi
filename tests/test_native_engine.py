@@ -1770,3 +1770,50 @@ def test_qwen35_mixed_conv_layouts_fail_closed(native_cli, tmp_path):
 
     write_safetensors(path, tensors, metadata=metadata)
     assert "layers.1: conv1d shape" in _load_error(native_cli, directory)
+
+
+@pytest.mark.skipif("metal" not in _backends(), reason="Metal weight streaming requires Metal backend")
+@pytest.mark.parametrize("kind", ["dense-gemma3", "hybrid-qwen3.5", "moe-qwen3.5", "moe-gemma4", "moe-deepseek-v3"])
+def test_metal_ssd_weight_and_moe_expert_streaming_matches_oracle(native_cli, kind, tmp_path):
+    directory = tmp_path / f"stream-{kind}"
+    if kind == "dense-gemma3":
+        write_tiny_gemma3(directory, TinyGemma3Spec(num_hidden_layers=6))
+        expected = Gemma3Reference.load(directory).greedy(TOKENS[:8], 10)
+    elif kind == "hybrid-qwen3.5":
+        write_tiny_qwen35(directory, QWEN35_VARIANTS["qwen3.5-mlx"])
+        expected = Qwen35Reference.load(directory).greedy(TOKENS[:8], 10)
+    elif kind == "moe-qwen3.5":
+        write_tiny_qwen35(directory, QWEN35_VARIANTS["qwen3.5-moe-mlx"])
+        expected = Qwen35Reference.load(directory).greedy(TOKENS[:8], 10)
+    elif kind == "moe-gemma4":
+        write_tiny_gemma4(directory, GEMMA4_MOE)
+        expected = Gemma4Reference.load(directory).greedy(TOKENS[:8], 10)
+    else:
+        write_tiny_deepseek(directory, DEEPSEEK_VARIANTS["deepseek-v3-absorbed-grouped"])
+        expected = DeepseekReference.load(directory).greedy(TOKENS[:8], 10)
+
+    info = _run(native_cli, "info", "--model", str(directory), "--backend", "metal")
+    total_weights = info["weight_bytes"]
+    # Cap resident weights strictly below full checkpoint bytes so Mode 1 (MoE ExpertCache)
+    # or Mode 2 (2-slot rolling layer window) streams cold weights from disk.
+    cap = int(total_weights * (0.78 if kind == "moe-deepseek-v3" else (0.72 if kind.startswith("moe-") else 0.80)))
+    bench = _run(
+        native_cli, "bench", "--model", str(directory), "--backend", "metal",
+        "--max-resident-weight-bytes", str(cap), "--weight-prefetch-distance", "1",
+        "--tokens", ",".join(map(str, TOKENS[:8])), "--max-new", "10", "--warmups", "0", "--repetitions", "2",
+    )
+    assert [rep["token_ids"] for rep in bench["repetitions"]] == [expected, expected]
+    ws = bench["weight_streaming"]
+    assert ws["resident_weight_bytes"] <= cap < ws["total_weight_bytes"]
+    assert ws["bytes_loaded"] > 0
+    if kind.startswith("moe-"):
+        assert ws["mode"] == "moe_expert_cache" and ws["expert_misses"] > 0 and ws["expert_hits"] > 0
+    else:
+        assert ws["mode"] == "rolling_layers" and ws["rolling_layer_loads"] > 0 and ws["rolling_slots"] >= 1
+
+    # Budget below minimum backbone + 1 slot / top-K experts must fail closed cleanly.
+    proc = subprocess.run(
+        [str(native_cli), "info", "--model", str(directory), "--backend", "metal", "--max-resident-weight-bytes", "512"],
+        capture_output=True, text=True,
+    )
+    assert proc.returncode != 0 and "max_resident_weight_bytes" in proc.stderr
