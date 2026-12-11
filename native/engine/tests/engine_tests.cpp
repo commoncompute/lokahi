@@ -15,6 +15,7 @@
 
 #include <unistd.h>
 
+#include "conversation_cache.h"
 #include "decoder.h"
 #include "governor.h"
 #include "half.h"
@@ -1732,6 +1733,133 @@ void test_dynamic_governor() {
   EXPECT(std::fabs(gov.nvme_read_gb_s() - 4.0) < 1e-6);
   gov.record_nvme_read(1000000000ull, 0.50);  // 2.0 GB/s -> EWMA = 0.7*4 + 0.3*2 = 3.4
   EXPECT(std::fabs(gov.nvme_read_gb_s() - 3.4) < 1e-6);
+
+  // Dynamic per-Mac N-chats capacity planner (plan_capacity).
+  const LokahiPolicy mac32 = LokahiPolicy::from_objective(PolicyObjective::balanced, 18 * kGiB, 10 * kGiB);
+  SystemTelemetry norm;
+  norm.memory_pressure = MemoryPressure::normal;
+  norm.thermal_state = ThermalState::nominal;
+  CapacitySnapshot snap;
+  snap.weight_bytes = 3 * kGiB;
+  snap.kv_bytes_per_token = 6400;  // ~6.25 KB/tok (Qwen3.5 4B tq2_5)
+  snap.max_slots = 8;
+  snap.active_chats = 2;
+  snap.active_kv_bytes = 200ull * 1024 * 1024;
+  snap.warm_kv_bytes = 2 * kGiB;
+  snap.cold_ssd_bytes = 1 * kGiB;
+  snap.avg_active_context_tokens = 16384;
+  snap.incoming_new_tokens = 8192;
+  snap.incoming_max_output_tokens = 1024;
+  snap.internal_ssd_free_bytes = 80 * kGiB;
+  const CapacityPlan p_ok = RuntimeGovernor::plan_capacity(mac32, snap, norm);
+  EXPECT(!p_ok.unload_required && p_ok.admit_now && p_ok.max_active_chats == 8);
+  EXPECT(p_ok.evict_warm_to_ssd_bytes == 0 && p_ok.drop_warm_bytes == 0 && p_ok.evict_cold_ssd_bytes == 0);
+
+  // SLA roofline cap: if adding a 3rd active chat would drop below 15 tok/s, cap at active_chats.
+  CapacitySnapshot sla_snap = snap;
+  sla_snap.measured_step_ms = 66.0;  // ~15.15 tok/s at 2 chats -> adding 3rd drops below 15.0
+  sla_snap.min_decode_tok_s = 15.0;
+  const CapacityPlan p_sla = RuntimeGovernor::plan_capacity(mac32, sla_snap, norm);
+  EXPECT(p_sla.max_active_chats == 2 && !p_sla.admit_now);
+
+  // 40 GiB internal-SSD reserve guard: when free < 40 GiB, force cold SSD eviction.
+  CapacitySnapshot low_ssd = snap;
+  low_ssd.internal_ssd_free_bytes = 35 * kGiB;
+  const CapacityPlan p_ssd = RuntimeGovernor::plan_capacity(mac32, low_ssd, norm);
+  EXPECT(p_ssd.evict_cold_ssd_bytes == 0);  // reserve_cap = cold_ssd_bytes + 0 -> no new spill allowed
+  low_ssd.warm_kv_bytes = 20 * kGiB;        // warm exceeds RAM, but SSD headroom is 0 -> must drop, not spill
+  const CapacityPlan p_drop = RuntimeGovernor::plan_capacity(mac32, low_ssd, norm);
+  EXPECT(p_drop.evict_warm_to_ssd_bytes == 0 && p_drop.drop_warm_bytes > 0);
+
+  // Live user RAM slider lowered below resident weights -> unload_required, stop admissions, reclaim Warm.
+  const LokahiPolicy slider_low = LokahiPolicy::from_objective(PolicyObjective::balanced, 2 * kGiB, 10 * kGiB);
+  const CapacityPlan p_unload = RuntimeGovernor::plan_capacity(slider_low, snap, norm);
+  EXPECT(p_unload.unload_required && !p_unload.admit_now && p_unload.max_active_chats == 0);
+  EXPECT(p_unload.evict_warm_to_ssd_bytes == snap.warm_kv_bytes && p_unload.drop_warm_bytes == 0);
+}
+
+void test_conversation_cache_and_encrypted_spill() {
+  // 1. Ephemeral AEAD cipher: round-trip, tamper rejection, and cryptographic key wipe.
+  EphemeralSpillCipher cipher;
+  const std::string secret = "top-secret-customer-kv-payload-1234567890";
+  const auto pt = std::as_bytes(std::span(secret.data(), secret.size()));
+  std::vector<std::byte> sealed = cipher.seal(pt);
+  EXPECT(sealed.size() == pt.size() + 48);
+  // Ciphertext must not contain plaintext.
+  const std::string_view sealed_sv(reinterpret_cast<const char*>(sealed.data()), sealed.size());
+  EXPECT(sealed_sv.find("top-secret-customer") == std::string_view::npos);
+  const std::vector<std::byte> opened = cipher.open(sealed);
+  EXPECT(opened.size() == pt.size() && std::memcmp(opened.data(), pt.data(), pt.size()) == 0);
+  // Flipping one ciphertext byte must fail HMAC verification.
+  sealed[20] ^= std::byte{0x01};
+  EXPECT(throws([&] { (void)cipher.open(sealed); }));
+  sealed[20] ^= std::byte{0x01};
+  // Wiping the RAM key permanently denies decryption.
+  cipher.wipe();
+  EXPECT(cipher.wiped());
+  EXPECT(throws([&] { (void)cipher.open(sealed); }));
+
+  // 2. Private spill directory: startup crash sweep + tenant-isolated Warm/Cold transitions + secure erase.
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("lokahi_conv_cache_test_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  // Plant an orphaned spill file from a simulated prior crash.
+  {
+    std::ofstream orphan(dir / "0123456789abcdef0123456789abcdef.lokahi.enc", std::ios::binary);
+    orphan << "leftover-bytes";
+  }
+  {
+    ConversationCache cache(dir);
+    // Startup sweep must have erased the orphan.
+    EXPECT(!std::filesystem::exists(dir / "0123456789abcdef0123456789abcdef.lokahi.enc"));
+
+    const std::vector<int32_t> turn1 = {10, 20, 30, 40};
+    const std::vector<int32_t> turn2 = {10, 20, 30, 40, 50, 60};
+    std::vector<std::byte> payload(4096);
+    for (size_t i = 0; i < payload.size(); ++i) payload[i] = static_cast<std::byte>((i * 13 + 7) & 0xff);
+
+    // Empty namespace (sealed / uncached) must never be retained.
+    cache.park_warm("", turn1, payload);
+    EXPECT(cache.stats().warm_chats == 0);
+
+    // Park under tenant_a -> tenant_b must get zero hits on identical tokens.
+    cache.park_warm("c_tenant_a", turn1, payload);
+    EXPECT(cache.stats().warm_chats == 1 && cache.stats().warm_bytes == 4096);
+    EXPECT(!cache.lookup_longest_prefix("c_tenant_b", turn2).has_value());
+
+    // Demote tenant_a from Warm RAM -> Encrypted Cold SSD.
+    const size_t freed = cache.demote_lru_warm_to_cold(4096);
+    EXPECT(freed == 4096 && cache.stats().warm_chats == 0 && cache.stats().cold_chats == 1);
+    size_t files_on_disk = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+      if (entry.path().filename().string().ends_with(".lokahi.enc")) ++files_on_disk;
+    }
+    EXPECT(files_on_disk == 1);
+
+    // Cold hit under tenant_a decrypts, matches byte-for-byte, promotes to Warm, and erases the SSD file.
+    const auto hit = cache.lookup_longest_prefix("c_tenant_a", turn2);
+    EXPECT(hit.has_value() && hit->was_cold && hit->matched_tokens == 4);
+    EXPECT(hit->payload.size() == payload.size() &&
+           std::memcmp(hit->payload.data(), payload.data(), payload.size()) == 0);
+    EXPECT(cache.stats().warm_chats == 1 && cache.stats().cold_chats == 0);
+    files_on_disk = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+      if (entry.path().filename().string().ends_with(".lokahi.enc")) ++files_on_disk;
+    }
+    EXPECT(files_on_disk == 0);
+
+    // Demote again and explicitly erase_namespace -> zero files on disk, zero entries.
+    EXPECT(cache.demote_lru_warm_to_cold(4096) == 4096);
+    EXPECT(cache.erase_namespace("c_tenant_a") == 1);
+    EXPECT(cache.stats().warm_chats == 0 && cache.stats().cold_chats == 0);
+    files_on_disk = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir)) {
+      if (entry.path().filename().string().ends_with(".lokahi.enc")) ++files_on_disk;
+    }
+    EXPECT(files_on_disk == 0);
+  }
+  std::filesystem::remove_all(dir);
 }
 
 int main() {
@@ -1765,6 +1893,7 @@ int main() {
   test_qwen2_5_vl_window_order();
   test_qwen3_5_vision_config();
   test_dynamic_governor();
+  test_conversation_cache_and_encrypted_spill();
   if (g_failures) {
     std::fprintf(stderr, "%d expectation(s) failed\n", g_failures);
     return 1;

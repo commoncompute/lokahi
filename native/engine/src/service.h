@@ -26,6 +26,7 @@
 #include <string_view>
 #include <vector>
 
+#include "governor.h"
 #include "model.h"
 
 namespace lokahi {
@@ -50,8 +51,10 @@ struct ServiceOptions {
   std::string kv_cache = "auto";  // LoadOptions::kv_cache
   std::optional<size_t> kv_page_budget_bytes, kv_backing_budget_bytes, kv_private_row_budget_bytes;
   std::string kv_backing_dir;
+  std::string kv_spill_dir;      // Private local SSD directory for encrypted Cold conversation spill.
+  double conversation_ttl_seconds = 600.0;  // Idle TTL before cached Warm/Cold chats are securely erased.
   std::optional<size_t> ram_budget_bytes;  // Inference allocation ceiling across the service.
-  std::optional<size_t> ssd_budget_bytes;  // Live FP16 scratch-file ceiling across the service.
+  std::optional<size_t> ssd_budget_bytes;  // Live SSD ceiling across the service.
   std::string kv_page_layout = "standard";
   bool kv_center_keys = false;
   bool kv_orthogonal_sketch = false;
@@ -60,7 +63,7 @@ struct ServiceOptions {
   std::optional<int> kv_fp16_tail;  // Recent accepted tokens to keep in FP16 with TurboQuant.
   int kv_fp16_layers = 0;        // See LoadOptions::kv_fp16_layers.
   int queue_limit = 8;           // requests that may wait behind the running ones
-  int max_sequences = 1;         // requests each model runs at once (LoadOptions::max_sequences)
+  int max_sequences = 1;         // requests each model runs at once (0 = auto-size from RAM budget, capped at 16)
   double text_flush_ms = 50.0;   // coalescing interval for text_delta events
   std::string runtime_revision;  // 64 hex; when set, requests for another revision are rejected
   Tuning tuning;                 // LoadOptions::tuning
@@ -103,6 +106,13 @@ class Service {
 
   // Blocks until nothing is queued or running.
   void wait_idle();
+
+  // Updates the live RAM/SSD allocation policy between steps without dropping active chats.
+  // Returns true if the new RAM budget is below loaded model weights (unload required).
+  bool set_policy(const LokahiPolicy& policy);
+
+  // Securely wipes and erases all cached Warm/Cold KV state for `namespace_id`.
+  size_t erase_namespace(std::string_view namespace_id);
 
   // Diagnostic only. The process RSS is measured separately from reservations.
   ServiceMemoryPeaks memory_peaks() const;

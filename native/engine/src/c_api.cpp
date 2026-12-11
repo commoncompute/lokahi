@@ -359,6 +359,33 @@ int lokahi_service_control(lokahi_service* service, const char* control, size_t 
   });
 }
 
+int lokahi_service_set_policy_v1(lokahi_service* service, const lokahi_policy_v1* policy,
+                                 int32_t* out_unload_required) {
+  return guarded([&] {
+    if (service == nullptr || policy == nullptr) throw std::invalid_argument("null argument");
+    if (policy->objective < LOKAHI_OBJECTIVE_MAX_SPEED || policy->objective > LOKAHI_OBJECTIVE_CUSTOM) {
+      throw std::invalid_argument("unknown governor policy objective");
+    }
+    lokahi::LokahiPolicy p;
+    p.ram_budget_bytes = policy->ram_budget_bytes;
+    p.ssd_budget_bytes = policy->ssd_budget_bytes;
+    p.objective = static_cast<lokahi::PolicyObjective>(policy->objective);
+    p.w_ram = policy->w_ram;
+    p.w_ssd = policy->w_ssd;
+    p.w_speed = policy->w_speed;
+    const bool unload = service->service->set_policy(p);
+    if (out_unload_required) *out_unload_required = unload ? 1 : 0;
+  });
+}
+
+int lokahi_service_erase_namespace_v1(lokahi_service* service, const char* namespace_id, uint64_t* out_erased) {
+  return guarded([&] {
+    if (service == nullptr || namespace_id == nullptr) throw std::invalid_argument("null argument");
+    const size_t n = service->service->erase_namespace(namespace_id);
+    if (out_erased) *out_erased = static_cast<uint64_t>(n);
+  });
+}
+
 void lokahi_service_free(lokahi_service* service) { delete service; }
 
 }  // extern "C"

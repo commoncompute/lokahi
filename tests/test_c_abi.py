@@ -128,6 +128,49 @@ def test_governor_policy_and_telemetry_through_abi(lib):
     assert lib.lokahi_governor_evaluate_v1(ctypes.byref(bad), ctypes.byref(crit), ctypes.byref(decision)) != 0
 
 
+def test_service_live_policy_resize_and_erase_namespace_through_abi(lib, tmp_path):
+    import json
+    from lokahi.fixtures.chat_model import write_tiny_chat_model
+
+    directory = write_tiny_chat_model(tmp_path / "model")
+    spill_dir = tmp_path / "spill"
+    spill_dir.mkdir()
+    config = json.dumps({
+        "models": [{
+            "id": "tiny-gemma",
+            "revision": "rev1",
+            "artifact_digest": "sha256:" + "a" * 64,
+            "directory": str(directory),
+        }],
+        "backend": "cpu",
+        "max_context": 64,
+        "max_sequences": 0,  # auto-size from RAM budget
+        "ram_budget_bytes": 4 * 1024 ** 3,
+        "ssd_budget_bytes": 1 * 1024 ** 3,
+        "kv_spill_dir": str(spill_dir),
+    }).encode()
+    svc = ctypes.c_void_p()
+    _check(lib, lib.lokahi_service_create(config, len(config), ctypes.byref(svc)))
+    try:
+        unload_required = ctypes.c_int32(-1)
+        # Slider dragged below loaded model weights -> unload_required = 1 without crashing.
+        tiny_budget = GovernorPolicy(1, 0, 1, 0.0, 0.0, 0.0)
+        _check(lib, lib.lokahi_service_set_policy_v1(svc, ctypes.byref(tiny_budget), ctypes.byref(unload_required)))
+        assert unload_required.value == 1
+
+        # Slider dragged back up -> unload_required = 0.
+        generous = GovernorPolicy(4 * 1024 ** 3, 1 * 1024 ** 3, 1, 0.0, 0.0, 0.0)
+        _check(lib, lib.lokahi_service_set_policy_v1(svc, ctypes.byref(generous), ctypes.byref(unload_required)))
+        assert unload_required.value == 0
+
+        # Explicit namespace erasure succeeds cleanly.
+        erased = ctypes.c_uint64(99)
+        _check(lib, lib.lokahi_service_erase_namespace_v1(svc, b"c_test_tenant", ctypes.byref(erased)))
+        assert erased.value == 0
+    finally:
+        lib.lokahi_service_free(svc)
+
+
 def test_abi_version_and_errors(lib):
     assert lib.lokahi_abi_version() == 2
     handle = ctypes.c_void_p()

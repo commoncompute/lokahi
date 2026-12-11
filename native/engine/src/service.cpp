@@ -12,11 +12,13 @@
 #include <mutex>
 #include <optional>
 #include <random>
+#include <filesystem>
 #include <thread>
 #include <utility>
 
 #include "chat_template.h"
 #include "common.h"
+#include "conversation_cache.h"
 #include "decoder.h"
 #include "governor.h"
 #include "json.h"
@@ -149,6 +151,11 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
   options.kv_private_row_budget_bytes = byte_limit("kv_private_row_budget_bytes");
   options.kv_backing_budget_bytes = byte_limit("kv_backing_budget_bytes");
   if (const auto* directory = config.find("kv_backing_dir")) options.kv_backing_dir = directory->as_string();
+  if (const auto* spill_dir = config.find("kv_spill_dir")) options.kv_spill_dir = spill_dir->as_string();
+  if (const Json* ttl = config.find("conversation_ttl_seconds")) {
+    options.conversation_ttl_seconds = ttl->as_number();
+    LK_CHECK(options.conversation_ttl_seconds >= 0.0, "conversation_ttl_seconds must be non-negative");
+  }
   options.kv_page_layout = config.string_or("kv_page_layout", options.kv_page_layout);
   if (const Json* sketch = config.find("kv_orthogonal_sketch")) options.kv_orthogonal_sketch = sketch->as_bool();
   if (const Json* wide = config.find("kv_pack_512")) options.kv_pack_512 = wide->as_bool();
@@ -170,16 +177,44 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
   options.text_flush_ms = config.number_or("text_flush_ms", options.text_flush_ms);
   options.runtime_revision = config.string_or("runtime_revision", "");
   LK_CHECK(options.queue_limit >= 0 && options.text_flush_ms >= 0.0, "service config has a negative limit");
-  LK_CHECK(options.max_sequences >= 1, "service config max_sequences must be at least 1");
+  LK_CHECK(options.max_sequences >= 0 && options.max_sequences <= 16,
+           "service config max_sequences must be between 0 (auto) and 16");
   return options;
 }
 
 struct Service::Impl {
+  static int resolve_auto_sequences(const ServiceOptions& o) {
+    if (o.max_sequences > 0) return o.max_sequences;
+    // The CPU backend only holds a single active sequence slot.
+    if (o.backend == "cpu") return 1;
+    // Auto-size slot ceiling from configured RAM budget (or live host memory),
+    // matching Common Compute's router cap (MAX_SLOTS = 16).
+    const SystemTelemetry live = sample_system_telemetry();
+    const uint64_t budget = o.ram_budget_bytes.has_value()
+                                ? static_cast<uint64_t>(*o.ram_budget_bytes)
+                                : (live.proc_available_memory_bytes > 0 ? live.proc_available_memory_bytes
+                                                                        : 8ull * 1024ull * 1024ull * 1024ull);
+    const uint64_t gib = budget / (1024ull * 1024ull * 1024ull);
+    if (gib < 8) return 2;
+    if (gib < 16) return 4;
+    if (gib < 32) return 8;
+    return 16;
+  }
+
   explicit Impl(ServiceOptions o) : options(std::move(o)),
       service_limit(options.ram_budget_bytes.value_or(std::numeric_limits<size_t>::max())),
-      ram(std::make_shared<ByteBudget>(service_limit, "runtime inference memory")),
+      ram(std::make_shared<ByteBudget>(service_limit.load(), "runtime inference memory")),
       ssd(std::make_shared<ByteBudget>(options.ssd_budget_bytes.value_or(std::numeric_limits<size_t>::max()),
-                                      "runtime SSD scratch")) {
+                                      "runtime SSD scratch")),
+      governor(LokahiPolicy::from_objective(
+                   PolicyObjective::balanced,
+                   options.ram_budget_bytes.has_value() ? static_cast<uint64_t>(*options.ram_budget_bytes)
+                                                        : std::numeric_limits<uint64_t>::max(),
+                   options.ssd_budget_bytes.has_value() ? static_cast<uint64_t>(*options.ssd_budget_bytes)
+                                                        : std::numeric_limits<uint64_t>::max()),
+               ram, ssd),
+      conversations(options.kv_spill_dir) {
+    options.max_sequences = resolve_auto_sequences(options);
     const InferenceBudgetScope memory(ram);
     LoadOptions load;
     load.backend = options.backend;
@@ -300,6 +335,11 @@ struct Service::Impl {
       return failure("deadline-exceeded", "not_started", false, "the deadline passed before admission");
     }
     const size_t weights = r.model->model->weight_bytes();
+    const size_t active_service_limit = service_limit.load(std::memory_order_relaxed);
+    if (budget_draining.load(std::memory_order_relaxed) || weights > active_service_limit) {
+      return failure("memory-limit", "not_started", true,
+                     "the model's " + std::to_string(weights) + " weight bytes exceed the service's live RAM budget");
+    }
     const int64_t ceiling = std::min(s.memory.max_runtime_memory_bytes,
                                    s.memory.max_resident_weight_bytes.value_or(s.memory.max_runtime_memory_bytes));
     if (weights > static_cast<size_t>(ceiling)) {
@@ -495,7 +535,45 @@ struct Service::Impl {
   };
 
   size_t request_limit(const Request& r) const {
-    return std::min(service_limit, static_cast<size_t>(r.start.memory.max_runtime_memory_bytes));
+    return std::min(service_limit.load(std::memory_order_relaxed),
+                    static_cast<size_t>(r.start.memory.max_runtime_memory_bytes));
+  }
+
+  bool set_policy(const LokahiPolicy& policy) {
+    const LokahiPolicy normalized = policy.normalized();
+    governor.set_target_policy(normalized);
+    const size_t new_limit = normalized.ram_budget_bytes > std::numeric_limits<size_t>::max()
+                                 ? std::numeric_limits<size_t>::max()
+                                 : static_cast<size_t>(normalized.ram_budget_bytes);
+    service_limit.store(new_limit, std::memory_order_relaxed);
+
+    size_t total_weights = 0;
+    for (const auto& m : models) total_weights += m->model->weight_bytes();
+    const bool unload_required = new_limit < total_weights;
+    budget_draining.store(unload_required, std::memory_order_relaxed);
+
+    // Immediately reclaim Warm/Cold cached conversations according to the new budget.
+    const ConversationCacheStats cs = conversations.stats();
+    CapacitySnapshot snap;
+    snap.weight_bytes = total_weights;
+    snap.max_slots = static_cast<uint32_t>(options.max_sequences);
+    snap.warm_kv_bytes = cs.warm_bytes;
+    snap.cold_ssd_bytes = cs.cold_bytes;
+    if (!options.kv_spill_dir.empty()) {
+      std::error_code ec;
+      const auto sp = std::filesystem::space(options.kv_spill_dir, ec);
+      if (!ec) snap.internal_ssd_free_bytes = sp.available;
+    }
+    const CapacityPlan plan = governor.plan_capacity_live(snap);
+    if (plan.evict_warm_to_ssd_bytes > 0) (void)conversations.demote_lru_warm_to_cold(plan.evict_warm_to_ssd_bytes);
+    if (plan.drop_warm_bytes > 0) (void)conversations.drop_lru_warm(plan.drop_warm_bytes);
+    if (plan.evict_cold_ssd_bytes > 0) (void)conversations.evict_lru_cold(plan.evict_cold_ssd_bytes);
+    cv.notify_all();
+    return unload_required;
+  }
+
+  size_t erase_namespace(std::string_view namespace_id) {
+    return conversations.erase_namespace(namespace_id);
   }
 
   // Admit the worker's already resident state and the output token IDs before
@@ -588,7 +666,7 @@ struct Service::Impl {
       }
       for (const auto& r : starting) begin(slots, r);
       step(slots);
-      if (slots.empty()) ram->set_limit(service_limit);
+      if (slots.empty()) (void)ram->set_limit(service_limit.load(std::memory_order_relaxed));
     }
   }
 
@@ -839,8 +917,11 @@ struct Service::Impl {
   }
 
   ServiceOptions options;
-  const size_t service_limit;
+  std::atomic<size_t> service_limit;
+  std::atomic<bool> budget_draining{false};
   const std::shared_ptr<ByteBudget> ram, ssd;
+  RuntimeGovernor governor;
+  ConversationCache conversations;
   std::vector<std::unique_ptr<LoadedModel>> models;
   std::mutex mutex;
   std::condition_variable cv, idle_cv;
@@ -857,6 +938,8 @@ Service::~Service() = default;
 void Service::start(std::string_view document, EnvelopeSink sink) { impl_->start(document, std::move(sink)); }
 void Service::control(std::string_view document) { impl_->control(document); }
 void Service::wait_idle() { impl_->wait_idle(); }
+bool Service::set_policy(const LokahiPolicy& policy) { return impl_->set_policy(policy); }
+size_t Service::erase_namespace(std::string_view namespace_id) { return impl_->erase_namespace(namespace_id); }
 
 ServiceMemoryPeaks Service::memory_peaks() const {
   return {impl_->ram->peak(), impl_->ssd->peak(), peak_rss_bytes()};

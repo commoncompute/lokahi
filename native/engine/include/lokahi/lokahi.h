@@ -257,6 +257,17 @@ int lokahi_service_start(lokahi_service* service, const char* request, size_t le
  * finished request does nothing. */
 int lokahi_service_control(lokahi_service* service, const char* control, size_t length);
 
+/* Updates the running service's live RAM/SSD allocation policy (e.g. when the
+ * Mac owner adjusts their Common Compute RAM slider) without restarting the
+ * service or dropping active requests. Sets *out_unload_required to 1 if the
+ * new RAM budget falls below the loaded models' resident weights. */
+int lokahi_service_set_policy_v1(lokahi_service* service, const lokahi_policy_v1* policy,
+                                 int32_t* out_unload_required);
+
+/* Immediately wipes RAM keys, zero-overwrites, and unlinks all cached Warm and
+ * Cold conversation KV state belonging to `namespace_id`. */
+int lokahi_service_erase_namespace_v1(lokahi_service* service, const char* namespace_id, uint64_t* out_erased);
+
 /* Cancels outstanding requests, delivers their receipts, and frees the service. */
 void lokahi_service_free(lokahi_service* service);
 

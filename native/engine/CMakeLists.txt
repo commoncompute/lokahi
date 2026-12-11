@@ -21,6 +21,7 @@ add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 set(LOKAHI_CORE_SOURCES
   src/c_api.cpp
   src/chat_template.cpp
+  src/conversation_cache.cpp
   src/decoder.cpp
   src/gemma4_unified_vision.cpp
   src/gemma4_vision.cpp

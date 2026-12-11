@@ -288,6 +288,22 @@ bool RuntimeGovernor::set_policy(const LokahiPolicy& policy) {
   return true;
 }
 
+void RuntimeGovernor::set_target_policy(const LokahiPolicy& policy) {
+  const LokahiPolicy next = policy.normalized();
+  std::lock_guard lock(mutex_);
+  policy_ = next;
+  const size_t ram_limit = next.ram_budget_bytes > std::numeric_limits<size_t>::max()
+                               ? std::numeric_limits<size_t>::max()
+                               : static_cast<size_t>(next.ram_budget_bytes);
+  const size_t ssd_limit = next.ssd_budget_bytes > std::numeric_limits<size_t>::max()
+                               ? std::numeric_limits<size_t>::max()
+                               : static_cast<size_t>(next.ssd_budget_bytes);
+  // Best-effort immediate tighten; if live leases exceed the new slider value,
+  // ByteBudget preserves live leases and Service drains Warm/Active until it fits.
+  if (ram_budget_) (void)ram_budget_->set_limit(ram_limit);
+  if (ssd_budget_) (void)ssd_budget_->set_limit(ssd_limit);
+}
+
 void RuntimeGovernor::record_nvme_read(uint64_t bytes, double seconds) {
   if (bytes == 0 || !(seconds > 0.0) || !std::isfinite(seconds)) return;
   const double sample_gb_s = (static_cast<double>(bytes) / 1e9) / seconds;
@@ -416,6 +432,142 @@ GovernorDecision RuntimeGovernor::evaluate_live() const {
   if (ram_budget_) t.live_ram_bytes = ram_budget_->live();
   if (ssd_budget_) t.live_ssd_bytes = ssd_budget_->live();
   return evaluate(t);
+}
+
+CapacityPlan RuntimeGovernor::plan_capacity(const LokahiPolicy& raw_policy, const CapacitySnapshot& snap,
+                                            const SystemTelemetry& telemetry) {
+  constexpr uint64_t kMinInternalSsdReserve = 40ull * 1024ull * 1024ull * 1024ull;
+  const LokahiPolicy p = raw_policy.normalized();
+  const GovernorDecision d = evaluate(p, telemetry);
+
+  CapacityPlan plan;
+  plan.target_kv_tier = d.kv_tier;
+  plan.fp16_tail_tokens = d.fp16_tail_tokens;
+  const uint32_t slot_cap = std::max<uint32_t>(1, snap.max_slots);
+
+  // Enforce both explicit ssd_budget_bytes and the 40 GiB internal-SSD free-space reserve.
+  uint64_t usable_ssd_cap = p.ssd_budget_bytes;
+  if (snap.internal_ssd_free_bytes != std::numeric_limits<uint64_t>::max()) {
+    const uint64_t free_above_reserve =
+        snap.internal_ssd_free_bytes > kMinInternalSsdReserve
+            ? (snap.internal_ssd_free_bytes - kMinInternalSsdReserve)
+            : 0ull;
+    const uint64_t reserve_cap =
+        (snap.cold_ssd_bytes > std::numeric_limits<uint64_t>::max() - free_above_reserve)
+            ? std::numeric_limits<uint64_t>::max()
+            : (snap.cold_ssd_bytes + free_above_reserve);
+    usable_ssd_cap = std::min(usable_ssd_cap, reserve_cap);
+  }
+  if (snap.cold_ssd_bytes > usable_ssd_cap) {
+    plan.evict_cold_ssd_bytes = snap.cold_ssd_bytes - usable_ssd_cap;
+  }
+  const uint64_t ssd_headroom =
+      usable_ssd_cap > snap.cold_ssd_bytes ? (usable_ssd_cap - snap.cold_ssd_bytes) : 0ull;
+
+  const uint64_t effective_ram = d.effective_ram_budget_bytes;
+  const bool ram_limited = effective_ram != std::numeric_limits<uint64_t>::max();
+
+  // If the user's RAM slider drops below the loaded model's resident weights,
+  // signal unload_required, stop new admissions, and reclaim all Warm KV.
+  if (ram_limited && effective_ram < snap.weight_bytes) {
+    plan.max_active_chats = 0;
+    plan.admit_now = false;
+    plan.unload_required = true;
+    plan.warm_budget_bytes = 0;
+    plan.evict_warm_to_ssd_bytes = std::min(snap.warm_kv_bytes, ssd_headroom);
+    plan.drop_warm_bytes = snap.warm_kv_bytes - plan.evict_warm_to_ssd_bytes;
+    return plan;
+  }
+
+  // Compute usable KV RAM ceiling (85% of effective RAM minus model weights when bounded).
+  uint64_t usable_kv_ram = std::numeric_limits<uint64_t>::max();
+  if (ram_limited) {
+    const uint64_t soft_cap = (effective_ram / 100ull) * 85ull + ((effective_ram % 100ull) * 85ull) / 100ull;
+    const uint64_t hard_kv_ram = effective_ram - snap.weight_bytes;
+    usable_kv_ram = soft_cap > snap.weight_bytes ? (soft_cap - snap.weight_bytes) : (hard_kv_ram / 2ull);
+  }
+
+  // Estimate incoming request KV footprint.
+  const uint64_t incoming_tokens = snap.incoming_new_tokens + snap.incoming_max_output_tokens;
+  const uint64_t req_kv = (snap.kv_bytes_per_token > 0 &&
+                           incoming_tokens > std::numeric_limits<uint64_t>::max() / snap.kv_bytes_per_token)
+                              ? std::numeric_limits<uint64_t>::max()
+                              : (incoming_tokens * snap.kv_bytes_per_token + snap.recurrent_state_bytes);
+
+  // 1. Memory bound on active concurrency.
+  uint32_t n_mem = slot_cap;
+  if (ram_limited) {
+    const uint64_t per_chat_kv = std::max<uint64_t>(
+        req_kv, snap.avg_active_context_tokens * snap.kv_bytes_per_token + snap.recurrent_state_bytes);
+    if (per_chat_kv > 0) {
+      n_mem = static_cast<uint32_t>(std::clamp<uint64_t>(usable_kv_ram / per_chat_kv, 1ull, slot_cap));
+    }
+  }
+
+  // 2. Pressure & thermal bound on active concurrency.
+  uint32_t n_pressure = slot_cap;
+  if (telemetry.memory_pressure == MemoryPressure::critical || telemetry.thermal_state == ThermalState::critical) {
+    n_pressure = 0;
+  } else if (telemetry.memory_pressure == MemoryPressure::warn || telemetry.thermal_state == ThermalState::serious) {
+    n_pressure = std::max<uint32_t>(1, slot_cap / 2);
+  }
+
+  // 3. SLA / memory-bandwidth roofline bound on active concurrency.
+  uint32_t n_sla = slot_cap;
+  if (snap.min_decode_tok_s > 0.0 && snap.measured_step_ms > 0.0 && snap.active_chats >= 1) {
+    const double kv_per_chat =
+        static_cast<double>(snap.avg_active_context_tokens) * static_cast<double>(snap.kv_bytes_per_token);
+    const double cur_bytes = std::max(1.0, static_cast<double>(snap.weight_bytes) +
+                                               static_cast<double>(snap.active_chats) * kv_per_chat);
+    const double next_bytes = static_cast<double>(snap.weight_bytes) +
+                              static_cast<double>(snap.active_chats + 1) * kv_per_chat;
+    const double est_next_ms = snap.measured_step_ms * (next_bytes / cur_bytes);
+    if (est_next_ms > 0.0 && (1000.0 / est_next_ms) < snap.min_decode_tok_s) {
+      n_sla = snap.active_chats;
+    }
+  }
+
+  const uint32_t target_active = std::min({n_mem, n_sla, n_pressure, slot_cap});
+  plan.max_active_chats = target_active;
+
+  // Admission decision for the next queued chat.
+  const bool under_slot_limit = snap.active_chats < target_active;
+  const bool fits_kv = !ram_limited ||
+                       (snap.active_kv_bytes <= usable_kv_ram && req_kv <= usable_kv_ram - snap.active_kv_bytes) ||
+                       (snap.active_chats == 0 && req_kv <= (effective_ram - snap.weight_bytes));
+  plan.admit_now = d.admit_new_request && under_slot_limit && fits_kv;
+
+  // Warm pool budget = remaining usable KV RAM after active + admitted request.
+  const uint64_t reserved_active = snap.active_kv_bytes + (plan.admit_now ? req_kv : 0ull);
+  if (!ram_limited) {
+    plan.warm_budget_bytes = std::numeric_limits<uint64_t>::max();
+  } else {
+    plan.warm_budget_bytes = usable_kv_ram > reserved_active ? (usable_kv_ram - reserved_active) : 0ull;
+  }
+
+  if (snap.warm_kv_bytes > plan.warm_budget_bytes) {
+    const uint64_t excess = snap.warm_kv_bytes - plan.warm_budget_bytes;
+    plan.evict_warm_to_ssd_bytes = std::min(excess, ssd_headroom);
+    plan.drop_warm_bytes = excess - plan.evict_warm_to_ssd_bytes;
+  }
+
+  return plan;
+}
+
+CapacityPlan RuntimeGovernor::plan_capacity(const CapacitySnapshot& snap, const SystemTelemetry& telemetry) const {
+  LokahiPolicy p;
+  {
+    std::lock_guard lock(mutex_);
+    p = policy_;
+  }
+  return plan_capacity(p, snap, telemetry);
+}
+
+CapacityPlan RuntimeGovernor::plan_capacity_live(const CapacitySnapshot& snap) const {
+  SystemTelemetry t = sample_system_telemetry();
+  if (ram_budget_) t.live_ram_bytes = ram_budget_->live();
+  if (ssd_budget_) t.live_ssd_bytes = ssd_budget_->live();
+  return plan_capacity(snap, t);
 }
 
 }  // namespace lokahi

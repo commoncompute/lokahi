@@ -190,6 +190,37 @@ struct GovernorDecision {
   uint64_t effective_ram_budget_bytes = std::numeric_limits<uint64_t>::max();
 };
 
+// Live per-Mac model & multi-chat snapshot fed into RuntimeGovernor::plan_capacity().
+struct CapacitySnapshot {
+  uint64_t weight_bytes = 0;
+  uint64_t kv_bytes_per_token = 0;
+  uint64_t recurrent_state_bytes = 0;
+  uint32_t max_slots = 1;
+  uint32_t active_chats = 0;
+  uint64_t active_kv_bytes = 0;
+  uint64_t warm_kv_bytes = 0;
+  uint64_t cold_ssd_bytes = 0;
+  uint64_t avg_active_context_tokens = 0;
+  double measured_step_ms = 0.0;
+  double min_decode_tok_s = 0.0;
+  uint64_t incoming_new_tokens = 0;
+  uint64_t incoming_max_output_tokens = 0;
+  uint64_t internal_ssd_free_bytes = std::numeric_limits<uint64_t>::max();
+};
+
+// Dynamic 3-tier capacity plan (N_active / Warm RAM / Cold NVMe) computed between steps.
+struct CapacityPlan {
+  uint32_t max_active_chats = 1;
+  bool admit_now = true;
+  bool unload_required = false;
+  uint64_t warm_budget_bytes = 0;
+  uint64_t evict_warm_to_ssd_bytes = 0;
+  uint64_t drop_warm_bytes = 0;
+  uint64_t evict_cold_ssd_bytes = 0;
+  KvTier target_kv_tier = KvTier::fp16;
+  uint32_t fp16_tail_tokens = 64;
+};
+
 // Samples live OS memory availability, footprint, memory pressure, and thermal state.
 SystemTelemetry sample_system_telemetry();
 
@@ -207,6 +238,11 @@ class RuntimeGovernor {
   // reduction would fall below live reservations.
   bool set_policy(const LokahiPolicy& policy);
 
+  // Updates policy target immediately (e.g. live user RAM slider) even when live
+  // reservations temporarily exceed the new limit; attached budgets are tightened
+  // as soon as active/warm leases drain.
+  void set_target_policy(const LokahiPolicy& policy);
+
   // Updates rolling EWMA of NVMe pread throughput (GB/s).
   void record_nvme_read(uint64_t bytes, double seconds);
   double nvme_read_gb_s() const;
@@ -217,6 +253,12 @@ class RuntimeGovernor {
 
   // Samples live OS telemetry + attached ByteBudget counters and evaluates safe between-step actions.
   GovernorDecision evaluate_live() const;
+
+  // Deterministic dynamic N-chats-per-Mac capacity planner (Active / Warm RAM / Cold SSD).
+  static CapacityPlan plan_capacity(const LokahiPolicy& policy, const CapacitySnapshot& snap,
+                                    const SystemTelemetry& telemetry);
+  CapacityPlan plan_capacity(const CapacitySnapshot& snap, const SystemTelemetry& telemetry) const;
+  CapacityPlan plan_capacity_live(const CapacitySnapshot& snap) const;
 
  private:
   mutable std::mutex mutex_;
