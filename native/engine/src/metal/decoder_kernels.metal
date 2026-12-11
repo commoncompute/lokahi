@@ -2344,6 +2344,101 @@ struct GdnGateParams {
   int count;  // n * Hv
 };
 
+struct GdnPrepFusedParams {
+  int key_heads;
+  int value_heads;
+  int key_dim;
+  int value_dim;
+  int channels;
+  int taps;
+  int n;
+  float q_scale;
+  int batched;
+};
+
+// Barrier-free fused Gated DeltaNet decode preparation: 1 simdgroup (32 lanes)
+// per head (0 .. 2*Hk - 1 for q/k heads, 2*Hk .. 2*Hk + Hv - 1 for v heads + gates),
+// 4 simdgroups (128 threads) per threadgroup. Runs causal conv1d + SiLU, writes
+// conv_history, applies register-only simd_sum L2-norm to q and k without a
+// second DRAM round-trip, and computes beta and decay gates in place.
+kernel void gdn_prep_fused(device float* mixed [[buffer(0)]],
+                           const device float* taps [[buffer(1)]],
+                           device float* history0 [[buffer(2)]],
+                           device float* history1 [[buffer(3)]],
+                           device float* b [[buffer(4)]],
+                           device float* a [[buffer(5)]],
+                           const device float* decay_rate [[buffer(6)]],
+                           const device float* dt_bias [[buffer(7)]],
+                           constant GdnPrepFusedParams& p [[buffer(8)]],
+                           const device int4* rows [[buffer(9)]],
+                           uint2 tgp [[threadgroup_position_in_grid]],
+                           uint sg [[simdgroup_index_in_threadgroup]],
+                           uint lane [[thread_index_in_simdgroup]]) {
+  const int head = int(tgp.x) * 4 + int(sg), t = int(tgp.y);
+  const int total_heads = 2 * p.key_heads + p.value_heads;
+  if (head >= total_heads || t >= p.n) return;
+  const int C = p.channels, K = p.taps;
+  const device float* history_in = history0;
+  device float* history_out = history1;
+  if (p.batched != 0) {
+    const size_t slot = size_t(rows[t].x) * size_t(max(0, K - 1)) * size_t(C);
+    const bool from0 = rows[t].w == 0;
+    history_in = (from0 ? history0 : history1) + slot;
+    history_out = (from0 ? history1 : history0) + slot;
+  }
+
+  if (head < 2 * p.key_heads) {
+    float vals[8];  // dk <= 256 -> at most 8 elements per lane
+    float ss = 0.0f;
+    const int base_c = head * p.key_dim;
+    int count = 0;
+    for (int i = int(lane); i < p.key_dim; i += 32) {
+      const int c = base_c + i;
+      const float x = mixed[t * C + c];
+      float sum = taps[c * K + K - 1] * x;
+      float window[GDN_MAX_TAPS];
+      for (int k = 0; k < K - 1; ++k) {
+        window[k] = history_in[k * C + c];
+        sum += taps[c * K + k] * window[k];
+      }
+      for (int k = 0; k + 1 < K - 1; ++k) history_out[k * C + c] = window[k + 1];
+      if (K > 1) history_out[(K - 2) * C + c] = x;
+      const float v = silu(sum);
+      vals[count++] = v;
+      ss += v * v;
+    }
+    const float scale = (head < p.key_heads ? p.q_scale : 1.0f) * precise::rsqrt(simd_sum(ss) + 1e-6f);
+    int idx = 0;
+    for (int i = int(lane); i < p.key_dim; i += 32) {
+      mixed[t * C + base_c + i] = vals[idx++] * scale;
+    }
+    return;
+  }
+
+  const int h = head - 2 * p.key_heads;
+  const int base_c = 2 * p.key_heads * p.key_dim + h * p.value_dim;
+  for (int i = int(lane); i < p.value_dim; i += 32) {
+    const int c = base_c + i;
+    const float x = mixed[t * C + c];
+    float sum = taps[c * K + K - 1] * x;
+    float window[GDN_MAX_TAPS];
+    for (int k = 0; k < K - 1; ++k) {
+      window[k] = history_in[k * C + c];
+      sum += taps[c * K + k] * window[k];
+    }
+    for (int k = 0; k + 1 < K - 1; ++k) history_out[k * C + c] = window[k + 1];
+    if (K > 1) history_out[(K - 2) * C + c] = x;
+    mixed[t * C + c] = silu(sum);
+  }
+  if (lane == 0) {
+    const int g_idx = t * p.value_heads + h;
+    b[g_idx] = 1.0f / (1.0f + precise::exp(-b[g_idx]));
+    const float ax = a[g_idx] + dt_bias[h];
+    const float sp = ax > 0.0f ? ax + precise::log(1.0f + precise::exp(-ax)) : precise::log(1.0f + precise::exp(ax));
+    a[g_idx] = precise::exp(-decay_rate[h] * sp);
+  }
+}
+
 // beta = sigmoid(b) and decay = exp(-A * softplus(a + dt_bias)), A = exp(A_log), in place.
 kernel void gdn_gates(device float* b [[buffer(0)]],
                       device float* a [[buffer(1)]],
@@ -2489,6 +2584,113 @@ kernel void gdn_recurrence_rows(const device float* mixed [[buffer(0)]],
   if (lane == 0) out[(t * hv + h) * p.value_dim + j] = read;
   for (int r = 0; r < count; ++r) state_out[lane + 32 * r] = s[r];
 }
+
+// Compile-time unrolled register-resident gdn_recurrence for exact key widths
+// DK in {32, 64, 128, 256}: eliminates variable-trip array indexing on s[],
+// preventing thread-local stack spilling while streaming the 2 MiB/layer state.
+template <int DK>
+[[kernel]] void gdn_recurrence_k(const device float* mixed [[buffer(0)]],
+                                 const device float* beta [[buffer(1)]],
+                                 const device float* decay [[buffer(2)]],
+                                 const device float* state_in [[buffer(3)]],
+                                 device float* state_out [[buffer(4)]],
+                                 device float* out [[buffer(5)]],
+                                 constant GdnRecurrenceParams& p [[buffer(6)]],
+                                 uint2 tgp [[threadgroup_position_in_grid]],
+                                 uint sg [[simdgroup_index_in_threadgroup]],
+                                 uint lane [[thread_index_in_simdgroup]]) {
+  constexpr int ROWS = DK / 32;
+  const int j = int(tgp.x) * GDN_SIMDGROUPS + int(sg), h = int(tgp.y);
+  if (j >= p.value_dim) return;
+  const int hv = p.value_heads;
+  const int kh = h / (hv / p.key_heads);
+  const size_t column = (size_t(h) * size_t(p.value_dim) + size_t(j)) * size_t(DK);
+  float s[ROWS];
+  QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) s[r] = state_in[column + lane + 32 * r];
+  for (int t = 0; t < p.n; ++t) {
+    const device float* row = mixed + t * p.channels;
+    const device float* q = row + kh * DK;
+    const device float* k = row + (p.key_heads + kh) * DK;
+    float qr[ROWS], kr[ROWS];
+    QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) {
+      qr[r] = q[lane + 32 * r];
+      kr[r] = k[lane + 32 * r];
+    }
+    const float v = row[2 * p.key_heads * DK + h * p.value_dim + j];
+    const float g = decay[t * hv + h], bt = beta[t * hv + h];
+    float memory = 0.0f;
+    QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) {
+      s[r] *= g;
+      memory += s[r] * kr[r];
+    }
+    const float delta = (v - simd_sum(memory)) * bt;
+    float read = 0.0f;
+    QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) {
+      s[r] += kr[r] * delta;
+      read += s[r] * qr[r];
+    }
+    read = simd_sum(read);
+    if (lane == 0) out[(t * hv + h) * p.value_dim + j] = read;
+  }
+  QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) state_out[column + lane + 32 * r] = s[r];
+}
+
+template <int DK>
+[[kernel]] void gdn_recurrence_rows_k(const device float* mixed [[buffer(0)]],
+                                      const device float* beta [[buffer(1)]],
+                                      const device float* decay [[buffer(2)]],
+                                      device float* state0 [[buffer(3)]],
+                                      device float* state1 [[buffer(4)]],
+                                      device float* out [[buffer(5)]],
+                                      constant GdnRecurrenceParams& p [[buffer(6)]],
+                                      const device int4* rows [[buffer(7)]],
+                                      uint3 tgp [[threadgroup_position_in_grid]],
+                                      uint sg [[simdgroup_index_in_threadgroup]],
+                                      uint lane [[thread_index_in_simdgroup]]) {
+  constexpr int ROWS = DK / 32;
+  const int j = int(tgp.x) * GDN_SIMDGROUPS + int(sg), h = int(tgp.y), t = int(tgp.z);
+  if (j >= p.value_dim) return;
+  const int hv = p.value_heads;
+  const int kh = h / (hv / p.key_heads);
+  const size_t slot = size_t(rows[t].x) * size_t(hv) * size_t(p.value_dim) * size_t(DK);
+  const bool from0 = rows[t].w == 0;
+  const size_t column = slot + (size_t(h) * size_t(p.value_dim) + size_t(j)) * size_t(DK);
+  const device float* state_in = (from0 ? state0 : state1) + column;
+  device float* state_out = (from0 ? state1 : state0) + column;
+  const device float* row = mixed + t * p.channels;
+  const device float* q = row + kh * DK;
+  const device float* k = row + (p.key_heads + kh) * DK;
+  float qr[ROWS], kr[ROWS], s[ROWS];
+  QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) {
+    qr[r] = q[lane + 32 * r];
+    kr[r] = k[lane + 32 * r];
+  }
+  const float v = row[2 * p.key_heads * DK + h * p.value_dim + j];
+  const float g = decay[t * hv + h], bt = beta[t * hv + h];
+  float memory = 0.0f;
+  QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) {
+    s[r] = state_in[lane + 32 * r] * g;
+    memory += s[r] * kr[r];
+  }
+  const float delta = (v - simd_sum(memory)) * bt;
+  float read = 0.0f;
+  QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) {
+    s[r] += kr[r] * delta;
+    read += s[r] * qr[r];
+  }
+  read = simd_sum(read);
+  if (lane == 0) out[(t * hv + h) * p.value_dim + j] = read;
+  QMV_N_UNROLL for (int r = 0; r < ROWS; ++r) state_out[lane + 32 * r] = s[r];
+}
+
+#define LOKAHI_GDN_REC(DK) \
+  template LOKAHI_INSTANCE_ATTRS("gdn_recurrence_k" #DK) decltype(gdn_recurrence_k<DK>) gdn_recurrence_k<DK>; \
+  template LOKAHI_INSTANCE_ATTRS("gdn_recurrence_rows_k" #DK) decltype(gdn_recurrence_rows_k<DK>) gdn_recurrence_rows_k<DK>;
+LOKAHI_GDN_REC(32)
+LOKAHI_GDN_REC(64)
+LOKAHI_GDN_REC(128)
+LOKAHI_GDN_REC(256)
+#undef LOKAHI_GDN_REC
 
 // gdn_recurrence's rule over a long pass in chunks of 8 tokens on simdgroup
 // matrices (the WY form). One simdgroup per (value head h, 8 value columns)
@@ -2649,6 +2851,40 @@ kernel void gated_rms_norm_rows(device float* o [[buffer(0)]],
   const float total = threadgroup_sum(ss, scratch, sg, lane, (tpg + 31) / 32);
   const float inv = precise::rsqrt(total / float(p.cols) + p.eps);
   for (int i = int(tid); i < p.cols; i += int(tpg)) x[i] = x[i] * inv * weight[i] * silu(gate[i]);
+}
+
+struct GatedNormSimdParams {
+  int cols;
+  int rows;
+  float eps;
+};
+
+// Barrier-free gated RMSNorm for cols <= 256: 1 simdgroup per row, 4 rows per
+// threadgroup, reading x into registers once without threadgroup barriers.
+kernel void gated_rms_norm_simd(device float* o [[buffer(0)]],
+                                const device float* weight [[buffer(1)]],
+                                const device float* z [[buffer(2)]],
+                                constant GatedNormSimdParams& p [[buffer(3)]],
+                                uint tg [[threadgroup_position_in_grid]],
+                                uint sg [[simdgroup_index_in_threadgroup]],
+                                uint lane [[thread_index_in_simdgroup]]) {
+  const int row = int(tg) * 4 + int(sg);
+  if (row >= p.rows) return;
+  device float* x = o + row * p.cols;
+  const device float* gate = z + row * p.cols;
+  float vals[8];
+  float ss = 0.0f;
+  int count = 0;
+  for (int i = int(lane); i < p.cols; i += 32) {
+    const float v = x[i];
+    vals[count++] = v;
+    ss += v * v;
+  }
+  const float inv = precise::rsqrt(simd_sum(ss) / float(p.cols) + p.eps);
+  int idx = 0;
+  for (int i = int(lane); i < p.cols; i += 32) {
+    x[i] = vals[idx++] * inv * weight[i] * silu(gate[i]);
+  }
 }
 
 // Zeroes Gated DeltaNet's conv histories and states, on load and reset.

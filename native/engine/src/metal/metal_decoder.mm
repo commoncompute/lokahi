@@ -415,6 +415,11 @@ struct GdnSplitParams { int key_heads; int key_dim; int ratio; int value_dim; in
 struct GdnConvParams { int channels; int taps; int n; };
 struct GdnNormParams { int key_heads; int key_dim; int channels; float q_scale; };
 struct GdnGateParams { int value_heads; int count; };
+struct GdnPrepFusedParams {
+  int key_heads; int value_heads; int key_dim; int value_dim; int channels; int taps; int n; float q_scale;
+  int batched;
+};
+struct GatedNormSimdParams { int cols; int rows; float eps; };
 struct GdnRecurrenceParams { int key_heads; int value_heads; int key_dim; int value_dim; int channels; int n; };
 struct GdnHistoryParams { int channels; int taps; int kept; };
 struct SplitGateParams { int head_dim; int count; };
@@ -1942,6 +1947,33 @@ class DecoderMetal final : public Model {
   // and SiLU, the q/k L2 norms, and beta and the decay.
   void encode_gdn_conv(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, int start) {
     const int channels = c_.linear_channels();
+    if ((n == 1 || batched_) && c_.linear_k_dim <= 256) {
+      [enc setComputePipelineState:pipeline("gdn_prep_fused")];
+      bind(enc, mixed_, 0, 0);
+      bind(enc, G.conv_taps, 1);
+      if (batched_) {
+        bind(enc, G.conv_history[0], 0, 2);
+        bind(enc, G.conv_history[1], 0, 3);
+      } else {
+        bind(enc, G.conv_history[state_buffer(start)], history_offset(), 2);
+        bind(enc, G.conv_history[written_buffer(start, n)], history_offset(), 3);
+      }
+      bind(enc, lin_b_, 0, 4);
+      bind(enc, lin_a_, 0, 5);
+      bind(enc, G.decay_rate, 6);
+      bind(enc, G.dt_bias, 7);
+      bytes(enc, GdnPrepFusedParams{c_.linear_k_heads, c_.linear_v_heads, c_.linear_k_dim, c_.linear_v_dim,
+                                    channels, c_.linear_conv, n,
+                                    1.0f / std::sqrt(static_cast<float>(c_.linear_k_dim)), batched_ ? 1 : 0},
+            8);
+      if (batched_) bind(enc, batch_rows_, 0, 9);
+      else bind(enc, placeholder_, 9);
+      const int total_heads = 2 * c_.linear_k_heads + c_.linear_v_heads;
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((total_heads + 3) / 4),
+                                            static_cast<NSUInteger>(n), 1)
+          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      return;
+    }
     if (batched_) {  // each row its sequence's history (batch_rows_ .w: the buffer its position reads)
       [enc setComputePipelineState:pipeline("gdn_conv_rows")];
       bind(enc, mixed_, 0, 0);
@@ -1980,7 +2012,10 @@ class DecoderMetal final : public Model {
 
   void encode_gdn_recurrence(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, int start) {
     if (batched_) {  // each row its sequence's state
-      [enc setComputePipelineState:pipeline("gdn_recurrence_rows")];
+      const int dk = c_.linear_k_dim;
+      const bool specialized = (dk == 32 || dk == 64 || dk == 128 || dk == 256);
+      [enc setComputePipelineState:pipeline(specialized ? "gdn_recurrence_rows_k" + std::to_string(dk)
+                                                        : std::string("gdn_recurrence_rows"))];
       bind(enc, mixed_, 0, 0);
       bind(enc, lin_b_, 0, 1);
       bind(enc, lin_a_, 0, 2);
@@ -2009,7 +2044,10 @@ class DecoderMetal final : public Model {
     const int dk = c_.linear_k_dim;
     const bool chunked = n >= tuning_.gdn_chunk_min_rows && c_.linear_v_dim % 8 == 0 &&
                          (dk == 16 || dk == 32 || dk == 64 || dk == 128 || dk == 256);
-    [enc setComputePipelineState:pipeline(chunked ? "gdn_chunk_k" + std::to_string(dk) : std::string("gdn_recurrence"))];
+    const bool specialized = !chunked && (dk == 32 || dk == 64 || dk == 128 || dk == 256);
+    [enc setComputePipelineState:pipeline(chunked       ? "gdn_chunk_k" + std::to_string(dk)
+                                          : specialized ? "gdn_recurrence_k" + std::to_string(dk)
+                                                        : std::string("gdn_recurrence"))];
     bind(enc, rows, 0, 0);
     bind(enc, beta, 0, 1);
     bind(enc, decay, 0, 2);
@@ -2135,15 +2173,26 @@ class DecoderMetal final : public Model {
 
   // The gated norm per value head, then out_proj into r_ (or directly += x_ when add_to_x).
   void encode_gdn_out(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, bool add_to_x = false) {
-    id<MTLComputePipelineState> pso = pipeline("gated_rms_norm_rows");
-    [enc setComputePipelineState:pso];
-    bind(enc, lin_out_, 0, 0);
-    bind(enc, G.linear_norm, 1);
-    bind(enc, lin_z_, 0, 2);
-    bytes(enc, NormParams{c_.linear_v_dim, c_.rms_norm_eps, 0.0f}, 3);
-    const NSUInteger threads = std::min<NSUInteger>(256, static_cast<NSUInteger>((c_.linear_v_dim + 31) / 32 * 32));
-    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(n * c_.linear_v_heads), 1, 1)
-        threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    const int rows = n * c_.linear_v_heads;
+    if (c_.linear_v_dim <= 256) {
+      [enc setComputePipelineState:pipeline("gated_rms_norm_simd")];
+      bind(enc, lin_out_, 0, 0);
+      bind(enc, G.linear_norm, 1);
+      bind(enc, lin_z_, 0, 2);
+      bytes(enc, GatedNormSimdParams{c_.linear_v_dim, rows, c_.rms_norm_eps}, 3);
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((rows + 3) / 4), 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    } else {
+      id<MTLComputePipelineState> pso = pipeline("gated_rms_norm_rows");
+      [enc setComputePipelineState:pso];
+      bind(enc, lin_out_, 0, 0);
+      bind(enc, G.linear_norm, 1);
+      bind(enc, lin_z_, 0, 2);
+      bytes(enc, NormParams{c_.linear_v_dim, c_.rms_norm_eps, 0.0f}, 3);
+      const NSUInteger threads = std::min<NSUInteger>(256, static_cast<NSUInteger>((c_.linear_v_dim + 31) / 32 * 32));
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(rows), 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
+    }
     if (add_to_x && n == 1) {
       encode_qmv(enc, G.out_proj, lin_out_, 0, x_, 0, /*add_dst=*/true);
     } else {
