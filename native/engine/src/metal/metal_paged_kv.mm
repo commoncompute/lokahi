@@ -238,19 +238,22 @@ void MetalPagedKv::select_sequence(size_t target) {
   LK_CHECK(target < parked_.size() && seq_.staged() == 0, "metal: invalid paged sequence switch");
   auto& next = parked_[target];
   if (!next) {
-    next.emplace(ParkedSequence{cache_.lookup({}), {}, {}, std::nullopt, nil});
+    next.emplace(ParkedSequence{cache_.lookup({}), {}, {}, std::nullopt, nil, nil, std::nullopt, 0, 0});
     if (isolate_lanes_) next->sequence.isolate();
   }
   parked_[current_].emplace(ParkedSequence{std::move(seq_), std::move(pages_), std::move(attention_resources_),
-                                          mapped_packed_pages_, page_table_});
+                                           mapped_packed_pages_, page_table_, scratch_, scratch_start_, partial_, rows_});
   seq_ = std::move(next->sequence);
   pages_ = std::move(next->pages);
   attention_resources_ = std::move(next->resources);
   mapped_packed_pages_ = next->packed_pages;
   page_table_ = next->table;
+  scratch_ = next->scratch;
+  scratch_start_ = next->scratch_start;
+  partial_ = next->partial;
+  rows_ = next->rows;
   next.reset();
   current_ = target;
-  scratch_start_.reset();
   resource_encoder_ = nil;
 }
 
@@ -507,7 +510,8 @@ bool MetalPagedKv::bind_fp16_flash(id<MTLComputeCommandEncoder> enc, size_t laye
 const char* MetalPagedKv::attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> query, id<MTLBuffer> out,
                                  size_t layer, int heads, int rows, int start, int window, float scale, float soft_cap,
                                  id<MTLBuffer> sinks, size_t sink_offset, bool has_sinks,
-                                 id<MTLBuffer> last_key, size_t last_key_offset, NextEncoder next) {
+                                 id<MTLBuffer> last_key, size_t last_key_offset, NextEncoder next,
+                                 size_t query_offset, size_t out_offset) {
   const auto& layout = layers_.at(layer);
   const size_t queries = static_cast<size_t>(heads) * rows;
   const uint32_t width = static_cast<uint32_t>(layout.width);
@@ -521,7 +525,7 @@ const char* MetalPagedKv::attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer>
     prepared_query_ = reserve(prepared_query_, queries * 2 * layout.width * sizeof(float),
                               MTLResourceStorageModePrivate);
     [enc setComputePipelineState:prepare_query_];
-    bind(enc, query, 0, 0);
+    bind(enc, query, query_offset, 0);
     bind(enc, codec_tables_[layer], 0, 1);
     bind(enc, prepared_query_, 0, 2);
     bytes(enc, query_params, 3);
@@ -590,15 +594,15 @@ const char* MetalPagedKv::attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer>
     }
     const auto generic_split = mixed ? split_ : fp16_split_;
     [enc setComputePipelineState:packed_split != nil ? packed_split : generic_split];
-    bind(enc, query, 0, 0);
+    bind(enc, query, query_offset, 0);
     bind(enc, page_table_, 0, 1);
     bind(enc, sums_, 0, 2);
     bind(enc, moments_, 0, 3);
     bind(enc, sinks, sink_offset, 4);
     bytes(enc, split, 5);
-    bind(enc, mixed ? codec_tables_[layer] : query, 0, 7);
-    bind(enc, mixed && !channel_keys_ ? prepared_query_ : query, 0, 8);
-    bind(enc, last_key != nil ? last_key : query, last_key_offset, 9);
+    bind(enc, mixed ? codec_tables_[layer] : query, mixed ? 0 : query_offset, 7);
+    bind(enc, mixed && !channel_keys_ ? prepared_query_ : query, mixed && !channel_keys_ ? 0 : query_offset, 8);
+    bind(enc, last_key != nil ? last_key : query, last_key != nil ? last_key_offset : query_offset, 9);
     [enc dispatchThreadgroups:MTLSizeMake(heads, rows, splits - matrix_count) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
     if (matrix_count) {
       const bool use_quad = rows == 1 && paired && channel_keys_ && aligned_packed && width <= 256 &&
@@ -621,9 +625,9 @@ const char* MetalPagedKv::attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer>
     [enc setComputePipelineState:mixed ? combine_ : fp16_combine_];
     bind(enc, sums_, 0, 0);
     bind(enc, moments_, 0, 1);
-    bind(enc, out, 0, 2);
+    bind(enc, out, out_offset, 2);
     bytes(enc, split, 3);
-    bind(enc, mixed ? codec_tables_[layer] : query, 0, 5);
+    bind(enc, mixed ? codec_tables_[layer] : query, mixed ? 0 : query_offset, 5);
     [enc dispatchThreadgroups:MTLSizeMake(queries, 1, 1) threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
     return mixed && next ? "packed_combine" : "attention";
   }
@@ -640,7 +644,7 @@ const char* MetalPagedKv::attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer>
       params.layer_offset = static_cast<uint32_t>(cold ? cache_.layer_packed_offset(layer) / units
                                                        : cache_.layer_half_offset(layer));
       [enc setComputePipelineState:compressed ? packed_ : raw_];
-      bind(enc, compressed && !channel_keys_ ? prepared_query_ : query, 0, 0);
+      bind(enc, compressed && !channel_keys_ ? prepared_query_ : query, compressed && !channel_keys_ ? 0 : query_offset, 0);
       bind(enc, buffer, 0, 1);
       bind(enc, sums_, 0, 2);
       bind(enc, moments_, 0, 3);
@@ -649,9 +653,9 @@ const char* MetalPagedKv::attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer>
       bind(enc, mixed ? rotated_sums_ : sums_, 0, 6);
       if (compressed) {
         bind(enc, codec_tables_[layer], 0, 7);
-        bind(enc, query, 0, 8);
+        bind(enc, query, query_offset, 8);
       } else {
-        bind(enc, last_key != nil ? last_key : query, last_key_offset, 9);
+        bind(enc, last_key != nil ? last_key : query, last_key != nil ? last_key_offset : query_offset, 9);
       }
       [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(heads), static_cast<NSUInteger>(rows), 1)
           threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
@@ -666,7 +670,7 @@ const char* MetalPagedKv::attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer>
   [enc setComputePipelineState:mixed ? finish_mixed_ : finish_];
   bind(enc, sums_, 0, 0);
   bind(enc, moments_, 0, 1);
-  bind(enc, out, 0, 2);
+  bind(enc, out, out_offset, 2);
   if (mixed) {
     bytes(enc, query_params, 3);
     bind(enc, rotated_sums_, 0, 4);

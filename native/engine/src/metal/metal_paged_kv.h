@@ -65,7 +65,8 @@ class MetalPagedKv {
   const char* attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> query, id<MTLBuffer> out,
                      size_t layer, int heads, int rows, int start, int window, float scale, float soft_cap,
                      id<MTLBuffer> sinks, size_t sink_offset, bool has_sinks,
-                     id<MTLBuffer> last_key = nil, size_t last_key_offset = 0, NextEncoder next = nil);
+                     id<MTLBuffer> last_key = nil, size_t last_key_offset = 0, NextEncoder next = nil,
+                     size_t query_offset = 0, size_t out_offset = 0);
 
  private:
   struct MappedPage {
@@ -73,14 +74,19 @@ class MetalPagedKv {
     id<MTLBuffer> buffer;
   };
 
-  // Each inactive lane owns its page-table mappings. The kernels, codec
-  // tables and transient attention buffers serve one selected lane at a time.
+  // Each inactive lane owns its page-table mappings and hot tail scratch buffer
+  // so multi-sequence batched decode can bind every active lane inside a single
+  // command buffer while sharing one weight read across all active chats.
   struct ParkedSequence {
     PagedKvCache::Sequence sequence;
     InferenceVector<MappedPage> pages;
     InferenceVector<id<MTLResource>> resources;
     std::optional<size_t> packed_pages;
-    id<MTLBuffer> table;
+    id<MTLBuffer> table = nil;
+    id<MTLBuffer> scratch = nil;
+    std::optional<size_t> scratch_start;
+    size_t partial = 0;
+    size_t rows = 0;
   };
   InferenceVector<std::optional<ParkedSequence>> parked_;
   size_t current_ = 0;

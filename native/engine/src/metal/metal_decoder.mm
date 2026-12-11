@@ -901,22 +901,20 @@ class DecoderMetal final : public Model {
       const size_t vocab_bytes = static_cast<size_t>(c_.vocab_size) * sizeof(float);
       id<MTLComputeCommandEncoder> enc = nil;
       const EncodingScope encoding{enc};
-      if (paged_) {
+      if (paged_ && n == 1) {
         struct Undo {
           int lane, position, parity;
           std::unique_ptr<PagedKvCache::Sequence> boundary;
         };
         const int initial = current_;
         std::vector<Undo> undo;
-        undo.reserve(n);
+        undo.reserve(1);
         auto* dst = static_cast<float*>([batch_logits_ contents]);
         try {
-          for (int i = 0; i < n; ++i) {
-            select_sequence(steps[i].sequence);
-            undo.push_back({current_, position_, parity_, paged_->checkpoint_next_append()});
-            const float* logits = decode(steps[i].token);
-            std::memcpy(dst + static_cast<size_t>(i) * c_.vocab_size, logits, vocab_bytes);
-          }
+          select_sequence(steps[0].sequence);
+          undo.push_back({current_, position_, parity_, paged_->checkpoint_next_append()});
+          const float* logits = decode(steps[0].token);
+          std::memcpy(dst, logits, vocab_bytes);
           select_sequence(initial);
           active_cb_ = [queue_ commandBuffer];
           enc = [active_cb_ computeCommandEncoder];
@@ -926,9 +924,63 @@ class DecoderMetal final : public Model {
           for (auto& prior : undo) {
             select_sequence(prior.lane);
             paged_->rollback_append(prior.position, std::move(prior.boundary));
-            // Each one-token forward writes the opposite recurrent bank.
             position_ = prior.position;
             parity_ = prior.parity;
+          }
+          select_sequence(initial);
+          throw;
+        }
+      } else if (paged_) {
+        struct Undo {
+          int lane, position, rope_offset, parity;
+          std::unique_ptr<PagedKvCache::Sequence> boundary;
+        };
+        const int initial = current_;
+        std::vector<Undo> undo;
+        undo.reserve(n);
+        try {
+          for (int i = 0; i < n; ++i) {
+            select_sequence(steps[static_cast<size_t>(i)].sequence);
+            if (position_ == 0) discard_paged_prefix();
+            undo.push_back({current_, position_, rope_offset_, parity_, paged_->checkpoint_next_append()});
+            paged_->prepare(position_, 1);
+          }
+          select_sequence(initial);
+          struct ClearBatchSteps {
+            const std::vector<BatchStep>*& ptr;
+            ~ClearBatchSteps() { ptr = nullptr; }
+          } clear_steps{active_batch_steps_};
+          active_batch_steps_ = &steps;
+          batched_ = true;
+          batch_keys_ = keys;
+          active_cb_ = [queue_ commandBuffer];
+          enc = [active_cb_ computeCommandEncoder];
+          encode_forward(enc, batch_tokens_, 0, n, 0, false, 0);
+          encode_qmm(enc, lm_head_, h_, n, batch_logits_);
+          if (c_.final_logit_softcapping > 0.0f) {
+            [enc setComputePipelineState:pipeline("softcap")];
+            bind(enc, batch_logits_, 0, 0);
+            bytes(enc, c_.final_logit_softcapping, 1);
+            bytes(enc, ElementwiseParams{n * c_.vocab_size}, 2);
+            encode_elementwise(enc, n * c_.vocab_size);
+          }
+          section(enc, "lm_head", profiler_ != nullptr ? traffic::linear(w_->lm_head, n) : 0.0);
+          auto result = sample_batch(enc, steps);
+          for (int i = 0; i < n; ++i) {
+            select_sequence(steps[static_cast<size_t>(i)].sequence);
+            publish_paged_pass({&steps[static_cast<size_t>(i)].token, 1});
+          }
+          select_sequence(initial);
+          return result;
+        } catch (...) {
+          end_encoding(enc);
+          for (auto& prior : undo) {
+            select_sequence(prior.lane);
+            paged_->rollback_append(prior.position, std::move(prior.boundary));
+            position_ = prior.position;
+            rope_offset_ = prior.rope_offset;
+            parity_ = prior.parity;
+            sequence_state_[static_cast<size_t>(prior.lane)] = SequenceState{position_, rope_offset_, parity_};
           }
           select_sequence(initial);
           throw;
@@ -2670,6 +2722,40 @@ class DecoderMetal final : public Model {
     }
   }
 
+  void encode_paged_batch_row_rope(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int row_idx,
+                                   int pos, int rope_off, size_t layer) {
+    const size_t q_off = static_cast<size_t>(row_idx) * static_cast<size_t>(c_.num_heads) *
+                         static_cast<size_t>(G.head_dim) * sizeof(float);
+    const size_t kv_off = static_cast<size_t>(row_idx) * static_cast<size_t>(G.kv_heads) *
+                          static_cast<size_t>(G.head_dim) * sizeof(float);
+    const size_t scratch_off = paged_->layer_half_offset(paged_slots_.at(layer)) * sizeof(uint16_t);
+    [enc setComputePipelineState:pipeline("qk_norm_rope_store_paged")];
+    bind(enc, q_, q_off, 0);
+    bind(enc, kt_, kv_off, 1);
+    bind(enc, G.k_eq_v ? kt_ : vt_, kv_off, 2);
+    bind(enc, paged_->scratch(), scratch_off, 3);
+    bind(enc, paged_->scratch(), scratch_off, 4);
+    bind(enc, G.q_norm, 5);
+    bind(enc, G.k_norm, 6);
+    bind(enc, G.sliding ? inv_freq_local_buf_ : inv_freq_global_buf_, 7);
+    bytes(enc, RopeParams{c_.num_heads, G.kv_heads, G.head_dim, pos, G.capacity, c_.rms_norm_eps,
+                          c_.norm_offset, c_.qk_norm ? 1 : 0, c_.qkv_bias ? 1 : 0, c_.v_norm ? 1 : 0,
+                          c_.rotary_dim > 0 ? c_.rotary_dim : G.head_dim, rope_axes_ != nil ? 1 : 0, 0,
+                          rope_off, 0, 0, static_cast<int>(paged_->row_half_elements()),
+                          static_cast<int>(paged_->scratch_base())},
+          8);
+    bind(enc, G.q_bias, 9);
+    bind(enc, G.k_bias, 10);
+    bind(enc, G.v_bias, 11);
+    bind(enc, placeholder_, 12);
+    if (rope_axes_ != nil) bind(enc, rope_axes_, 0, 13);
+    else bind(enc, placeholder_, 13);
+    bind(enc, placeholder_, 14);
+    const int heads = c_.num_heads + (G.own_kv ? G.kv_heads : 0);
+    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(heads), 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(static_cast<NSUInteger>(G.head_dim / 2), 1, 1)];
+  }
+
   // With kv_only, only the keys and values are normed, rotated and stored.
   void encode_rope(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, int start,
                    bool kv_only = false, size_t layer = 0) {
@@ -3559,7 +3645,17 @@ class DecoderMetal final : public Model {
                               (G.own_kv && !G.k_eq_v ? traffic::linear(L.v_proj, n) : 0.0) +
                               (c_.attn_gate_proj ? traffic::linear(L.attn_gate, n) : 0.0)
                         : 0.0);
-      encode_rope(enc, G, n, start, false, layer);
+      if (paged_ && batched_ && active_batch_steps_ != nullptr) {
+        for (int i = 0; i < n; ++i) {
+          const int lane = (*active_batch_steps_)[static_cast<size_t>(i)].sequence;
+          const SequenceState& st = sequence_state_[static_cast<size_t>(lane)];
+          paged_->select_sequence(static_cast<size_t>(lane));
+          encode_paged_batch_row_rope(enc, G, i, st.position, st.rope_offset, layer);
+        }
+        paged_->select_sequence(static_cast<size_t>(current_));
+      } else {
+        encode_rope(enc, G, n, start, false, layer);
+      }
       // q in and out, k and v in, and k and v written to the cache.
       section(enc, "rope_kv",
               profiling ? traffic::rows(G.head_dim, n, 2 * c_.num_heads + (G.own_kv ? 2 * G.kv_heads : 0)) +
@@ -3574,7 +3670,20 @@ class DecoderMetal final : public Model {
         n = 1;
       }
       const char* attention_section = "attention";
-      if (paged_) {
+      if (paged_ && batched_ && active_batch_steps_ != nullptr) {
+        const int window = G.sliding ? c_.sliding_window : max_context_;
+        const size_t q_row_bytes = static_cast<size_t>(c_.num_heads) * static_cast<size_t>(G.head_dim) * sizeof(float);
+        for (int i = 0; i < n; ++i) {
+          const int lane = (*active_batch_steps_)[static_cast<size_t>(i)].sequence;
+          const SequenceState& st = sequence_state_[static_cast<size_t>(lane)];
+          paged_->select_sequence(static_cast<size_t>(lane));
+          attention_section = paged_->attend(
+              enc, q_, attn_, paged_slots_.at(layer), c_.num_heads, 1, st.position, window, c_.attn_scale,
+              c_.attn_logit_softcapping, G.sinks.buffer, G.sinks.offset, c_.attention_sinks,
+              nil, 0, nil, static_cast<size_t>(i) * q_row_bytes, static_cast<size_t>(i) * q_row_bytes);
+        }
+        paged_->select_sequence(static_cast<size_t>(current_));
+      } else if (paged_) {
         const int window = G.sliding ? c_.sliding_window : max_context_;
         const bool blocks = plan_.reach > 0 && c_.image_blocks_apply(G.sliding);
         if (tuning_.paged_flash_prefill && n >= tuning_.attn_mm_min_rows && uses_flash_prefill(G) &&
@@ -4225,6 +4334,7 @@ class DecoderMetal final : public Model {
   std::vector<SequenceState> sequence_state_;
   bool batched_ = false;  // decode_batch's pass: rows are sequences (batch_rows_)
   int batch_keys_ = 0;    // and the most keys any of its rows attends to
+  const std::vector<BatchStep>* active_batch_steps_ = nullptr;
   size_t history_slot_bytes_ = 0, state_slot_bytes_ = 0;  // a sequence's share of each Gated DeltaNet buffer
   id<MTLBuffer> batch_tokens_ = nil, batch_rows_ = nil, batch_logits_ = nil, batch_out_ = nil, batch_history_ = nil;
   int chunk_;

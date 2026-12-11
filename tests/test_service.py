@@ -923,3 +923,56 @@ def test_multiturn_conversation_cache_warm_and_encrypted_cold_ssd(arch, backend,
         assert list(spill_dir.glob("*.lokahi.enc")) == []
     finally:
         lib.lokahi_service_free(svc)
+
+
+@pytest.mark.parametrize("mode", ["paged-f16", "tq2_5"])
+def test_batched_hybrid_qwen35_paged_kv_matches_alone(native_cli, tmp_path, mode):
+    _metal_or_skip()
+    from lokahi.fixtures.chat_model import CHATML_TEMPLATE, EOS_TOKEN, SPECIAL_TOKENS, VOCAB_SIZE, tokenizer_json
+    from lokahi.fixtures.qwen35_tiny import TinyQwen35Spec, write_tiny_qwen35
+
+    model_dir = tmp_path / f"qwen35-{mode}"
+    eos = 256 + SPECIAL_TOKENS.index(EOS_TOKEN)
+    write_tiny_qwen35(model_dir, TinyQwen35Spec(vocab_size=VOCAB_SIZE, seed=11, extra={"eos_token_id": [eos]}))
+    (model_dir / "tokenizer.json").write_text(json.dumps(tokenizer_json(), ensure_ascii=False), encoding="utf-8")
+    (model_dir / "tokenizer_config.json").write_text(
+        json.dumps({"chat_template": CHATML_TEMPLATE, "bos_token": None, "eos_token": EOS_TOKEN}),
+        encoding="utf-8",
+    )
+    qwen_model = dict(MODEL, id="tiny-qwen35", adapter_id="qwen3_5")
+    prompts = [
+        [{"role": "user", "content": "First hybrid chat prompt."}],
+        [{"role": "user", "content": "Second longer hybrid DeltaNet + GQA chat prompt for paged batching."}],
+        [{"role": "user", "content": "Third concurrent request."}],
+        [{"role": "user", "content": "Fourth concurrent request with seeded sampling."}],
+    ]
+    docs = [
+        _start("q-a", 12, model=qwen_model, messages=prompts[0]),
+        _start("q-b", 9, model=qwen_model, messages=prompts[1]),
+        _start("q-c", 14, model=qwen_model, messages=prompts[2]),
+        _start("q-d", 10, model=qwen_model, messages=prompts[3],
+               sampling={"temperature": 0.7, "top_p": 0.9, "seed": 19}),
+    ]
+    alone: dict[str, tuple[str, dict]] = {}
+    for doc in docs:
+        rid = doc["request_id"]
+        cfg = _config(tmp_path / f"alone-{rid}.json", model_dir, models=[dict(qwen_model, directory=str(model_dir))],
+                      backend="metal", text_flush_ms=0, kv_cache=mode)
+        srv = _serve(native_cli, cfg, [doc])
+        alone[rid] = (srv.streams.text(rid), srv.streams.receipt(rid))
+
+    batched_cfg = _config(tmp_path / "batched-qwen.json", model_dir,
+                          models=[dict(qwen_model, directory=str(model_dir))],
+                          backend="metal", text_flush_ms=0, max_sequences=4, kv_cache=mode)
+    server = _serve(native_cli, batched_cfg, docs)
+    largest = 0
+    for doc in docs:
+        rid = doc["request_id"]
+        text, receipt = alone[rid]
+        got = server.streams.receipt(rid)
+        assert got["status"] == "completed", got
+        assert got["output_text"] == text == server.streams.text(rid) == receipt["output_text"], rid
+        assert got["usage"] == receipt["usage"] and got["finish_reason"] == receipt["finish_reason"], rid
+        assert got["execution"]["route"] == "batch_generator"
+        largest = max(largest, got["metrics"]["maximum_batch_size"])
+    assert largest == 4 and not server.errors
