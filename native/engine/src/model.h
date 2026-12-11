@@ -56,6 +56,8 @@ struct Tuning {
   int latent_min_block_keys = 64;
   // Decode steps encoded ahead of the one being waited on.
   int inflight_steps = 2;
+  // Maximum K-dimension splits for narrow decode GEMVs on high-core-count GPUs (1 disables Split-K).
+  int qmv_split_k_max = 8;
   // Contiguous Metal prefill passes to submit together. Zero submits the whole prompt.
   int prefill_passes_per_buffer = 0;
   // Opt in to 8x8 Metal matrix attention for splits containing only packed pages.

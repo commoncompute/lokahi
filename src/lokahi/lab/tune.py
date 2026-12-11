@@ -25,7 +25,7 @@ from .bench.statistics import paired_comparison, summary
 DEFAULTS = {'qmv_mma_min_rows': 3, 'moe_grouped_min_tokens': 16, 'gdn_chunk_min_rows': 16,
             'attn_mm_min_rows': 16, 'decode_groups_per_core': 8, 'decode_max_blocks': 64,
             'prefill_max_blocks': 8, 'latent_min_block_keys': 64, 'inflight_steps': 2,
-            'prefill_passes_per_buffer': 0}
+            'qmv_split_k_max': 8, 'prefill_passes_per_buffer': 0}
 GRID = {
     'qmv_mma_min_rows': (2, 3, 4, 6, 9),
     'moe_grouped_min_tokens': (4, 8, 16, 32, 64),
@@ -36,6 +36,7 @@ GRID = {
     'prefill_max_blocks': (2, 4, 8, 16, 32),
     'latent_min_block_keys': (16, 32, 64, 128, 256),
     'inflight_steps': (1, 2, 3, 4),
+    'qmv_split_k_max': (1, 2, 4, 8),
     'prefill_passes_per_buffer': (0, 1, 8, 32),
 }
 METRIC = {'decode': 'decode_tokens_per_second', 'prefill': 'prompt_tokens_per_second'}

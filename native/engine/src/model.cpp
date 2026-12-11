@@ -33,6 +33,7 @@ constexpr TuningField kTuningFields[] = {
     {"prefill_max_blocks", &Tuning::prefill_max_blocks, 1, 64},
     {"latent_min_block_keys", &Tuning::latent_min_block_keys, 8, 4096},
     {"inflight_steps", &Tuning::inflight_steps, 1, 8},
+    {"qmv_split_k_max", &Tuning::qmv_split_k_max, 1, 8},
     {"paged_matrix_attention", &Tuning::paged_matrix_attention, 0, 1},
     {"paged_channel_words", &Tuning::paged_channel_words, 0, 1},
     {"paged_paired_heads", &Tuning::paged_paired_heads, 0, 1},

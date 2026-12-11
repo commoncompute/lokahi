@@ -327,14 +327,76 @@ constant constexpr int QMV_SIMDGROUPS = 2;
 struct QmvParams {
   int rows;
   int cols;
+  int add_dst;  // 1: y[row] += dot (fused residual-add epilogue), 0: y[row] = dot
 };
 
-// The 4-bit layout above: this lane's two rows, both returned in a[0..1].
-inline void qmv_accumulate4(const device uint* w, const device ushort* scales, const device ushort* biases,
-                            const device float* x, int row, int rows, int cols, int sub, thread float* a) {
+struct QmvSplitParams {
+  int rows;
+  int cols;
+  int splits;
+  int step_unit;
+  int add_dst;
+};
+
+inline float half_simd_sum(float v) {
+  v += simd_shuffle_xor(v, 8);
+  v += simd_shuffle_xor(v, 4);
+  v += simd_shuffle_xor(v, 2);
+  v += simd_shuffle_xor(v, 1);
+  return v;
+}
+
+inline float dot4_16(const device uint* w_ptr, thread const float* xv) {
+  const uint2 ww = *reinterpret_cast<const device uint2*>(w_ptr);
+  const uint w0 = ww.x & 0xFFFFu, w1 = ww.x >> 16;
+  const uint w2 = ww.y & 0xFFFFu, w3 = ww.y >> 16;
+  return (xv[0] * float(w0 & 0x000Fu) + xv[1] * float(w0 & 0x00F0u) +
+          xv[2] * float(w0 & 0x0F00u) + xv[3] * float(w0 & 0xF000u)) +
+         (xv[4] * float(w1 & 0x000Fu) + xv[5] * float(w1 & 0x00F0u) +
+          xv[6] * float(w1 & 0x0F00u) + xv[7] * float(w1 & 0xF000u)) +
+         (xv[8] * float(w2 & 0x000Fu) + xv[9] * float(w2 & 0x00F0u) +
+          xv[10] * float(w2 & 0x0F00u) + xv[11] * float(w2 & 0xF000u)) +
+         (xv[12] * float(w3 & 0x000Fu) + xv[13] * float(w3 & 0x00F0u) +
+          xv[14] * float(w3 & 0x0F00u) + xv[15] * float(w3 & 0xF000u));
+}
+
+// The 4-bit layout above over [k_begin, k_end): this lane's two rows, returned in a[0..1].
+inline void qmv_accumulate4_range(const device uint* w, const device ushort* scales, const device ushort* biases,
+                                  const device float* x, int row, int rows, int cols, int k_begin, int k_end,
+                                  int sub, thread float* a) {
   const int words_per_row = cols / 8;
   const int groups_per_row = cols / QGROUP;
   const int r0 = min(row, rows - 1), r1 = min(row + 1, rows - 1);  // a clamped row's sum is discarded
+  for (int k0 = k_begin + sub * 16; k0 < k_end; k0 += 16 * 16) {
+    float xv[16];
+    float xsum = 0.0f;
+    const device float4* x4 = reinterpret_cast<const device float4*>(x + k0);
+    for (int j = 0; j < 4; ++j) {
+      const float4 v = x4[j];
+      xsum += v.x + v.y + v.z + v.w;
+      xv[4 * j] = v.x;
+      xv[4 * j + 1] = v.y * (1.0f / 16.0f);
+      xv[4 * j + 2] = v.z * (1.0f / 256.0f);
+      xv[4 * j + 3] = v.w * (1.0f / 4096.0f);
+    }
+    const int g = k0 / QGROUP;
+    const int gi0 = r0 * groups_per_row + g;
+    const int gi1 = r1 * groups_per_row + g;
+    const float dot0 = dot4_16(w + r0 * words_per_row + k0 / 8, xv);
+    const float dot1 = dot4_16(w + r1 * words_per_row + k0 / 8, xv);
+    a[0] += scale_at(scales, gi0) * dot0 + scale_at(biases, gi0) * xsum;
+    a[1] += scale_at(scales, gi1) * dot1 + scale_at(biases, gi1) * xsum;
+  }
+}
+
+// Single-pass 4-bit gate + up accumulation reading x once per step.
+inline void qmv_glu_accumulate4(const device uint* wg, const device ushort* sg_scales, const device ushort* bg,
+                                const device uint* wu, const device ushort* su, const device ushort* bu,
+                                const device float* x, int row, int rows, int cols, int sub,
+                                thread float* ag, thread float* au) {
+  const int words_per_row = cols / 8;
+  const int groups_per_row = cols / QGROUP;
+  const int r0 = min(row, rows - 1), r1 = min(row + 1, rows - 1);
   for (int k0 = sub * 16; k0 < cols; k0 += 16 * 16) {
     float xv[16];
     float xsum = 0.0f;
@@ -348,37 +410,28 @@ inline void qmv_accumulate4(const device uint* w, const device ushort* scales, c
       xv[4 * j + 3] = v.w * (1.0f / 4096.0f);
     }
     const int g = k0 / QGROUP;
-    for (int rr = 0; rr < 2; ++rr) {
-      const int r = rr == 0 ? r0 : r1;
-      const device ushort* wr = reinterpret_cast<const device ushort*>(w + r * words_per_row + k0 / 8);
-      float dot = 0.0f;
-      for (int h = 0; h < 4; ++h) {
-        const uint ww = wr[h];
-        dot += xv[4 * h] * float(ww & 0x000Fu) + xv[4 * h + 1] * float(ww & 0x00F0u) +
-               xv[4 * h + 2] * float(ww & 0x0F00u) + xv[4 * h + 3] * float(ww & 0xF000u);
-      }
-      const int gi = r * groups_per_row + g;
-      a[rr] += scale_at(scales, gi) * dot + scale_at(biases, gi) * xsum;
-    }
+    const int gi0 = r0 * groups_per_row + g;
+    const int gi1 = r1 * groups_per_row + g;
+    const int w_off0 = r0 * words_per_row + k0 / 8;
+    const int w_off1 = r1 * words_per_row + k0 / 8;
+    ag[0] += scale_at(sg_scales, gi0) * dot4_16(wg + w_off0, xv) + scale_at(bg, gi0) * xsum;
+    ag[1] += scale_at(sg_scales, gi1) * dot4_16(wg + w_off1, xv) + scale_at(bg, gi1) * xsum;
+    au[0] += scale_at(su, gi0) * dot4_16(wu + w_off0, xv) + scale_at(bu, gi0) * xsum;
+    au[1] += scale_at(su, gi1) * dot4_16(wu + w_off1, xv) + scale_at(bu, gi1) * xsum;
   }
 }
 
-inline void qmv_accumulate(const device uint* w, const device ushort* scales,
-                           const device ushort* biases, const device float* x, int row0,
-                           int rows, int cols, uint lane, thread float* acc) {
+inline void qmv_accumulate_range(const device uint* w, const device ushort* scales,
+                                 const device ushort* biases, const device float* x, int row0,
+                                 int rows, int cols, int k_begin, int k_end, uint lane, thread float* acc) {
   if (QBITS == 4 && !QMXFP4) {
-    const int half_ = int(lane) / 16;
-    float a[2] = {0.0f, 0.0f};
-    qmv_accumulate4(w, scales, biases, x, row0 + 2 * half_, rows, cols, int(lane) % 16, a);
-    acc[0] += half_ == 0 ? a[0] : 0.0f;
-    acc[1] += half_ == 0 ? a[1] : 0.0f;
-    acc[2] += half_ == 1 ? a[0] : 0.0f;
-    acc[3] += half_ == 1 ? a[1] : 0.0f;
+    const int half_ = int(lane) >> 4;
+    qmv_accumulate4_range(w, scales, biases, x, row0 + 2 * half_, rows, cols, k_begin, k_end, int(lane) & 15, acc);
     return;
   }
   const int words_per_row = cols * QBITS / 32;
   const int groups_per_row = cols / QGROUP;
-  for (int k0 = int(lane) * 16; k0 < cols; k0 += 32 * 16) {
+  for (int k0 = k_begin + int(lane) * 16; k0 < k_end; k0 += 32 * 16) {
     float xv[16];
     const device float4* x4 = reinterpret_cast<const device float4*>(x + k0);
     for (int j = 0; j < 4; ++j) {
@@ -412,6 +465,31 @@ inline void qmv_accumulate(const device uint* w, const device ushort* scales,
   }
 }
 
+inline void qmv_accumulate(const device uint* w, const device ushort* scales,
+                           const device ushort* biases, const device float* x, int row0,
+                           int rows, int cols, uint lane, thread float* acc) {
+  qmv_accumulate_range(w, scales, biases, x, row0, rows, cols, 0, cols, lane, acc);
+}
+
+inline void qmv_store_rows(device float* y, int row0, int rows, uint lane, thread const float* acc, int add_dst) {
+  if (QBITS == 4 && !QMXFP4) {
+    const float s0 = half_simd_sum(acc[0]);
+    const float s1 = half_simd_sum(acc[1]);
+    if ((lane & 15u) == 0u) {
+      const int base = row0 + 2 * int(lane >> 4);
+      if (base < rows) y[base] = add_dst != 0 ? y[base] + s0 : s0;
+      if (base + 1 < rows) y[base + 1] = add_dst != 0 ? y[base + 1] + s1 : s1;
+    }
+    return;
+  }
+  for (int r = 0; r < QMV_ROWS; ++r) {
+    const float total = simd_sum(acc[r]);
+    if (lane == 0 && row0 + r < rows) {
+      y[row0 + r] = add_dst != 0 ? y[row0 + r] + total : total;
+    }
+  }
+}
+
 kernel void qmv(const device uint* w [[buffer(0)]],
                 const device ushort* scales [[buffer(1)]],
                 const device ushort* biases [[buffer(2)]],
@@ -425,10 +503,40 @@ kernel void qmv(const device uint* w [[buffer(0)]],
   if (row0 >= p.rows) return;
   float acc[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
   qmv_accumulate(w, scales, biases, x, row0, p.rows, p.cols, lane, acc);
-  for (int r = 0; r < QMV_ROWS; ++r) {
-    const float total = simd_sum(acc[r]);
-    if (lane == 0 && row0 + r < p.rows) y[row0 + r] = total;
+  qmv_store_rows(y, row0, p.rows, lane, acc, p.add_dst);
+}
+
+kernel void qmv_split_k(const device uint* w [[buffer(0)]],
+                        const device ushort* scales [[buffer(1)]],
+                        const device ushort* biases [[buffer(2)]],
+                        const device float* x [[buffer(3)]],
+                        device float* partials [[buffer(4)]],
+                        constant QmvSplitParams& p [[buffer(5)]],
+                        uint2 tg [[threadgroup_position_in_grid]],
+                        uint sg [[simdgroup_index_in_threadgroup]],
+                        uint lane [[thread_index_in_simdgroup]]) {
+  const int row0 = (int(tg.x) * QMV_SIMDGROUPS + int(sg)) * QMV_ROWS;
+  const int split = int(tg.y);
+  if (row0 >= p.rows || split >= p.splits) return;
+  const int units = p.cols / p.step_unit;
+  const int k_begin = ((split * units) / p.splits) * p.step_unit;
+  const int k_end = (((split + 1) * units) / p.splits) * p.step_unit;
+  float acc[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
+  if (k_begin < k_end) {
+    qmv_accumulate_range(w, scales, biases, x, row0, p.rows, p.cols, k_begin, k_end, lane, acc);
   }
+  qmv_store_rows(partials + split * p.rows, row0, p.rows, lane, acc, 0);
+}
+
+kernel void qmv_split_reduce(const device float* partials [[buffer(0)]],
+                             device float* y [[buffer(1)]],
+                             constant QmvSplitParams& p [[buffer(2)]],
+                             uint gid [[thread_position_in_grid]]) {
+  const int row = int(gid);
+  if (row >= p.rows) return;
+  float sum = 0.0f;
+  for (int s = 0; s < p.splits; ++s) sum += partials[s * p.rows + row];
+  y[row] = p.add_dst != 0 ? y[row] + sum : sum;
 }
 
 // Quantized products for short passes of 2 to QMV_N_MAX tokens (speculative
@@ -670,7 +778,20 @@ struct QkvParams {
   int q_rows;
   int kv_rows;
   int cols;
+  int head_dim;  // >0: wq holds [num_heads, 2 * head_dim] query+gate rows; split directly into q_out and gate_out
 };
+
+inline void store_qkv_row(device float* y, device float* gate_out, int row, float val, bool is_q, int head_dim) {
+  if (is_q && head_dim > 0) {
+    const int span = 2 * head_dim;
+    const int h = row / span;
+    const int rem = row % span;
+    if (rem < head_dim) y[h * head_dim + rem] = val;
+    else gate_out[h * head_dim + (rem - head_dim)] = val;
+  } else {
+    y[row] = val;
+  }
+}
 
 kernel void qmv_qkv(const device uint* wq [[buffer(0)]],
                     const device ushort* sq [[buffer(1)]],
@@ -686,6 +807,7 @@ kernel void qmv_qkv(const device uint* wq [[buffer(0)]],
                     device float* k_out [[buffer(11)]],
                     device float* v_out [[buffer(12)]],
                     constant QkvParams& p [[buffer(13)]],
+                    device float* gate_out [[buffer(14)]],
                     uint tg [[threadgroup_position_in_grid]],
                     uint sg [[simdgroup_index_in_threadgroup]],
                     uint lane [[thread_index_in_simdgroup]]) {
@@ -695,19 +817,147 @@ kernel void qmv_qkv(const device uint* wq [[buffer(0)]],
   const device ushort* b = bq;
   device float* y = q_out;
   int rows = p.q_rows;
+  bool is_q = true;
   if (row0 >= p.q_rows + p.kv_rows) {
     row0 -= p.q_rows + p.kv_rows;
-    w = wv; s = sv; b = bv; y = v_out; rows = p.kv_rows;
+    w = wv; s = sv; b = bv; y = v_out; rows = p.kv_rows; is_q = false;
   } else if (row0 >= p.q_rows) {
     row0 -= p.q_rows;
-    w = wk; s = sk; b = bk; y = k_out; rows = p.kv_rows;
+    w = wk; s = sk; b = bk; y = k_out; rows = p.kv_rows; is_q = false;
   }
   if (row0 >= rows) return;
   float acc[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
   qmv_accumulate(w, s, b, x, row0, rows, p.cols, lane, acc);
+  if (QBITS == 4 && !QMXFP4) {
+    const float s0 = half_simd_sum(acc[0]);
+    const float s1 = half_simd_sum(acc[1]);
+    if ((lane & 15u) == 0u) {
+      const int base = row0 + 2 * int(lane >> 4);
+      if (base < rows) store_qkv_row(y, gate_out, base, s0, is_q, p.head_dim);
+      if (base + 1 < rows) store_qkv_row(y, gate_out, base + 1, s1, is_q, p.head_dim);
+    }
+    return;
+  }
   for (int r = 0; r < QMV_ROWS; ++r) {
     const float total = simd_sum(acc[r]);
-    if (lane == 0 && row0 + r < rows) y[row0 + r] = total;
+    if (lane == 0 && row0 + r < rows) store_qkv_row(y, gate_out, row0 + r, total, is_q, p.head_dim);
+  }
+}
+
+struct Gdn4QmvParams {
+  int rows0, rows1, rows2, rows3;
+  int tg0, tg1, tg2;
+  int cols;
+};
+
+// Fused 4-way Gated DeltaNet input projections (in_qkv, in_z, in_b, in_a) for n == 1.
+kernel void qmv_gdn4(const device uint* w0 [[buffer(0)]],
+                     const device ushort* s0 [[buffer(1)]],
+                     const device ushort* b0 [[buffer(2)]],
+                     const device uint* w1 [[buffer(3)]],
+                     const device ushort* s1 [[buffer(4)]],
+                     const device ushort* b1 [[buffer(5)]],
+                     const device uint* w2 [[buffer(6)]],
+                     const device ushort* s2 [[buffer(7)]],
+                     const device ushort* b2 [[buffer(8)]],
+                     const device uint* w3 [[buffer(9)]],
+                     const device ushort* s3 [[buffer(10)]],
+                     const device ushort* b3 [[buffer(11)]],
+                     const device float* x [[buffer(12)]],
+                     device float* y0 [[buffer(13)]],
+                     device float* y1 [[buffer(14)]],
+                     device float* y2 [[buffer(15)]],
+                     device float* y3 [[buffer(16)]],
+                     constant Gdn4QmvParams& p [[buffer(17)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     uint sg [[simdgroup_index_in_threadgroup]],
+                     uint lane [[thread_index_in_simdgroup]]) {
+  const device uint* w = w0;
+  const device ushort* s = s0;
+  const device ushort* b = b0;
+  device float* y = y0;
+  int rows = p.rows0;
+  int local_tg = int(tg);
+  if (local_tg >= p.tg0 + p.tg1 + p.tg2) {
+    local_tg -= p.tg0 + p.tg1 + p.tg2;
+    w = w3; s = s3; b = b3; y = y3; rows = p.rows3;
+  } else if (local_tg >= p.tg0 + p.tg1) {
+    local_tg -= p.tg0 + p.tg1;
+    w = w2; s = s2; b = b2; y = y2; rows = p.rows2;
+  } else if (local_tg >= p.tg0) {
+    local_tg -= p.tg0;
+    w = w1; s = s1; b = b1; y = y1; rows = p.rows1;
+  }
+  const int row0 = (local_tg * QMV_SIMDGROUPS + int(sg)) * QMV_ROWS;
+  if (row0 >= rows) return;
+  float acc[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
+  qmv_accumulate(w, s, b, x, row0, rows, p.cols, lane, acc);
+  qmv_store_rows(y, row0, rows, lane, acc, 0);
+}
+
+struct Gdn2QmvParams {
+  int rows_qkvz, rows_ba;
+  int tg_qkvz;
+  int cols;
+  int key_heads, key_dim, ratio, value_dim;
+};
+
+inline void store_gdn2_row(device float* mixed, device float* z, device float* b, device float* a,
+                           int row, float val, bool is_ba, constant Gdn2QmvParams& p) {
+  const int dk = p.key_dim, r = p.ratio, dv = p.value_dim, hk = p.key_heads;
+  if (is_ba) {
+    const int kh = row / (2 * r), i = row % (2 * r);
+    if (i < r) b[kh * r + i] = val;
+    else a[kh * r + i - r] = val;
+    return;
+  }
+  const int group = 2 * dk + 2 * r * dv;
+  const int kh = row / group, j = row % group;
+  if (j < dk) mixed[kh * dk + j] = val;
+  else if (j < 2 * dk) mixed[(hk + kh) * dk + j - dk] = val;
+  else if (j < 2 * dk + r * dv) mixed[2 * hk * dk + kh * r * dv + j - 2 * dk] = val;
+  else z[kh * r * dv + j - 2 * dk - r * dv] = val;
+}
+
+// Fused grouped Gated DeltaNet input projections (in_qkvz, in_ba) + gdn_split for n == 1.
+kernel void qmv_gdn2(const device uint* w0 [[buffer(0)]],
+                     const device ushort* s0 [[buffer(1)]],
+                     const device ushort* b0 [[buffer(2)]],
+                     const device uint* w1 [[buffer(3)]],
+                     const device ushort* s1 [[buffer(4)]],
+                     const device ushort* b1 [[buffer(5)]],
+                     const device float* x [[buffer(6)]],
+                     device float* mixed [[buffer(7)]],
+                     device float* z [[buffer(8)]],
+                     device float* b [[buffer(9)]],
+                     device float* a [[buffer(10)]],
+                     constant Gdn2QmvParams& p [[buffer(11)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     uint sg [[simdgroup_index_in_threadgroup]],
+                     uint lane [[thread_index_in_simdgroup]]) {
+  const bool is_ba = int(tg) >= p.tg_qkvz;
+  const int local_tg = is_ba ? int(tg) - p.tg_qkvz : int(tg);
+  const device uint* w = is_ba ? w1 : w0;
+  const device ushort* s = is_ba ? s1 : s0;
+  const device ushort* bs = is_ba ? b1 : b0;
+  const int rows = is_ba ? p.rows_ba : p.rows_qkvz;
+  const int row0 = (local_tg * QMV_SIMDGROUPS + int(sg)) * QMV_ROWS;
+  if (row0 >= rows) return;
+  float acc[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
+  qmv_accumulate(w, s, bs, x, row0, rows, p.cols, lane, acc);
+  if (QBITS == 4 && !QMXFP4) {
+    const float v0 = half_simd_sum(acc[0]);
+    const float v1 = half_simd_sum(acc[1]);
+    if ((lane & 15u) == 0u) {
+      const int base = row0 + 2 * int(lane >> 4);
+      if (base < rows) store_gdn2_row(mixed, z, b, a, base, v0, is_ba, p);
+      if (base + 1 < rows) store_gdn2_row(mixed, z, b, a, base + 1, v1, is_ba, p);
+    }
+    return;
+  }
+  for (int r = 0; r < QMV_ROWS; ++r) {
+    const float total = simd_sum(acc[r]);
+    if (lane == 0 && row0 + r < rows) store_gdn2_row(mixed, z, b, a, row0 + r, total, is_ba, p);
   }
 }
 
@@ -732,6 +982,19 @@ kernel void qmv_glu(const device uint* wg [[buffer(0)]],
                       uint lane [[thread_index_in_simdgroup]]) {
   const int row0 = (int(tg) * QMV_SIMDGROUPS + int(sg)) * QMV_ROWS;
   if (row0 >= p.rows) return;
+  if (QBITS == 4 && !QMXFP4) {
+    const int half_ = int(lane) >> 4;
+    float ag[2] = {0.0f, 0.0f}, au[2] = {0.0f, 0.0f};
+    qmv_glu_accumulate4(wg, sg_scales, bg, wu, su, bu, x, row0 + 2 * half_, p.rows, p.cols, int(lane) & 15, ag, au);
+    const float g0 = half_simd_sum(ag[0]), u0 = half_simd_sum(au[0]);
+    const float g1 = half_simd_sum(ag[1]), u1 = half_simd_sum(au[1]);
+    if ((lane & 15u) == 0u) {
+      const int base = row0 + 2 * half_;
+      if (base < p.rows) y[base] = glu(g0, u0, p.silu);
+      if (base + 1 < p.rows) y[base + 1] = glu(g1, u1, p.silu);
+    }
+    return;
+  }
   float gate[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
   float up[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
   qmv_accumulate(wg, sg_scales, bg, x, row0, p.rows, p.cols, lane, gate);
@@ -876,6 +1139,28 @@ kernel void qmv_gather_glu(const device uint* wg [[buffer(0)]],
   const int e = chosen[pair];
   const int words = p.rows * (p.cols * QBITS / 32), groups = p.rows * (p.cols / QGROUP);
   const device float* xr = x + (p.input_rows != 0 ? pair / p.k : pair) * (p.x_stride != 0 ? p.x_stride : p.cols);
+  device float* yr = y + pair * (p.y_stride != 0 ? p.y_stride : p.rows);
+  if (QBITS == 4 && !QMXFP4) {
+    const int half_ = int(lane) >> 4;
+    float ag[2] = {0.0f, 0.0f}, au[2] = {0.0f, 0.0f};
+    qmv_glu_accumulate4(wg + e * words, expert_scales(sg_scales, e, groups), bg + e * groups,
+                        wu + e * words, expert_scales(su, e, groups), bu + e * groups,
+                        xr, row0 + 2 * half_, p.rows, p.cols, int(lane) & 15, ag, au);
+    float g0 = half_simd_sum(ag[0]), u0 = half_simd_sum(au[0]);
+    float g1 = half_simd_sum(ag[1]), u1 = half_simd_sum(au[1]);
+    if ((lane & 15u) == 0u) {
+      const int base = row0 + 2 * half_;
+      if (base < p.rows) {
+        if (p.has_bias != 0) { g0 += gate_bias[e * p.rows + base]; u0 += up_bias[e * p.rows + base]; }
+        yr[base] = glu(g0, u0, p.act, p.limit);
+      }
+      if (base + 1 < p.rows) {
+        if (p.has_bias != 0) { g1 += gate_bias[e * p.rows + base + 1]; u1 += up_bias[e * p.rows + base + 1]; }
+        yr[base + 1] = glu(g1, u1, p.act, p.limit);
+      }
+    }
+    return;
+  }
   float gate[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
   float up[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
   qmv_accumulate(wg + e * words, expert_scales(sg_scales, e, groups), bg + e * groups, xr, row0, p.rows, p.cols, lane,
@@ -890,7 +1175,7 @@ kernel void qmv_gather_glu(const device uint* wg [[buffer(0)]],
         g += gate_bias[e * p.rows + row];
         u += up_bias[e * p.rows + row];
       }
-      y[pair * (p.y_stride != 0 ? p.y_stride : p.rows) + row] = glu(g, u, p.act, p.limit);
+      yr[row] = glu(g, u, p.act, p.limit);
     }
   }
 }
@@ -919,6 +1204,16 @@ kernel void qmv_gather(const device uint* w [[buffer(0)]],
   float acc[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
   qmv_accumulate(w + e * words, expert_scales(scales, e, groups), biases + e * groups, xr, row0, p.rows, p.cols, lane,
                  acc);
+  if (QBITS == 4 && !QMXFP4) {
+    const float s0 = half_simd_sum(acc[0]);
+    const float s1 = half_simd_sum(acc[1]);
+    if ((lane & 15u) == 0u) {
+      const int base = row0 + 2 * int(lane >> 4);
+      if (base < p.rows) yr[base] = s0 + (p.has_bias != 0 ? out_bias[e * p.rows + base] : 0.0f);
+      if (base + 1 < p.rows) yr[base + 1] = s1 + (p.has_bias != 0 ? out_bias[e * p.rows + base + 1] : 0.0f);
+    }
+    return;
+  }
   for (int r = 0; r < QMV_ROWS; ++r) {
     const float total = simd_sum(acc[r]);
     const int row = row0 + r;

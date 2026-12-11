@@ -377,9 +377,14 @@ class WeightArena {
 struct EmbedParams { int cols; int n; float scale; };
 struct NormParams { int cols; float eps; float offset; };
 struct ResidualNormParams { int cols; float eps; float post_eps; float offset; int post_norm; int has_next; float scale; };
-struct QmvParams { int rows; int cols; };
+struct QmvParams { int rows; int cols; int add_dst; };
+struct QmvSplitParams { int rows; int cols; int splits; int step_unit; int add_dst; };
+constexpr int kSplitKMaxRows = 4096;
+constexpr int kMaxSplitK = 8;
 struct GluParams { int rows; int cols; int silu; };
-struct QkvParams { int q_rows; int kv_rows; int cols; };
+struct QkvParams { int q_rows; int kv_rows; int cols; int head_dim; };
+struct Gdn4QmvParams { int rows0, rows1, rows2, rows3; int tg0, tg1, tg2; int cols; };
+struct Gdn2QmvParams { int rows_qkvz, rows_ba; int tg_qkvz; int cols; int key_heads, key_dim, ratio, value_dim; };
 struct QmmParams { int n; int rows; int cols; };
 struct QmmGluParams { int n; int rows; int cols; int silu; };
 struct QmvNParams { int rows; int cols; int n; };
@@ -1394,6 +1399,7 @@ class DecoderMetal final : public Model {
     x_ = private_buffer(chunk * hidden * f);
     h_ = private_buffer(chunk * hidden * f);
     r_ = private_buffer(chunk * hidden * f);
+    split_k_scratch_ = private_buffer(static_cast<size_t>(kMaxSplitK) * static_cast<size_t>(kSplitKMaxRows) * f);
     q_ = private_buffer(chunk * H * D * f);
     kt_ = private_buffer(chunk * static_cast<size_t>(max_kv_width_) * f);
     vt_ = private_buffer(chunk * static_cast<size_t>(max_kv_width_) * f);
@@ -1588,13 +1594,40 @@ class DecoderMetal final : public Model {
   static NSUInteger qmv_groups(int rows) { return static_cast<NSUInteger>((rows + 7) / 8); }
 
   void encode_qmv(id<MTLComputeCommandEncoder> enc, const GpuLinear& l, id<MTLBuffer> x, size_t x_off,
-                  id<MTLBuffer> y, size_t y_off) {
+                  id<MTLBuffer> y, size_t y_off, bool add_dst = false) {
+    const int base_tgs = static_cast<int>(qmv_groups(l.rows));
+    const int max_splits = std::min(tuning_.qmv_split_k_max, kMaxSplitK);
+    if (max_splits > 1 && l.rows <= kSplitKMaxRows && l.cols >= 1024 && base_tgs < profile_.min_resident_tgs()) {
+      const int step_unit = std::max(l.bits == 4 && !l.mxfp4 ? 256 : 512, l.group);
+      const int units = l.cols / step_unit;
+      int splits = 1;
+      while (splits * 2 <= max_splits && splits * 2 <= units && splits * base_tgs < profile_.min_resident_tgs()) {
+        splits *= 2;
+      }
+      if (splits > 1) {
+        const QmvSplitParams sp{l.rows, l.cols, splits, step_unit, add_dst ? 1 : 0};
+        [enc setComputePipelineState:quant_pipeline("qmv_split_k", l)];
+        bind_weights(enc, l, 0);
+        bind(enc, x, x_off, 3);
+        bind(enc, split_k_scratch_, 0, 4);
+        bytes(enc, sp, 5);
+        [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(base_tgs), static_cast<NSUInteger>(splits), 1)
+            threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc setComputePipelineState:quant_pipeline("qmv_split_reduce", l)];
+        bind(enc, split_k_scratch_, 0, 0);
+        bind(enc, y, y_off, 1);
+        bytes(enc, sp, 2);
+        encode_elementwise(enc, l.rows);
+        return;
+      }
+    }
     [enc setComputePipelineState:quant_pipeline("qmv", l)];
     bind_weights(enc, l, 0);
     bind(enc, x, x_off, 3);
     bind(enc, y, y_off, 4);
-    bytes(enc, QmvParams{l.rows, l.cols}, 5);
-    [enc dispatchThreadgroups:MTLSizeMake(qmv_groups(l.rows), 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    bytes(enc, QmvParams{l.rows, l.cols, add_dst ? 1 : 0}, 5);
+    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(base_tgs), 1, 1)
+        threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
   }
 
   // exact: a router's logits, staged in float throughout (a top-k choice
@@ -1767,11 +1800,17 @@ class DecoderMetal final : public Model {
   // v into kt_ and vt_.
   void encode_qkv(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n) {
     if (c_.attn_gate_proj) {
-      encode_qkv_into(enc, G, n, q_);
+      encode_qkv_into(enc, G, n, q_, /*fuse_gate_split=*/false);
       encode_qmm(enc, G.attn_gate, h_, n, out_gate_);
       return;
     }
-    encode_qkv_into(enc, G, n, c_.attn_output_gate ? q_gate_ : q_);
+    const bool fuse_split = c_.attn_output_gate && n == 1 && G.own_kv && !G.k_eq_v &&
+                            G.q.same_format(G.k) && G.q.same_format(G.v);
+    if (fuse_split) {
+      encode_qkv_into(enc, G, n, q_, /*fuse_gate_split=*/true);
+      return;
+    }
+    encode_qkv_into(enc, G, n, c_.attn_output_gate ? q_gate_ : q_, /*fuse_gate_split=*/false);
     if (!c_.attn_output_gate) return;
     [enc setComputePipelineState:pipeline("split_query_gate")];
     bind(enc, q_gate_, 0, 0);
@@ -1782,7 +1821,8 @@ class DecoderMetal final : public Model {
     encode_elementwise(enc, count);
   }
 
-  void encode_qkv_into(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, id<MTLBuffer> q_out) {
+  void encode_qkv_into(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, id<MTLBuffer> q_out,
+                       bool fuse_gate_split) {
     if (!G.own_kv || G.k_eq_v) {  // queries only, or queries and the keys that double as values
       const id<MTLBuffer> x = prefill_input(enc, n, G.q);
       encode_qmm(enc, G.q, x, n, q_out);
@@ -1798,7 +1838,8 @@ class DecoderMetal final : public Model {
       bind(enc, q_out, 0, 10);
       bind(enc, kt_, 0, 11);
       bind(enc, vt_, 0, 12);
-      bytes(enc, QkvParams{G.q.rows, G.k.rows, G.q.cols}, 13);
+      bytes(enc, QkvParams{G.q.rows, G.k.rows, G.q.cols, fuse_gate_split ? G.head_dim : 0}, 13);
+      bind(enc, fuse_gate_split ? out_gate_ : q_out, 0, 14);
       [enc dispatchThreadgroups:MTLSizeMake(qmv_groups(G.q.rows + 2 * G.k.rows), 1, 1)
           threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
       return;
@@ -1823,6 +1864,46 @@ class DecoderMetal final : public Model {
   // The input projections into mixed_ ([q | k | v] channels), lin_z_, and the
   // raw b and a in lin_b_ and lin_a_; Qwen3-Next's grouped rows are split.
   void encode_gdn_projections(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n) {
+    if (n == 1 && !G.grouped && G.in_qkv.same_format(G.in_z) && G.in_qkv.same_format(G.in_b) &&
+        G.in_qkv.same_format(G.in_a)) {
+      const int tg0 = static_cast<int>(qmv_groups(G.in_qkv.rows));
+      const int tg1 = static_cast<int>(qmv_groups(G.in_z.rows));
+      const int tg2 = static_cast<int>(qmv_groups(G.in_b.rows));
+      const int tg3 = static_cast<int>(qmv_groups(G.in_a.rows));
+      [enc setComputePipelineState:quant_pipeline("qmv_gdn4", G.in_qkv)];
+      bind_weights(enc, G.in_qkv, 0);
+      bind_weights(enc, G.in_z, 3);
+      bind_weights(enc, G.in_b, 6);
+      bind_weights(enc, G.in_a, 9);
+      bind(enc, h_, 0, 12);
+      bind(enc, mixed_, 0, 13);
+      bind(enc, lin_z_, 0, 14);
+      bind(enc, lin_b_, 0, 15);
+      bind(enc, lin_a_, 0, 16);
+      bytes(enc, Gdn4QmvParams{G.in_qkv.rows, G.in_z.rows, G.in_b.rows, G.in_a.rows, tg0, tg1, tg2, G.in_qkv.cols}, 17);
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(tg0 + tg1 + tg2 + tg3), 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+      return;
+    }
+    if (n == 1 && G.grouped && G.in_qkvz.same_format(G.in_ba)) {
+      const int hk = c_.linear_k_heads, ratio = c_.linear_v_heads / hk;
+      const int tg0 = static_cast<int>(qmv_groups(G.in_qkvz.rows));
+      const int tg1 = static_cast<int>(qmv_groups(G.in_ba.rows));
+      [enc setComputePipelineState:quant_pipeline("qmv_gdn2", G.in_qkvz)];
+      bind_weights(enc, G.in_qkvz, 0);
+      bind_weights(enc, G.in_ba, 3);
+      bind(enc, h_, 0, 6);
+      bind(enc, mixed_, 0, 7);
+      bind(enc, lin_z_, 0, 8);
+      bind(enc, lin_b_, 0, 9);
+      bind(enc, lin_a_, 0, 10);
+      bytes(enc, Gdn2QmvParams{G.in_qkvz.rows, G.in_ba.rows, tg0, G.in_qkvz.cols, hk, c_.linear_k_dim, ratio,
+                               c_.linear_v_dim},
+            11);
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(tg0 + tg1), 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+      return;
+    }
     const id<MTLBuffer> x = prefill_input(enc, n, G.grouped ? G.in_qkvz : G.in_qkv);
     if (!G.grouped) {
       encode_qmm(enc, G.in_qkv, x, n, mixed_);
@@ -2052,8 +2133,8 @@ class DecoderMetal final : public Model {
     verify_capacity_ = n;
   }
 
-  // The gated norm per value head, then out_proj into r_.
-  void encode_gdn_out(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n) {
+  // The gated norm per value head, then out_proj into r_ (or directly += x_ when add_to_x).
+  void encode_gdn_out(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, bool add_to_x = false) {
     id<MTLComputePipelineState> pso = pipeline("gated_rms_norm_rows");
     [enc setComputePipelineState:pso];
     bind(enc, lin_out_, 0, 0);
@@ -2063,7 +2144,11 @@ class DecoderMetal final : public Model {
     const NSUInteger threads = std::min<NSUInteger>(256, static_cast<NSUInteger>((c_.linear_v_dim + 31) / 32 * 32));
     [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>(n * c_.linear_v_heads), 1, 1)
         threadsPerThreadgroup:MTLSizeMake(threads, 1, 1)];
-    encode_qmm(enc, G.out_proj, lin_out_, n, r_);
+    if (add_to_x && n == 1) {
+      encode_qmv(enc, G.out_proj, lin_out_, 0, x_, 0, /*add_dst=*/true);
+    } else {
+      encode_qmm(enc, G.out_proj, lin_out_, n, r_);
+    }
   }
 
   // With kv_only, only the keys and values are normed, rotated and stored.
@@ -2474,11 +2559,15 @@ class DecoderMetal final : public Model {
 
   // Each head's latent output expanded (unembed_out) into attn_ [n, heads *
   // v_head_dim], then o_proj into r_.
-  void encode_latent_out(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n) {
+  void encode_latent_out(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, bool add_to_x = false) {
     const int V = c_.v_head_dim;
     encode_per_head(enc, G.unembed_out, latent_out_, attn_,
                     GatherParams{V, c_.kv_lora_rank, 1, 0, 0, 0, 0.0f, c_.latent_width(), 0}, n);
-    encode_qmm(enc, G.o, attn_, n, r_);
+    if (add_to_x && n == 1) {
+      encode_qmv(enc, G.o, attn_, 0, x_, 0, /*add_dst=*/true);
+    } else {
+      encode_qmm(enc, G.o, attn_, n, r_);
+    }
   }
 
   // Gemma 4's per-layer inputs for the pass into per_layer_: the per-layer
@@ -2726,7 +2815,7 @@ class DecoderMetal final : public Model {
     return bytes + traffic::rows(c_.hidden_size, n, 1);
   }
 
-  void encode_mlp(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n) {
+  void encode_mlp(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, bool add_to_x = false) {
     const int silu = c_.activation == Activation::Silu ? 1 : 0;
     if (n == 1 && G.gate.same_format(G.up)) {
       [enc setComputePipelineState:quant_pipeline("qmv_glu", G.gate)];
@@ -2777,7 +2866,11 @@ class DecoderMetal final : public Model {
       bytes(enc, GluMulParams{count, silu}, 2);
       encode_elementwise(enc, count);
     }
-    encode_qmm(enc, G.down, gate_, n, r_);
+    if (add_to_x && n == 1) {
+      encode_qmv(enc, G.down, gate_, 0, x_, 0, /*add_dst=*/true);
+    } else {
+      encode_qmm(enc, G.down, gate_, n, r_);
+    }
   }
 
   // The selected sequence's slot of G's caches (a batched pass binds them
@@ -2831,6 +2924,7 @@ class DecoderMetal final : public Model {
     // The residual kernel adds the sublayer output (normalized first with
     // sandwich norms) and applies the next norm in one pass.
     auto residual_bytes = [&] { return profiling ? traffic::rows(hidden, n, 4) + 8.0 * hidden : 0.0; };
+    bool attn_added_to_x = false;
     if (G.linear) {
       encode_gdn_projections(enc, G, n);
       section(enc, "qkv", profiling ? traffic::linear_projections(L, n) : 0.0);
@@ -2852,7 +2946,8 @@ class DecoderMetal final : public Model {
               profiling ? traffic::linear_recurrence(c_, n) +
                               (record ? traffic::rows(channels, n, 2) + traffic::rows(c_.linear_v_heads, n, 4) : 0.0)
                         : 0.0);
-      encode_gdn_out(enc, G, n);
+      attn_added_to_x = (n == 1 && !c_.sandwich_norms);
+      encode_gdn_out(enc, G, n, attn_added_to_x);
       section(enc, "o_proj", profiling ? traffic::linear_out(c_, L, n) : 0.0);
     } else if (c_.mla()) {
       encode_latent_qkv(enc, G, n);
@@ -2867,7 +2962,8 @@ class DecoderMetal final : public Model {
       }
       encode_latent_attention(enc, G, n, start);
       section(enc, "attention", profiling ? traffic::attention(c_, layer, start, n) : 0.0);
-      encode_latent_out(enc, G, n);
+      attn_added_to_x = (n == 1 && !c_.sandwich_norms);
+      encode_latent_out(enc, G, n, attn_added_to_x);
       section(enc, "o_proj", profiling ? traffic::latent_out(L, n) : 0.0);
     } else {
       encode_qkv(enc, G, n);
@@ -2919,21 +3015,33 @@ class DecoderMetal final : public Model {
                                     ? std::optional{traffic::attention(c_, layer, start, n, kv_bytes())} : std::nullopt);
       const int gated = n * c_.num_heads * G.head_dim;
       if (c_.attn_output_gate) encode_mul_sigmoid(enc, attn_, out_gate_, 1, gated);
-      encode_qmm(enc, G.o, attn_, n, r_);
-      if (c_.o_bias) {
-        [enc setComputePipelineState:pipeline("add_bias_rows")];
-        bind(enc, r_, 0, 0);
-        bind(enc, G.o_bias, 1);
-        const int count = n * c_.hidden_size;
-        bytes(enc, BiasParams{c_.hidden_size, count}, 2);
-        encode_elementwise(enc, count);
+      if (n == 1 && !c_.sandwich_norms && !c_.o_bias) {
+        attn_added_to_x = true;
+        encode_qmv(enc, G.o, attn_, 0, x_, 0, /*add_dst=*/true);
+      } else {
+        encode_qmm(enc, G.o, attn_, n, r_);
+        if (c_.o_bias) {
+          [enc setComputePipelineState:pipeline("add_bias_rows")];
+          bind(enc, r_, 0, 0);
+          bind(enc, G.o_bias, 1);
+          const int count = n * c_.hidden_size;
+          bytes(enc, BiasParams{c_.hidden_size, count}, 2);
+          encode_elementwise(enc, count);
+        }
       }
       section(enc, "o_proj",
               profiling ? traffic::linear(L.o_proj, n) + (c_.attn_output_gate ? traffic::rows(gated, 1, 3) : 0.0)
                         : 0.0);
     }
-    encode_residual_norm(enc, G.attn_post_norm, &G.mlp_norm, n);
+    if (attn_added_to_x) {
+      encode_rms_norm(enc, x_, G.mlp_norm, h_, n);
+    } else {
+      encode_residual_norm(enc, G.attn_post_norm, &G.mlp_norm, n);
+    }
     section(enc, "residual_norm", residual_bytes());
+    const bool fuse_mlp_add = !G.moe && c_.per_layer_input == 0 &&
+                              (plan_.empty() || l >= active_.layer_rows.size()) &&
+                              n == 1 && !c_.sandwich_norms && G.scalar == 1.0f;
     if (G.moe && c_.experts_beside_mlp) {
       // Gemma 4: r_ = mlp_post_norm_1(mlp(h_)) + expert_post_norm(experts(expert_norm(x))),
       // routed on rms(x) * router_input_scale.
@@ -2961,7 +3069,7 @@ class DecoderMetal final : public Model {
       encode_experts(enc, G, n, h_, r_);
       section(enc, "experts", expert_bytes);
     } else {
-      encode_mlp(enc, G, n);
+      encode_mlp(enc, G, n, fuse_mlp_add);
       section(enc, "mlp",
               profiling ? traffic::linear(L.gate_proj, n) + traffic::linear(L.up_proj, n) +
                               traffic::linear(L.down_proj, n) + traffic::rows(G.inter, n, 1)
@@ -2989,6 +3097,8 @@ class DecoderMetal final : public Model {
       [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(c_.hidden_size), static_cast<NSUInteger>(n), 1)
           threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
       encode_rms_norm(enc, x_, *next, h_, n);
+    } else if (fuse_mlp_add) {
+      if (next != nullptr) encode_rms_norm(enc, x_, *next, h_, n);
     } else {
       encode_residual_norm(enc, G.mlp_post_norm, next, n, G.scalar);
     }
@@ -3377,7 +3487,7 @@ class DecoderMetal final : public Model {
   std::vector<GpuLayer> layers_;
   size_t device_weight_bytes_ = 0;
 
-  id<MTLBuffer> x_ = nil, h_ = nil, r_ = nil, q_ = nil, kt_ = nil, vt_ = nil, attn_ = nil, gate_ = nil, up_ = nil;
+  id<MTLBuffer> x_ = nil, h_ = nil, r_ = nil, split_k_scratch_ = nil, q_ = nil, kt_ = nil, vt_ = nil, attn_ = nil, gate_ = nil, up_ = nil;
   id<MTLBuffer> gate16_ = nil;  // qmm_glu_hxh's output [chunk, widest] in half
   id<MTLBuffer> h16_ = nil;     // h_ in half for a dense model's prefill projections (prefill_input)
   id<MTLBuffer> part_o_ = nil, part_ml_ = nil;
