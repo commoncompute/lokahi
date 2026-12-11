@@ -19,6 +19,11 @@ struct half {
   half(float) : bits(0) {}
   operator float() const { return 0.0f; }
 };
+struct half2 {
+  half x, y;
+  half2() = default;
+  half2(half a, half b) : x(a), y(b) {}
+};
 struct bool2 { bool x, y; };
 struct float2 {
   float x, y;
@@ -54,6 +59,7 @@ template <typename T, int N> struct vec {
   explicit vec(T) {}
   explicit vec(float4) {}  // MSL converts between vector element types
   template <typename U> explicit vec(const vec<U, N>&) {}
+  vec(T, T, T, T) {}
 };
 using half4 = vec<half, 4>;
 #define M_LOG2E_F 1.4426950408889634f

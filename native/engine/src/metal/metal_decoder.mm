@@ -94,7 +94,7 @@ void check_fragment_layout(id<MTLDevice> device, id<MTLCommandQueue> queue, id<M
   LK_CHECK(function != nil, "metal: missing kernel simdgroup_layout_probe");
   id<MTLComputePipelineState> probe = [device newComputePipelineStateWithFunction:function error:&error];
   LK_CHECK(probe != nil, "metal: pipeline simdgroup_layout_probe: " + ns_error(error));
-  id<MTLBuffer> out = allocate_metal_buffer(device, 128 * sizeof(float), MTLResourceStorageModeShared);
+  id<MTLBuffer> out = allocate_metal_buffer(device, 192 * sizeof(float), MTLResourceStorageModeShared);
   id<MTLCommandBuffer> cb = [queue commandBuffer];
   id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
   [enc setComputePipelineState:probe];
@@ -110,7 +110,7 @@ void check_fragment_layout(id<MTLDevice> device, id<MTLCommandQueue> queue, id<M
     const int col = (lane / 4 & 2) * 2 + lane % 2 * 2;
     for (int j = 0; j < 2; ++j) {
       const float want = static_cast<float>(row * 8 + col + j);
-      if (got[lane * 4 + j] != want || got[lane * 4 + 2 + j] != want) matches = false;
+      if (got[lane * 6 + j] != want || got[lane * 6 + 2 + j] != want || got[lane * 6 + 4 + j] != want) matches = false;
     }
   }
   LK_CHECK(matches, std::string("metal: ") + [[device name] UTF8String] +
@@ -118,9 +118,18 @@ void check_fragment_layout(id<MTLDevice> device, id<MTLCommandQueue> queue, id<M
 }
 
 id<MTLLibrary> compile_kernels(id<MTLDevice> device) {
+  const MetalDeviceProfile profile = query_metal_device_profile(device);
+  NSError* error = nil;
+  if (profile.supports_bfloat_mma) {
+    // Metal 3.1 ((3 << 16) | 1) unlocks native bfloat and simdgroup_bfloat8x8 on M3-M6+.
+    MTLCompileOptions* msl31 = [MTLCompileOptions new];
+    msl31.languageVersion = static_cast<MTLLanguageVersion>((3u << 16) | 1u);
+    id<MTLLibrary> lib31 = [device newLibraryWithSource:@(kDecoderKernelSource) options:msl31 error:&error];
+    if (lib31 != nil) return lib31;
+    error = nil;
+  }
   MTLCompileOptions* compile = [MTLCompileOptions new];
   compile.languageVersion = MTLLanguageVersion3_0;
-  NSError* error = nil;
   id<MTLLibrary> library = [device newLibraryWithSource:@(kDecoderKernelSource) options:compile error:&error];
   LK_CHECK(library != nil, "metal: kernel compilation failed: " + ns_error(error));
   return library;
@@ -483,6 +492,7 @@ class DecoderMetal final : public Model {
       profile_ = query_metal_device_profile(device_);
       gpu_cores_ = profile_.gpu_cores;
       library_ = compile_kernels(device_);
+      has_msl_bfloat_ = profile_.supports_bfloat_mma && ([library_ newFunctionWithName:@"qmm_bf"] != nil);
       check_fragment_layout(device_, queue_, library_);
       validate();
       upload(shared);
@@ -1711,17 +1721,77 @@ class DecoderMetal final : public Model {
     // beside half weights (qmm_fh). Mixture-of-experts models stage X in
     // float (half X's rounding reached later layers' routers and flipped
     // their top-k near a tie) beside half weights, and routers in float.
-    const char* kernel = exact ? "qmm_f" : "qmm_fh";
-    if (c_.num_experts == 0 && !prefill_f32_inputs_)
-      kernel = x == h16_ ? "qmm_hx" : (x == h_ || !l.bf16) ? "qmm_h" : "qmm_fh";
+    enum class QmmBackend { Simdgroup32x32, Simdgroup32x64, Simdgroup64x64, Metal4TensorOps };
+    QmmBackend backend = QmmBackend::Simdgroup32x32;
+    if (!exact) {
+#if defined(LOKAHI_HAS_METAL4_TENSOR_OPS)
+      if (profile_.has_gpu_neural_accelerators) backend = QmmBackend::Metal4TensorOps;
+#endif
+      if (backend == QmmBackend::Simdgroup32x32 && profile_.has_dynamic_caching) {
+        if (n >= 64 && l.rows >= 64) {
+          backend = QmmBackend::Simdgroup64x64;
+        } else if (l.rows >= 64 && n >= 32) {
+          backend = QmmBackend::Simdgroup32x64;
+        }
+      }
+    }
+
+    const bool use_bf = !exact && has_msl_bfloat_ && x != h16_ && (l.bf16 || c_.num_experts > 0);
+    const char* kernel = exact ? "qmm_f" : (use_bf ? "qmm_bf" : "qmm_fh");
+    if (c_.num_experts == 0 && !prefill_f32_inputs_ && !exact) {
+      kernel = x == h16_ ? "qmm_hx" : (x == h_ || !l.bf16) ? "qmm_h" : (use_bf ? "qmm_bf" : "qmm_fh");
+    }
+
+    NSUInteger tile_m = 32, tile_n = 32;
+    if (backend == QmmBackend::Simdgroup64x64 && std::strcmp(kernel, "qmm_fh") != 0 &&
+        std::strcmp(kernel, "qmm_f") != 0) {
+      tile_m = 64;
+      tile_n = 64;
+      kernel = std::strcmp(kernel, "qmm_hx") == 0   ? "qmm_64x64_hx"
+               : std::strcmp(kernel, "qmm_bf") == 0 ? "qmm_64x64_bf"
+                                                    : "qmm_64x64_h";
+    } else if (backend == QmmBackend::Simdgroup32x64 && std::strcmp(kernel, "qmm_f") != 0) {
+      tile_m = 32;
+      tile_n = 64;
+      kernel = std::strcmp(kernel, "qmm_hx") == 0   ? "qmm_32x64_hx"
+               : std::strcmp(kernel, "qmm_h") == 0  ? "qmm_32x64_h"
+               : std::strcmp(kernel, "qmm_bf") == 0 ? "qmm_32x64_bf"
+                                                    : "qmm_32x64_fh";
+    }
     [enc setComputePipelineState:quant_pipeline(kernel, l)];
     bind_weights(enc, l, 0);
     bind(enc, x, 0, 3);
     bind(enc, y, 0, 4);
     bytes(enc, QmmParams{n, l.rows, l.cols}, 5);
-    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((l.rows + 31) / 32),
+    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((l.rows + tile_n - 1) / tile_n),
+                                          static_cast<NSUInteger>((n + tile_m - 1) / tile_m), 1)
+        threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+  }
+
+  // Runs two equal-shape affine matrices (e.g. k+v or DeltaNet in_b+in_a) in a
+  // single pass over staged X during prefill, cutting X global reads in half.
+  bool try_encode_qmm_pair(id<MTLComputeCommandEncoder> enc, const GpuLinear& l0, const GpuLinear& l1,
+                           id<MTLBuffer> x, int n, id<MTLBuffer> y0, id<MTLBuffer> y1) {
+    if (n <= kQmvNMax || short_mma16(l0, n) || decode_rows(n) || l0.rows != l1.rows || !l0.same_format(l1) ||
+        l0.mxfp4) {
+      return false;
+    }
+    const bool use_bf = has_msl_bfloat_ && x != h16_ && (l0.bf16 || c_.num_experts > 0);
+    const char* kernel = use_bf ? "qmm_pair_bf" : "qmm_pair_fh";
+    if (c_.num_experts == 0 && !prefill_f32_inputs_) {
+      kernel = x == h16_ ? "qmm_pair_hx" : (x == h_ || !l0.bf16) ? "qmm_pair_h" : (use_bf ? "qmm_pair_bf" : "qmm_pair_fh");
+    }
+    [enc setComputePipelineState:quant_pipeline(kernel, l0)];
+    bind_weights(enc, l0, 0);
+    bind_weights(enc, l1, 3);
+    bind(enc, x, 0, 6);
+    bind(enc, y0, 0, 7);
+    bind(enc, y1, 0, 8);
+    bytes(enc, QmmParams{n, l0.rows, l0.cols}, 9);
+    [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((l0.rows + 31) / 32),
                                           static_cast<NSUInteger>((n + 31) / 32), 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+    return true;
   }
 
   void encode_elementwise(id<MTLComputeCommandEncoder> enc, int count) {
@@ -1851,8 +1921,10 @@ class DecoderMetal final : public Model {
     }
     const id<MTLBuffer> x = prefill_input(enc, n, G.q);
     encode_qmm(enc, G.q, x, n, q_out);
-    encode_qmm(enc, G.k, x, n, kt_);
-    encode_qmm(enc, G.v, x, n, vt_);
+    if (!try_encode_qmm_pair(enc, G.k, G.v, x, n, kt_, vt_)) {
+      encode_qmm(enc, G.k, x, n, kt_);
+      encode_qmm(enc, G.v, x, n, vt_);
+    }
   }
 
   // x[i] *= sigmoid(scales[i / cols]) over `count` values.
@@ -1913,8 +1985,10 @@ class DecoderMetal final : public Model {
     if (!G.grouped) {
       encode_qmm(enc, G.in_qkv, x, n, mixed_);
       encode_qmm(enc, G.in_z, x, n, lin_z_);
-      encode_qmm(enc, G.in_b, x, n, lin_b_);
-      encode_qmm(enc, G.in_a, x, n, lin_a_);
+      if (!try_encode_qmm_pair(enc, G.in_b, G.in_a, x, n, lin_b_, lin_a_)) {
+        encode_qmm(enc, G.in_b, x, n, lin_b_);
+        encode_qmm(enc, G.in_a, x, n, lin_a_);
+      }
       return;
     }
     encode_qmm(enc, G.in_qkvz, x, n, grouped_);
@@ -2721,7 +2795,8 @@ class DecoderMetal final : public Model {
     bytes(enc, MoeSortParams{pairs, c_.num_experts}, 4);
     [enc dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(512, 1, 1)];
     const NSUInteger tiles = static_cast<NSUInteger>(moe_tile_capacity(static_cast<size_t>(n)));
-    [enc setComputePipelineState:quant_pipeline("moe_qmm_glu_h", G.expert_gate.format())];
+    const bool moe_bf = has_msl_bfloat_ && G.expert_gate.bf16 && G.expert_down.bf16;
+    [enc setComputePipelineState:quant_pipeline(moe_bf ? "moe_qmm_glu_bf" : "moe_qmm_glu_h", G.expert_gate.format())];
     bind(enc, G.expert_gate.words, 0);
     bind(enc, G.expert_gate.scales, 1);
     bind(enc, G.expert_gate.biases, 2);
@@ -2738,7 +2813,7 @@ class DecoderMetal final : public Model {
     bind(enc, G.expert_up.bias, 13);
     [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((I + 31) / 32), tiles, 1)
         threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
-    [enc setComputePipelineState:quant_pipeline("moe_qmm_h", G.expert_down.format())];
+    [enc setComputePipelineState:quant_pipeline(moe_bf ? "moe_qmm_bf" : "moe_qmm_h", G.expert_down.format())];
     bind(enc, G.expert_down.words, 0);
     bind(enc, G.expert_down.scales, 1);
     bind(enc, G.expert_down.biases, 2);
@@ -2884,7 +2959,8 @@ class DecoderMetal final : public Model {
       const id<MTLBuffer> x = prefill_input(enc, n, G.gate);
       const bool half_x = x == h16_;
       const bool half_down = half_x && !G.down.bf16 && !G.down.mxfp4;
-      [enc setComputePipelineState:quant_pipeline(half_down ? "qmm_glu_hxh" : half_x ? "qmm_glu_hx" : "qmm_glu_f", G.gate)];
+      const char* glu_kernel = half_down ? "qmm_glu_hxh" : half_x ? "qmm_glu_hx" : (has_msl_bfloat_ ? "qmm_glu_bf" : "qmm_glu_f");
+      [enc setComputePipelineState:quant_pipeline(glu_kernel, G.gate)];
       bind_weights(enc, G.gate, 0);
       bind_weights(enc, G.up, 3);
       bind(enc, x, 0, 6);
@@ -3524,6 +3600,7 @@ class DecoderMetal final : public Model {
   id<MTLLibrary> library_ = nil;
   const Tuning tuning_;  // dispatch thresholds (LoadOptions::tuning)
   MetalDeviceProfile profile_;
+  bool has_msl_bfloat_ = false;
   int gpu_cores_ = 8;   // profile_.gpu_cores, for sizing decode attention
   std::map<std::string, id<MTLComputePipelineState>> pipelines_;
 

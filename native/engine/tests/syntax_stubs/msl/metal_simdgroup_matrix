@@ -6,6 +6,7 @@ template <typename T, int C, int R> struct simdgroup_matrix {
   T (&thread_elements())[C * R] { return v; }
 };
 typedef simdgroup_matrix<float, 8, 8> simdgroup_float8x8;
+typedef simdgroup_matrix<half, 8, 8> simdgroup_half8x8;
 template <typename T, int C, int R = C> simdgroup_matrix<T, C, R> make_filled_simdgroup_matrix(T) { return {}; }
 template <typename T, int C, int R>
 void simdgroup_load(simdgroup_matrix<T, C, R>&, const T*, unsigned long = C, ulong2 = ulong2(0, 0), bool = false) {}

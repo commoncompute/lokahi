@@ -48,6 +48,13 @@ inline float scale_at(const device ushort* values, int index) {
 // the lane's pair is reached through a cast. The layout is checked at load
 // (simdgroup_layout_probe); MLX's kernels rely on it too.
 #define FRAG_ELEMS(m) reinterpret_cast<thread float2&>((m).thread_elements())
+#define FRAG_ELEMS_H(m) reinterpret_cast<thread half2&>((m).thread_elements())
+#if defined(__METAL_VERSION__) && __METAL_VERSION__ >= 310
+#define LOKAHI_MSL_BFLOAT 1
+#define FRAG_ELEMS_BF(m) reinterpret_cast<thread bfloat2&>((m).thread_elements())
+#else
+#define LOKAHI_MSL_BFLOAT 0
+#endif
 
 // Whether a QBITS-bit code never straddles words (2, 4 and 8 bits).
 inline bool whole_codes() { return 32 % QBITS == 0; }
@@ -1504,7 +1511,12 @@ inline void qmm_stage_w(thread const QmmRows& r, const device ushort* scales, co
   threadgroup T* d = ws + r.row * LD + r.col;
   if (QBITS == 4) {
     const uint word = r.ok ? r.wr[(k0 + r.col) / 8] : 0u;
-    QMM_UNROLL for (int j = 0; j < 8; ++j) d[j] = T(s * float((word >> (4 * j)) & 0xFu) + b);
+    const vec<T, 4> lo(T(s * float((word >> 0) & 0xFu) + b), T(s * float((word >> 4) & 0xFu) + b),
+                       T(s * float((word >> 8) & 0xFu) + b), T(s * float((word >> 12) & 0xFu) + b));
+    const vec<T, 4> hi(T(s * float((word >> 16) & 0xFu) + b), T(s * float((word >> 20) & 0xFu) + b),
+                       T(s * float((word >> 24) & 0xFu) + b), T(s * float((word >> 28) & 0xFu) + b));
+    *reinterpret_cast<threadgroup vec<T, 4>*>(d) = lo;
+    *reinterpret_cast<threadgroup vec<T, 4>*>(d + 4) = hi;
   } else {
     float vals[16];
     if (r.ok) {
@@ -1516,7 +1528,9 @@ inline void qmm_stage_w(thread const QmmRows& r, const device ushort* scales, co
   }
 }
 
-// One 8-column step: c += A B^T through per-lane float fragments.
+// One 8-column step: c += A B^T through per-lane fragments.
+// Specialized overloads use mixed-precision simdgroup_half8x8 / simdgroup_bfloat8x8
+// inputs into simdgroup_float8x8 FP32 accumulators (2x hardware MMA throughput).
 template <typename T, typename TW>
 inline void qmm_mma_step(const threadgroup T* as, const threadgroup TW* bs, thread float2 (&c)[2][2]) {
   constexpr short LDX = 32 + 16 / short(sizeof(T)), LDW = 32 + 16 / short(sizeof(TW));
@@ -1533,6 +1547,42 @@ inline void qmm_mma_step(const threadgroup T* as, const threadgroup TW* bs, thre
       c[i][j] = FRAG_ELEMS(cm);
     }
 }
+
+inline void qmm_mma_step(const threadgroup half* as, const threadgroup half* bs, thread float2 (&c)[2][2]) {
+  constexpr short LDX = 32 + 16 / short(sizeof(half)), LDW = 32 + 16 / short(sizeof(half));
+  half2 a[2], b[2];
+  QMM_UNROLL for (short i = 0; i < 2; ++i) a[i] = *reinterpret_cast<const threadgroup half2*>(as + i * 16 * LDX);
+  QMM_UNROLL for (short j = 0; j < 2; ++j) b[j] = half2(bs[j * 16 * LDW], bs[j * 16 * LDW + LDW]);
+  QMM_UNROLL for (short i = 0; i < 2; ++i)
+    QMM_UNROLL for (short j = 0; j < 2; ++j) {
+      simdgroup_half8x8 am, bm;
+      simdgroup_float8x8 cm;
+      FRAG_ELEMS_H(am) = a[i];
+      FRAG_ELEMS_H(bm) = b[j];
+      FRAG_ELEMS(cm) = c[i][j];
+      simdgroup_multiply_accumulate(cm, am, bm, cm);
+      c[i][j] = FRAG_ELEMS(cm);
+    }
+}
+
+#if LOKAHI_MSL_BFLOAT
+inline void qmm_mma_step(const threadgroup bfloat* as, const threadgroup bfloat* bs, thread float2 (&c)[2][2]) {
+  constexpr short LDX = 32 + 16 / short(sizeof(bfloat)), LDW = 32 + 16 / short(sizeof(bfloat));
+  bfloat2 a[2], b[2];
+  QMM_UNROLL for (short i = 0; i < 2; ++i) a[i] = *reinterpret_cast<const threadgroup bfloat2*>(as + i * 16 * LDX);
+  QMM_UNROLL for (short j = 0; j < 2; ++j) b[j] = bfloat2(bs[j * 16 * LDW], bs[j * 16 * LDW + LDW]);
+  QMM_UNROLL for (short i = 0; i < 2; ++i)
+    QMM_UNROLL for (short j = 0; j < 2; ++j) {
+      simdgroup_bfloat8x8 am, bm;
+      simdgroup_float8x8 cm;
+      FRAG_ELEMS_BF(am) = a[i];
+      FRAG_ELEMS_BF(bm) = b[j];
+      FRAG_ELEMS(cm) = c[i][j];
+      simdgroup_multiply_accumulate(cm, am, bm, cm);
+      c[i][j] = FRAG_ELEMS(cm);
+    }
+}
+#endif
 
 // The K loop of one tile. EDGE guards every load for a tile that runs past
 // the tokens or rows; an interior tile runs unguarded (the guards cost 10%
@@ -1630,6 +1680,289 @@ template LOKAHI_INSTANCE_ATTRS("qmm_fh") decltype(qmm<float, half, float>) qmm<f
 // for float16 checkpoints' down projections): 2.05 TFLOPS against 1.89 for
 // float X on M1, and more at long K.
 template LOKAHI_INSTANCE_ATTRS("qmm_hx") decltype(qmm<half, half, half>) qmm<half, half, half>;
+#if LOKAHI_MSL_BFLOAT
+template LOKAHI_INSTANCE_ATTRS("qmm_bf") decltype(qmm<bfloat, bfloat, float>) qmm<bfloat, bfloat, float>;
+#endif
+
+// 32x64 tile (32 tokens x 64 output columns, 2x4 8x8 fragments per simdgroup):
+// doubles reuse of staged X across 4 weight blocks while keeping threadgroup
+// staging at 7.68 KB (half/bfloat) so M1-M6 cores sustain 4 resident TGs.
+template <typename T, typename TW>
+inline void qmm_mma_step_2x4(const threadgroup T* as, const threadgroup TW* bs, thread float2 (&c)[2][4]) {
+  constexpr short LDX = 32 + 16 / short(sizeof(T)), LDW = 32 + 16 / short(sizeof(TW));
+  float2 a[2], b[4];
+  QMM_UNROLL for (short i = 0; i < 2; ++i) a[i] = float2(float(as[i * 16 * LDX]), float(as[i * 16 * LDX + 1]));
+  QMM_UNROLL for (short j = 0; j < 4; ++j) b[j] = float2(float(bs[j * 16 * LDW]), float(bs[j * 16 * LDW + LDW]));
+  QMM_UNROLL for (short i = 0; i < 2; ++i)
+    QMM_UNROLL for (short j = 0; j < 4; ++j) {
+      simdgroup_float8x8 am, bm, cm;
+      FRAG_ELEMS(am) = a[i];
+      FRAG_ELEMS(bm) = b[j];
+      FRAG_ELEMS(cm) = c[i][j];
+      simdgroup_multiply_accumulate(cm, am, bm, cm);
+      c[i][j] = FRAG_ELEMS(cm);
+    }
+}
+
+inline void qmm_mma_step_2x4(const threadgroup half* as, const threadgroup half* bs, thread float2 (&c)[2][4]) {
+  constexpr short LDX = 32 + 16 / short(sizeof(half)), LDW = 32 + 16 / short(sizeof(half));
+  half2 a[2], b[4];
+  QMM_UNROLL for (short i = 0; i < 2; ++i) a[i] = *reinterpret_cast<const threadgroup half2*>(as + i * 16 * LDX);
+  QMM_UNROLL for (short j = 0; j < 4; ++j) b[j] = half2(bs[j * 16 * LDW], bs[j * 16 * LDW + LDW]);
+  QMM_UNROLL for (short i = 0; i < 2; ++i)
+    QMM_UNROLL for (short j = 0; j < 4; ++j) {
+      simdgroup_half8x8 am, bm;
+      simdgroup_float8x8 cm;
+      FRAG_ELEMS_H(am) = a[i];
+      FRAG_ELEMS_H(bm) = b[j];
+      FRAG_ELEMS(cm) = c[i][j];
+      simdgroup_multiply_accumulate(cm, am, bm, cm);
+      c[i][j] = FRAG_ELEMS(cm);
+    }
+}
+
+#if LOKAHI_MSL_BFLOAT
+inline void qmm_mma_step_2x4(const threadgroup bfloat* as, const threadgroup bfloat* bs, thread float2 (&c)[2][4]) {
+  constexpr short LDX = 32 + 16 / short(sizeof(bfloat)), LDW = 32 + 16 / short(sizeof(bfloat));
+  bfloat2 a[2], b[4];
+  QMM_UNROLL for (short i = 0; i < 2; ++i) a[i] = *reinterpret_cast<const threadgroup bfloat2*>(as + i * 16 * LDX);
+  QMM_UNROLL for (short j = 0; j < 4; ++j) b[j] = bfloat2(bs[j * 16 * LDW], bs[j * 16 * LDW + LDW]);
+  QMM_UNROLL for (short i = 0; i < 2; ++i)
+    QMM_UNROLL for (short j = 0; j < 4; ++j) {
+      simdgroup_bfloat8x8 am, bm;
+      simdgroup_float8x8 cm;
+      FRAG_ELEMS_BF(am) = a[i];
+      FRAG_ELEMS_BF(bm) = b[j];
+      FRAG_ELEMS(cm) = c[i][j];
+      simdgroup_multiply_accumulate(cm, am, bm, cm);
+      c[i][j] = FRAG_ELEMS(cm);
+    }
+}
+#endif
+
+template <typename T, typename TW, typename XT, bool EDGE>
+inline void qmm_tile_32x64(const device uint* w, const device ushort* scales, const device ushort* biases,
+                           const device XT* x, constant QmmParams& p, threadgroup T* xs, threadgroup TW* ws,
+                           int m0, int n0, short tid, short a_off, short b_off, thread float2 (&c)[2][4]) {
+  constexpr short TK = 32, LDX = TK + 16 / short(sizeof(T)), LDW = TK + 16 / short(sizeof(TW));
+  const short st_row = tid / 4, st_col = (tid % 4) * 8;
+  const bool x_ok = !EDGE || m0 + st_row < p.n;
+  const device XT* xr = x + (x_ok ? m0 + st_row : 0) * p.cols + st_col;
+  const QmmRows rg0 = qmm_rows<EDGE>(w, p, n0, tid);
+  const QmmRows rg1 = qmm_rows<EDGE>(w, p, n0 + 32, tid);
+  for (int k0 = 0; k0 < p.cols; k0 += TK) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    {
+      vec<XT, 4> v0 = vec<XT, 4>(XT(0)), v1 = vec<XT, 4>(XT(0));
+      if (x_ok) {
+        v0 = *reinterpret_cast<const device vec<XT, 4>*>(xr + k0);
+        v1 = *reinterpret_cast<const device vec<XT, 4>*>(xr + k0 + 4);
+      }
+      *reinterpret_cast<threadgroup vec<T, 4>*>(xs + st_row * LDX + st_col) = vec<T, 4>(v0);
+      *reinterpret_cast<threadgroup vec<T, 4>*>(xs + st_row * LDX + st_col + 4) = vec<T, 4>(v1);
+    }
+    qmm_stage_w(rg0, scales, biases, k0, ws);
+    qmm_stage_w(rg1, scales, biases, k0, ws + 32 * LDW);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const threadgroup T* as = xs + a_off;
+    const threadgroup TW* bs = ws + b_off;
+    QMM_UNROLL for (short kk = 0; kk < TK; kk += 8) {
+      qmm_mma_step_2x4(as, bs, c);
+      as += 8;
+      bs += 8;
+    }
+  }
+}
+
+template <typename T, typename TW, typename XT>
+[[kernel]] void qmm_32x64(const device uint* w [[buffer(0)]],
+                          const device ushort* scales [[buffer(1)]],
+                          const device ushort* biases [[buffer(2)]],
+                          const device XT* x [[buffer(3)]],
+                          device float* y [[buffer(4)]],
+                          constant QmmParams& p [[buffer(5)]],
+                          uint2 tg [[threadgroup_position_in_grid]],
+                          uint tid [[thread_index_in_threadgroup]],
+                          uint sg [[simdgroup_index_in_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+  constexpr short TILE_M = 32, TILE_N = 64;
+  constexpr short LDX = 32 + 16 / short(sizeof(T)), LDW = 32 + 16 / short(sizeof(TW));
+  threadgroup T xs[TILE_M * LDX];
+  threadgroup TW ws[TILE_N * LDW];
+  const int m0 = int(tg.y) * TILE_M, n0 = int(tg.x) * TILE_N;
+  const short fm = short((lane / 4) & 4) + short((lane / 2) % 4);
+  const short fn = short((lane / 4) & 2) * 2 + short(lane % 2) * 2;
+  const short tm = 8 * short(sg / 2), tn = 8 * short(sg % 2);
+  const short a_off = (tm + fm) * LDX + fn, b_off = (tn + fn) * LDW + fm;
+  float2 c[2][4] = {{float2(0.0f), float2(0.0f), float2(0.0f), float2(0.0f)},
+                    {float2(0.0f), float2(0.0f), float2(0.0f), float2(0.0f)}};
+  if (m0 + TILE_M <= p.n && n0 + TILE_N <= p.rows) {
+    qmm_tile_32x64<T, TW, XT, false>(w, scales, biases, x, p, xs, ws, m0, n0, short(tid), a_off, b_off, c);
+  } else {
+    qmm_tile_32x64<T, TW, XT, true>(w, scales, biases, x, p, xs, ws, m0, n0, short(tid), a_off, b_off, c);
+  }
+  QMM_UNROLL for (short i = 0; i < 2; ++i) {
+    const int token = m0 + tm + 16 * i + fm;
+    if (token >= p.n) continue;
+    QMM_UNROLL for (short j = 0; j < 4; ++j) {
+      const int col = n0 + tn + 16 * j + fn;
+      device float* out = y + token * p.rows + col;
+      if (col < p.rows) out[0] = c[i][j].x;
+      if (col + 1 < p.rows) out[1] = c[i][j].y;
+    }
+  }
+}
+
+template LOKAHI_INSTANCE_ATTRS("qmm_32x64_h") decltype(qmm_32x64<half, half, float>) qmm_32x64<half, half, float>;
+template LOKAHI_INSTANCE_ATTRS("qmm_32x64_hx") decltype(qmm_32x64<half, half, half>) qmm_32x64<half, half, half>;
+template LOKAHI_INSTANCE_ATTRS("qmm_32x64_fh") decltype(qmm_32x64<float, half, float>) qmm_32x64<float, half, float>;
+#if LOKAHI_MSL_BFLOAT
+template LOKAHI_INSTANCE_ATTRS("qmm_32x64_bf") decltype(qmm_32x64<bfloat, bfloat, float>) qmm_32x64<bfloat, bfloat, float>;
+#endif
+
+// 64x64 tile (64 tokens x 64 output columns, 4x4 8x8 fragments per simdgroup)
+// for Apple9+ Dynamic Caching GPUs (M3/M4/M5/M6): 4x reuse on both xs and ws.
+template <typename T, typename TW>
+inline void qmm_mma_step_4x4(const threadgroup T* as, const threadgroup TW* bs, thread float2 (&c)[4][4]) {
+  constexpr short LDX = 32 + 16 / short(sizeof(T)), LDW = 32 + 16 / short(sizeof(TW));
+  float2 a[4], b[4];
+  QMM_UNROLL for (short i = 0; i < 4; ++i) a[i] = float2(float(as[i * 16 * LDX]), float(as[i * 16 * LDX + 1]));
+  QMM_UNROLL for (short j = 0; j < 4; ++j) b[j] = float2(float(bs[j * 16 * LDW]), float(bs[j * 16 * LDW + LDW]));
+  QMM_UNROLL for (short i = 0; i < 4; ++i)
+    QMM_UNROLL for (short j = 0; j < 4; ++j) {
+      simdgroup_float8x8 am, bm, cm;
+      FRAG_ELEMS(am) = a[i];
+      FRAG_ELEMS(bm) = b[j];
+      FRAG_ELEMS(cm) = c[i][j];
+      simdgroup_multiply_accumulate(cm, am, bm, cm);
+      c[i][j] = FRAG_ELEMS(cm);
+    }
+}
+
+inline void qmm_mma_step_4x4(const threadgroup half* as, const threadgroup half* bs, thread float2 (&c)[4][4]) {
+  constexpr short LDX = 32 + 16 / short(sizeof(half)), LDW = 32 + 16 / short(sizeof(half));
+  half2 a[4], b[4];
+  QMM_UNROLL for (short i = 0; i < 4; ++i) a[i] = *reinterpret_cast<const threadgroup half2*>(as + i * 16 * LDX);
+  QMM_UNROLL for (short j = 0; j < 4; ++j) b[j] = half2(bs[j * 16 * LDW], bs[j * 16 * LDW + LDW]);
+  QMM_UNROLL for (short i = 0; i < 4; ++i)
+    QMM_UNROLL for (short j = 0; j < 4; ++j) {
+      simdgroup_half8x8 am, bm;
+      simdgroup_float8x8 cm;
+      FRAG_ELEMS_H(am) = a[i];
+      FRAG_ELEMS_H(bm) = b[j];
+      FRAG_ELEMS(cm) = c[i][j];
+      simdgroup_multiply_accumulate(cm, am, bm, cm);
+      c[i][j] = FRAG_ELEMS(cm);
+    }
+}
+
+#if LOKAHI_MSL_BFLOAT
+inline void qmm_mma_step_4x4(const threadgroup bfloat* as, const threadgroup bfloat* bs, thread float2 (&c)[4][4]) {
+  constexpr short LDX = 32 + 16 / short(sizeof(bfloat)), LDW = 32 + 16 / short(sizeof(bfloat));
+  bfloat2 a[4], b[4];
+  QMM_UNROLL for (short i = 0; i < 4; ++i) a[i] = *reinterpret_cast<const threadgroup bfloat2*>(as + i * 16 * LDX);
+  QMM_UNROLL for (short j = 0; j < 4; ++j) b[j] = bfloat2(bs[j * 16 * LDW], bs[j * 16 * LDW + LDW]);
+  QMM_UNROLL for (short i = 0; i < 4; ++i)
+    QMM_UNROLL for (short j = 0; j < 4; ++j) {
+      simdgroup_bfloat8x8 am, bm;
+      simdgroup_float8x8 cm;
+      FRAG_ELEMS_BF(am) = a[i];
+      FRAG_ELEMS_BF(bm) = b[j];
+      FRAG_ELEMS(cm) = c[i][j];
+      simdgroup_multiply_accumulate(cm, am, bm, cm);
+      c[i][j] = FRAG_ELEMS(cm);
+    }
+}
+#endif
+
+template <typename T, typename TW, typename XT, bool EDGE>
+inline void qmm_tile_64x64(const device uint* w, const device ushort* scales, const device ushort* biases,
+                           const device XT* x, constant QmmParams& p, threadgroup T* xs, threadgroup TW* ws,
+                           int m0, int n0, short tid, short a_off, short b_off, thread float2 (&c)[4][4]) {
+  constexpr short TK = 32, LDX = TK + 16 / short(sizeof(T)), LDW = TK + 16 / short(sizeof(TW));
+  const short st_row = tid / 4, st_col = (tid % 4) * 8;
+  const bool x0_ok = !EDGE || m0 + st_row < p.n;
+  const bool x1_ok = !EDGE || m0 + 32 + st_row < p.n;
+  const device XT* xr0 = x + (x0_ok ? m0 + st_row : 0) * p.cols + st_col;
+  const device XT* xr1 = x + (x1_ok ? m0 + 32 + st_row : 0) * p.cols + st_col;
+  const QmmRows rg0 = qmm_rows<EDGE>(w, p, n0, tid);
+  const QmmRows rg1 = qmm_rows<EDGE>(w, p, n0 + 32, tid);
+  for (int k0 = 0; k0 < p.cols; k0 += TK) {
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    {
+      vec<XT, 4> v0 = vec<XT, 4>(XT(0)), v1 = vec<XT, 4>(XT(0));
+      if (x0_ok) {
+        v0 = *reinterpret_cast<const device vec<XT, 4>*>(xr0 + k0);
+        v1 = *reinterpret_cast<const device vec<XT, 4>*>(xr0 + k0 + 4);
+      }
+      *reinterpret_cast<threadgroup vec<T, 4>*>(xs + st_row * LDX + st_col) = vec<T, 4>(v0);
+      *reinterpret_cast<threadgroup vec<T, 4>*>(xs + st_row * LDX + st_col + 4) = vec<T, 4>(v1);
+      vec<XT, 4> u0 = vec<XT, 4>(XT(0)), u1 = vec<XT, 4>(XT(0));
+      if (x1_ok) {
+        u0 = *reinterpret_cast<const device vec<XT, 4>*>(xr1 + k0);
+        u1 = *reinterpret_cast<const device vec<XT, 4>*>(xr1 + k0 + 4);
+      }
+      *reinterpret_cast<threadgroup vec<T, 4>*>(xs + (32 + st_row) * LDX + st_col) = vec<T, 4>(u0);
+      *reinterpret_cast<threadgroup vec<T, 4>*>(xs + (32 + st_row) * LDX + st_col + 4) = vec<T, 4>(u1);
+    }
+    qmm_stage_w(rg0, scales, biases, k0, ws);
+    qmm_stage_w(rg1, scales, biases, k0, ws + 32 * LDW);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const threadgroup T* as = xs + a_off;
+    const threadgroup TW* bs = ws + b_off;
+    QMM_UNROLL for (short kk = 0; kk < TK; kk += 8) {
+      qmm_mma_step_4x4(as, bs, c);
+      as += 8;
+      bs += 8;
+    }
+  }
+}
+
+template <typename T, typename TW, typename XT>
+[[kernel]] void qmm_64x64(const device uint* w [[buffer(0)]],
+                          const device ushort* scales [[buffer(1)]],
+                          const device ushort* biases [[buffer(2)]],
+                          const device XT* x [[buffer(3)]],
+                          device float* y [[buffer(4)]],
+                          constant QmmParams& p [[buffer(5)]],
+                          uint2 tg [[threadgroup_position_in_grid]],
+                          uint tid [[thread_index_in_threadgroup]],
+                          uint sg [[simdgroup_index_in_threadgroup]],
+                          uint lane [[thread_index_in_simdgroup]]) {
+  constexpr short TILE = 64;
+  constexpr short LDX = 32 + 16 / short(sizeof(T)), LDW = 32 + 16 / short(sizeof(TW));
+  threadgroup T xs[TILE * LDX];
+  threadgroup TW ws[TILE * LDW];
+  const int m0 = int(tg.y) * TILE, n0 = int(tg.x) * TILE;
+  const short fm = short((lane / 4) & 4) + short((lane / 2) % 4);
+  const short fn = short((lane / 4) & 2) * 2 + short(lane % 2) * 2;
+  const short tm = 8 * short(sg / 2), tn = 8 * short(sg % 2);
+  const short a_off = (tm + fm) * LDX + fn, b_off = (tn + fn) * LDW + fm;
+  float2 c[4][4];
+  QMM_UNROLL for (short i = 0; i < 4; ++i)
+    QMM_UNROLL for (short j = 0; j < 4; ++j) c[i][j] = float2(0.0f);
+  if (m0 + TILE <= p.n && n0 + TILE <= p.rows) {
+    qmm_tile_64x64<T, TW, XT, false>(w, scales, biases, x, p, xs, ws, m0, n0, short(tid), a_off, b_off, c);
+  } else {
+    qmm_tile_64x64<T, TW, XT, true>(w, scales, biases, x, p, xs, ws, m0, n0, short(tid), a_off, b_off, c);
+  }
+  QMM_UNROLL for (short i = 0; i < 4; ++i) {
+    const int token = m0 + tm + 16 * i + fm;
+    if (token >= p.n) continue;
+    QMM_UNROLL for (short j = 0; j < 4; ++j) {
+      const int col = n0 + tn + 16 * j + fn;
+      device float* out = y + token * p.rows + col;
+      if (col < p.rows) out[0] = c[i][j].x;
+      if (col + 1 < p.rows) out[1] = c[i][j].y;
+    }
+  }
+}
+
+template LOKAHI_INSTANCE_ATTRS("qmm_64x64_h") decltype(qmm_64x64<half, half, float>) qmm_64x64<half, half, float>;
+template LOKAHI_INSTANCE_ATTRS("qmm_64x64_hx") decltype(qmm_64x64<half, half, half>) qmm_64x64<half, half, half>;
+#if LOKAHI_MSL_BFLOAT
+template LOKAHI_INSTANCE_ATTRS("qmm_64x64_bf") decltype(qmm_64x64<bfloat, bfloat, float>) qmm_64x64<bfloat, bfloat, float>;
+#endif
 
 struct QmmGluParams {
   int n;
@@ -1692,6 +2025,70 @@ template <typename T, typename XT, typename YT>
 template LOKAHI_INSTANCE_ATTRS("qmm_glu_f") decltype(qmm_glu<float, float, float>) qmm_glu<float, float, float>;
 template LOKAHI_INSTANCE_ATTRS("qmm_glu_hx") decltype(qmm_glu<half, half, float>) qmm_glu<half, half, float>;
 template LOKAHI_INSTANCE_ATTRS("qmm_glu_hxh") decltype(qmm_glu<half, half, half>) qmm_glu<half, half, half>;
+#if LOKAHI_MSL_BFLOAT
+template LOKAHI_INSTANCE_ATTRS("qmm_glu_bf") decltype(qmm_glu<bfloat, float, float>) qmm_glu<bfloat, float, float>;
+#endif
+
+// Two equal-shape projections sharing one staged X tile (e.g., k_proj + v_proj,
+// or DeltaNet in_b + in_a): y0 = X W0^T, y1 = X W1^T.
+template <typename T, typename TW, typename XT>
+[[kernel]] void qmm_pair(const device uint* w0 [[buffer(0)]],
+                         const device ushort* s0 [[buffer(1)]],
+                         const device ushort* b0 [[buffer(2)]],
+                         const device uint* w1 [[buffer(3)]],
+                         const device ushort* s1 [[buffer(4)]],
+                         const device ushort* b1 [[buffer(5)]],
+                         const device XT* x [[buffer(6)]],
+                         device float* y0 [[buffer(7)]],
+                         device float* y1 [[buffer(8)]],
+                         constant QmmParams& p [[buffer(9)]],
+                         uint2 tg [[threadgroup_position_in_grid]],
+                         uint tid [[thread_index_in_threadgroup]],
+                         uint sg [[simdgroup_index_in_threadgroup]],
+                         uint lane [[thread_index_in_simdgroup]]) {
+  constexpr short TILE = 32, LDX = 32 + 16 / short(sizeof(T)), LDW = 32 + 16 / short(sizeof(TW));
+  threadgroup T xs[TILE * LDX];
+  threadgroup TW ws0[TILE * LDW];
+  threadgroup TW ws1[TILE * LDW];
+  const int m0 = int(tg.y) * TILE, n0 = int(tg.x) * TILE;
+  const short fm = short((lane / 4) & 4) + short((lane / 2) % 4);
+  const short fn = short((lane / 4) & 2) * 2 + short(lane % 2) * 2;
+  const short tm = 8 * short(sg / 2), tn = 8 * short(sg % 2);
+  const short a_off = (tm + fm) * LDX + fn, b_off = (tn + fn) * LDW + fm;
+  float2 c0[2][2] = {{float2(0.0f), float2(0.0f)}, {float2(0.0f), float2(0.0f)}};
+  float2 c1[2][2] = {{float2(0.0f), float2(0.0f)}, {float2(0.0f), float2(0.0f)}};
+  if (m0 + TILE <= p.n && n0 + TILE <= p.rows) {
+    qmm_tile<T, TW, XT, false, true>(w0, s0, b0, w1, s1, b1, x, p, xs, ws0, ws1, m0, n0, short(tid), a_off, b_off, c0,
+                                     c1);
+  } else {
+    qmm_tile<T, TW, XT, true, true>(w0, s0, b0, w1, s1, b1, x, p, xs, ws0, ws1, m0, n0, short(tid), a_off, b_off, c0,
+                                    c1);
+  }
+  QMM_UNROLL for (short i = 0; i < 2; ++i) {
+    const int token = m0 + tm + 16 * i + fm;
+    if (token >= p.n) continue;
+    QMM_UNROLL for (short j = 0; j < 2; ++j) {
+      const int col = n0 + tn + 16 * j + fn;
+      device float* out0 = y0 + token * p.rows + col;
+      device float* out1 = y1 + token * p.rows + col;
+      if (col < p.rows) {
+        out0[0] = c0[i][j].x;
+        out1[0] = c1[i][j].x;
+      }
+      if (col + 1 < p.rows) {
+        out0[1] = c0[i][j].y;
+        out1[1] = c1[i][j].y;
+      }
+    }
+  }
+}
+
+template LOKAHI_INSTANCE_ATTRS("qmm_pair_hx") decltype(qmm_pair<half, half, half>) qmm_pair<half, half, half>;
+template LOKAHI_INSTANCE_ATTRS("qmm_pair_h") decltype(qmm_pair<half, half, float>) qmm_pair<half, half, float>;
+template LOKAHI_INSTANCE_ATTRS("qmm_pair_fh") decltype(qmm_pair<float, half, float>) qmm_pair<float, half, float>;
+#if LOKAHI_MSL_BFLOAT
+template LOKAHI_INSTANCE_ATTRS("qmm_pair_bf") decltype(qmm_pair<bfloat, bfloat, float>) qmm_pair<bfloat, bfloat, float>;
+#endif
 
 // ---------------------------------------------------------------------------
 // Mixture-of-experts prefill grouped by expert. qmv_gather(_glu) runs one
@@ -1801,7 +2198,7 @@ inline void moe_mma_step(const threadgroup float* as, const threadgroup TW* bs, 
 // Grid (ceil(rows / 32), at most pairs / 32 + experts tiles), 128 threads.
 // y[pair, row] = (W_e x)[row] (+ bias), or with GLU act(gate_e x) * (up_e x).
 // x rows are pair / k (p.input_rows) or the pair itself.
-template <bool GLU, typename TW>
+template <bool GLU, typename TW, typename T = float>
 [[kernel]] void moe_qmm(const device uint* wg [[buffer(0)]],
                         const device ushort* sg_scales [[buffer(1)]],
                         const device ushort* bg [[buffer(2)]],
@@ -1821,8 +2218,8 @@ template <bool GLU, typename TW>
                         uint sg [[simdgroup_index_in_threadgroup]],
                         uint lane [[thread_index_in_simdgroup]]) {
   if (int(tg.y) >= *tile_count) return;
-  constexpr short LD = 36, LDW = 32 + 16 / short(sizeof(TW));
-  threadgroup float xs[32 * LD];
+  constexpr short LD = 32 + 16 / short(sizeof(T)), LDW = 32 + 16 / short(sizeof(TW));
+  threadgroup T xs[32 * LD];
   threadgroup TW wgs[32 * LDW];
   threadgroup TW wus[GLU ? 32 * LDW : 1];
   const int4 tile = tiles[tg.y];
@@ -1855,18 +2252,18 @@ template <bool GLU, typename TW>
         v0 = *reinterpret_cast<const device float4*>(xr + k0);
         v1 = *reinterpret_cast<const device float4*>(xr + k0 + 4);
       }
-      *reinterpret_cast<threadgroup float4*>(xs + st_row * LD + st_col) = v0;
-      *reinterpret_cast<threadgroup float4*>(xs + st_row * LD + st_col + 4) = v1;
+      *reinterpret_cast<threadgroup vec<T, 4>*>(xs + st_row * LD + st_col) = vec<T, 4>(v0);
+      *reinterpret_cast<threadgroup vec<T, 4>*>(xs + st_row * LD + st_col + 4) = vec<T, 4>(v1);
     }
     moe_stage_w(wge, sge, bge, p.rows, p.cols, n0, k0, short(tid), wgs);
     if (GLU) moe_stage_w(wue, sue, bue, p.rows, p.cols, n0, k0, short(tid), wus);
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    const threadgroup float* as = xs + a_off;
+    const threadgroup T* as = xs + a_off;
     const threadgroup TW* gs = wgs + b_off;
     const threadgroup TW* us = wus + b_off;
     QMM_UNROLL for (short kk = 0; kk < 32; kk += 8) {
-      moe_mma_step(as, gs, cg);
-      if (GLU) moe_mma_step(as, us, cu);
+      qmm_mma_step(as, gs, cg);
+      if (GLU) qmm_mma_step(as, us, cu);
       as += 8;
       gs += 8;
       us += 8;
@@ -1921,10 +2318,14 @@ kernel void head_tiles(device int* order [[buffer(0)]],
   if (i == 0) *tile_count = p.heads * per_head;
 }
 
-// Per-head matrices (head_tiles) stage in float; experts' weights in half.
-template LOKAHI_INSTANCE_ATTRS("moe_qmm") decltype(moe_qmm<false, float>) moe_qmm<false, float>;
-template LOKAHI_INSTANCE_ATTRS("moe_qmm_h") decltype(moe_qmm<false, half>) moe_qmm<false, half>;
-template LOKAHI_INSTANCE_ATTRS("moe_qmm_glu_h") decltype(moe_qmm<true, half>) moe_qmm<true, half>;
+// Per-head matrices (head_tiles) stage in float; experts' weights in half (or bfloat on Apple9+).
+template LOKAHI_INSTANCE_ATTRS("moe_qmm") decltype(moe_qmm<false, float, float>) moe_qmm<false, float, float>;
+template LOKAHI_INSTANCE_ATTRS("moe_qmm_h") decltype(moe_qmm<false, half, float>) moe_qmm<false, half, float>;
+template LOKAHI_INSTANCE_ATTRS("moe_qmm_glu_h") decltype(moe_qmm<true, half, float>) moe_qmm<true, half, float>;
+#if LOKAHI_MSL_BFLOAT
+template LOKAHI_INSTANCE_ATTRS("moe_qmm_bf") decltype(moe_qmm<false, bfloat, bfloat>) moe_qmm<false, bfloat, bfloat>;
+template LOKAHI_INSTANCE_ATTRS("moe_qmm_glu_bf") decltype(moe_qmm<true, bfloat, bfloat>) moe_qmm<true, bfloat, bfloat>;
+#endif
 
 struct ElementwiseParams {
   int count;
@@ -3670,10 +4071,19 @@ kernel void simdgroup_layout_probe(device float* out [[buffer(0)]], uint lane [[
   simdgroup_multiply_accumulate(p, e, a, p);
   const float2 la = FRAG_ELEMS(a);
   const float2 lp = FRAG_ELEMS(p);
-  out[lane * 4 + 0] = la.x;
-  out[lane * 4 + 1] = la.y;
-  out[lane * 4 + 2] = lp.x;
-  out[lane * 4 + 3] = lp.y;
+  simdgroup_half8x8 ah, eh;
+  FRAG_ELEMS_H(ah) = half2(half(la.x), half(la.y));
+  const float2 le = FRAG_ELEMS(e);
+  FRAG_ELEMS_H(eh) = half2(half(le.x), half(le.y));
+  simdgroup_float8x8 ph = make_filled_simdgroup_matrix<float, 8, 8>(0.0f);
+  simdgroup_multiply_accumulate(ph, eh, ah, ph);
+  const float2 lph = FRAG_ELEMS(ph);
+  out[lane * 6 + 0] = la.x;
+  out[lane * 6 + 1] = la.y;
+  out[lane * 6 + 2] = lp.x;
+  out[lane * 6 + 3] = lp.y;
+  out[lane * 6 + 4] = lph.x;
+  out[lane * 6 + 5] = lph.y;
 }
 
 struct ReduceParams {
