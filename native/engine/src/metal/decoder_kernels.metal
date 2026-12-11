@@ -525,9 +525,9 @@ kernel void qmv_split_k(const device uint* w [[buffer(0)]],
   const int row0 = (int(tg.x) * QMV_SIMDGROUPS + int(sg)) * QMV_ROWS;
   const int split = int(tg.y);
   if (row0 >= p.rows || split >= p.splits) return;
-  const int units = p.cols / p.step_unit;
-  const int k_begin = ((split * units) / p.splits) * p.step_unit;
-  const int k_end = (((split + 1) * units) / p.splits) * p.step_unit;
+  const int units = (p.cols + p.step_unit - 1) / p.step_unit;
+  const int k_begin = min(p.cols, ((split * units) / p.splits) * p.step_unit);
+  const int k_end = (split + 1 == p.splits) ? p.cols : min(p.cols, (((split + 1) * units) / p.splits) * p.step_unit);
   float acc[QMV_ROWS] = {0.0f, 0.0f, 0.0f, 0.0f};
   if (k_begin < k_end) {
     qmv_accumulate_range(w, scales, biases, x, row0, p.rows, p.cols, k_begin, k_end, lane, acc);
