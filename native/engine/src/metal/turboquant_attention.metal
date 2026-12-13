@@ -516,8 +516,8 @@ inline float accumulate_packed(const device uchar* page, const device float* q, 
 #else
   const uint value_bytes = 4 + p.width * p.bits / 8;
   const device float* projected = q + p.width;
-#endif
   const float center = centers[lane & ((1u << p.bits) - 1u)];
+#endif
   float raw_scale = 1.0f;
   for (uint token = lo; token < hi; ++token) {
     const device uchar* k = page + (token - first_key) * size_t(row_stride) +

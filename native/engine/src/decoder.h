@@ -31,7 +31,7 @@ enum class Activation { GeluTanh, Silu, ClampedSwiglu };
 
 // RoPE frequency scaling from `rope_scaling` (Hugging Face semantics).
 struct RopeScaling {
-  enum class Kind { None, Linear, Llama3, Yarn } kind = Kind::None;
+  enum class Kind { None, Linear, Llama3, Yarn, LongRope } kind = Kind::None;
   double factor = 1.0;
   double low_freq_factor = 1.0;      // llama3
   double high_freq_factor = 4.0;     // llama3
@@ -39,6 +39,7 @@ struct RopeScaling {
   double beta_fast = 32.0;           // yarn
   double beta_slow = 1.0;            // yarn
   bool truncate = true;              // yarn: round the correction range outward
+  std::vector<double> long_factor;   // longrope / su (Phi-3 / Phi-4-mini)
 };
 
 struct DecoderConfig {
@@ -121,10 +122,17 @@ struct DecoderConfig {
   // Full layers rotate only this fraction of their dimensions, with
   // exponents over the whole head size ("proportional" RoPE).
   float global_partial_rotary = 1.0f;
-  // Classic partial RoPE (GLM): rotate-half within the first rotary_dim
+  // Classic partial RoPE (GLM, Phi): rotate-half within the first rotary_dim
   // dimensions, exponents over rotary_dim, the rest untouched; 0 rotates the
   // whole head.
   int rotary_dim = 0;
+  // SuScaledRoPE / LongRope magnitude scaling applied to the rotated dimensions
+  // of q and k (leaving unrotated partial-rotary dimensions unscaled).
+  float rope_mscale = 1.0f;
+  // Llama-4 / Ministral 3 position-dependent query scaling:
+  // q *= 1 + llama4_scaling_beta * log(1 + floor(pos / llama4_orig_max_pos)).
+  float llama4_scaling_beta = 0.0f;
+  float llama4_orig_max_pos = 8192.0f;
   int per_layer_input = 0;          // hidden_size_per_layer_input; 0 disables
   // Per-layer input constants as the references apply them: the lookup times
   // sqrt(P), the projection times hidden^-0.5, their sum times 2^-0.5.

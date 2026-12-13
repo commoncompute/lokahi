@@ -46,8 +46,8 @@ std::vector<int> block_list(const Json* list, int depth, const std::string& mess
 bool is_qwen3_5_vision(const Json& config) {
   const std::string type = config.string_or("model_type", "");
   const Json* vision = config.find("vision_config");
-  return (type == "qwen3_5" || type == "qwen3_5_moe" || type == "qwen3_vl" || type == "qwen3_vl_moe" ||
-          type == "qwen2_5_vl" || type == "qwen2_vl") &&
+  return (type == "qwen3_5" || type == "qwen3_5_moe" || type == "qwen3_8" || type == "qwen3_8_moe" ||
+          type == "qwen3_vl" || type == "qwen3_vl_moe" || type == "qwen2_5_vl" || type == "qwen2_vl") &&
          vision != nullptr && vision->is_object();
 }
 

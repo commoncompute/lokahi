@@ -51,12 +51,38 @@ enum {
 @protocol MTLCommandBuffer
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder;
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder;
+- (void)encodeWaitForEvent:(id)event value:(unsigned long long)value;
 - (void)commit;
 - (void)waitUntilCompleted;
 - (MTLCommandBufferStatus)status;
 - (NSError*)error;
 - (double)GPUStartTime;  // CFTimeInterval
 - (double)GPUEndTime;
+@end
+@protocol MTLSharedEvent
+@end
+@protocol MTLIOFileHandle
+@end
+typedef NSInteger MTLIOStatus;
+enum { MTLIOStatusComplete = 3 };
+@protocol MTLIOCommandBuffer
+- (void)loadBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset size:(NSUInteger)size
+      sourceHandle:(id<MTLIOFileHandle>)sourceHandle sourceHandleOffset:(NSUInteger)sourceHandleOffset;
+- (void)signalEvent:(id<MTLSharedEvent>)event value:(unsigned long long)value;
+- (void)commit;
+- (void)waitUntilCompleted;
+- (MTLIOStatus)status;
+@end
+typedef NSInteger MTLIOCommandQueueType;
+enum { MTLIOCommandQueueTypeConcurrent = 0 };
+typedef NSInteger MTLIOPriority;
+enum { MTLIOPriorityHigh = 0 };
+@interface MTLIOCommandQueueDescriptor : NSObject
+@property MTLIOCommandQueueType type;
+@property MTLIOPriority priority;
+@end
+@protocol MTLIOCommandQueue
+- (id<MTLIOCommandBuffer>)commandBuffer;
 @end
 @protocol MTLCommandQueue
 - (id<MTLCommandBuffer>)commandBuffer;
@@ -87,5 +113,8 @@ enum MTLMathMode { MTLMathModeSafe };
 - (BOOL)hasUnifiedMemory;
 - (BOOL)supportsFamily:(MTLGPUFamily)gpuFamily;
 - (NSString*)name;
+- (id<MTLIOCommandQueue>)newIOCommandQueueWithDescriptor:(MTLIOCommandQueueDescriptor*)descriptor error:(NSError**)error;
+- (id<MTLIOFileHandle>)newIOFileHandleWithURL:(NSURL*)url error:(NSError**)error;
+- (id<MTLSharedEvent>)newSharedEvent;
 @end
 id<MTLDevice> MTLCreateSystemDefaultDevice(void);

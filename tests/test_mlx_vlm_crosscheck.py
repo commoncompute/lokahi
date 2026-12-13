@@ -577,3 +577,192 @@ def test_qwen2_5_vl_transformers_5_layout_is_what_transformers_saves(tmp_path, f
     for key in ("model_type", "depth", "hidden_size", "num_heads", "in_channels", "patch_size", "spatial_merge_size",
                 "temporal_patch_size", "rope_parameters", "hidden_act", *vision_keys):
         assert nested["vision_config"][key] == saved["vision_config"][key], key
+
+
+@pytest.mark.parametrize("backend", os.environ.get("LOKAHI_TEST_BACKENDS", "cpu").split(","))
+@pytest.mark.parametrize("variant", ["ministral3", "mistral-small-3.2"])
+@pytest.mark.parametrize("kv_cache", ["auto", "paged-f16"])
+def test_native_mistral3_and_ministral3_match_mlx_lm(native_cli, tmp_path, backend, variant, kv_cache):
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten
+    from mlx_lm.models import mistral3
+
+    if variant == "ministral3":
+        text = dict(
+            model_type="ministral3",
+            vocab_size=128,
+            hidden_size=256,
+            head_dim=64,
+            intermediate_size=128,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            rms_norm_eps=1e-5,
+            max_position_embeddings=262144,
+            tie_word_embeddings=True,
+            layer_types=["full_attention", "sliding_attention"],
+            sliding_window=3,
+            rope_parameters=dict(
+                rope_theta=100000000.0,
+                rope_type="yarn",
+                factor=8.0,
+                original_max_position_embeddings=4,
+                beta_fast=32.0,
+                beta_slow=1.0,
+                mscale=1.0,
+                mscale_all_dim=1.0,
+                llama_4_scaling_beta=0.25,
+            ),
+        )
+    else:
+        text = dict(
+            model_type="mistral",
+            vocab_size=128,
+            hidden_size=256,
+            head_dim=64,
+            intermediate_size=128,
+            num_hidden_layers=2,
+            num_attention_heads=4,
+            num_key_value_heads=2,
+            rms_norm_eps=1e-5,
+            rope_theta=1000000000.0,
+            tie_word_embeddings=False,
+        )
+    quantization = dict(group_size=64, bits=4, mode="affine")
+    config = {"model_type": "mistral3", "text_config": text, "eos_token_id": 2, "quantization": quantization}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    tokens = [2, 5, 9, 33, 100, 7, 13, 3, 11, 19]
+
+    with mx.stream(mx.cpu):
+        reference = mistral3.Model(mistral3.ModelArgs.from_dict({"model_type": "mistral3", "text_config": dict(text)}))
+        rng = np.random.default_rng(1774 if variant == "ministral3" else 1775)
+        weights = []
+        for name, value in tree_flatten(reference.parameters()):
+            values = rng.normal(0, 0.08, size=value.shape).astype(np.float32)
+            if value.ndim == 1:
+                values += 1.0
+            weights.append((name, mx.array(values, dtype=mx.bfloat16)))
+        reference.load_weights(weights, strict=True)
+        nn.quantize(reference, **quantization)
+        mx.save_safetensors(str(tmp_path / "model.safetensors"), dict(tree_flatten(reference.parameters())))
+        reference.update(_float32(reference.parameters()))
+        expected = np.array(reference(mx.array([tokens]))[0, 4:].astype(mx.float32))
+
+    result = tmp_path / "logits.f32"
+    stdout = subprocess.check_output([
+        str(native_cli), "logits", "--model", str(tmp_path), "--backend", backend, "--kv-cache", kv_cache,
+        "--tokens", ",".join(map(str, tokens)), "--prefill", "5", "--out", str(result),
+    ], text=True)
+    got = np.fromfile(result, np.float32).reshape(json.loads(stdout)["rows"], -1)
+    tolerance = 2e-3 if kv_cache == "paged-f16" and backend == "cpu" else (2e-4 if backend == "cpu" else 2e-2)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=tolerance * np.abs(expected).max())
+    np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))
+
+
+@pytest.mark.parametrize("backend", os.environ.get("LOKAHI_TEST_BACKENDS", "cpu").split(","))
+@pytest.mark.parametrize("kv_cache", ["auto", "paged-f16"])
+def test_native_phi3_longrope_matches_mlx_lm(native_cli, tmp_path, backend, kv_cache):
+    import mlx.core as mx
+    import mlx.nn as nn
+    from mlx.utils import tree_flatten
+    from mlx_lm.models import phi3
+
+    cfg = dict(
+        model_type="phi3",
+        vocab_size=128,
+        hidden_size=256,
+        intermediate_size=128,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        rms_norm_eps=1e-5,
+        rope_theta=10000.0,
+        partial_rotary_factor=0.75,
+        original_max_position_embeddings=4096,
+        max_position_embeddings=131072,
+        tie_word_embeddings=True,
+        eos_token_id=[126, 127],
+        rope_scaling=dict(
+            type="longrope",
+            long_factor=[round(1.0 + 0.15 * i, 4) for i in range(24)],
+            short_factor=[1.0] * 24,
+        ),
+    )
+    quantization = dict(group_size=64, bits=4, mode="affine")
+    (tmp_path / "config.json").write_text(json.dumps({**cfg, "quantization": quantization}))
+    tokens = [2, 5, 9, 33, 100, 7, 13, 3, 11]
+
+    with mx.stream(mx.cpu):
+        reference = phi3.Model(phi3.ModelArgs.from_dict(cfg))
+        rng = np.random.default_rng(4096)
+        weights = []
+        for name, value in tree_flatten(reference.parameters()):
+            values = rng.normal(0, 0.08, size=value.shape).astype(np.float32)
+            if value.ndim == 1:
+                values += 1.0
+            weights.append((name, mx.array(values, dtype=mx.bfloat16)))
+        reference.load_weights(weights, strict=True)
+        nn.quantize(reference, **quantization)
+        mx.save_safetensors(str(tmp_path / "model.safetensors"), dict(tree_flatten(reference.parameters())))
+        reference.update(_float32(reference.parameters()))
+        expected = np.array(reference(mx.array([tokens]))[0, 3:].astype(mx.float32))
+
+    result = tmp_path / "logits.f32"
+    stdout = subprocess.check_output([
+        str(native_cli), "logits", "--model", str(tmp_path), "--backend", backend, "--kv-cache", kv_cache,
+        "--tokens", ",".join(map(str, tokens)), "--prefill", "4", "--out", str(result),
+    ], text=True)
+    got = np.fromfile(result, np.float32).reshape(json.loads(stdout)["rows"], -1)
+    tolerance = 2e-3 if kv_cache == "paged-f16" and backend == "cpu" else (2e-4 if backend == "cpu" else 2e-2)
+    np.testing.assert_allclose(got, expected, rtol=0, atol=tolerance * np.abs(expected).max())
+    np.testing.assert_array_equal(got.argmax(axis=1), expected.argmax(axis=1))
+
+
+@pytest.mark.parametrize("backend", os.environ.get("LOKAHI_TEST_BACKENDS", "cpu").split(","))
+@pytest.mark.parametrize("alias,target", [("qwen3_8", "qwen3_5"), ("qwen3_8_moe", "qwen3_5_moe")])
+def test_native_qwen3_8_alias_matches_qwen3_5(native_cli, tmp_path, backend, alias, target):
+    from lokahi.fixtures import TinyQwen35Spec, write_tiny_qwen35
+
+    spec = TinyQwen35Spec(model_type=target, hidden_size=256, head_dim=64, linear_key_head_dim=64,
+                          linear_value_head_dim=64, group_size=64, seed=8)
+    ref_dir = write_tiny_qwen35(tmp_path / "ref", spec)
+    alias_dir = write_tiny_qwen35(tmp_path / "alias", spec)
+    cfg = json.loads((alias_dir / "config.json").read_text())
+    cfg["model_type"] = alias
+    if "text_config" in cfg:
+        cfg["text_config"]["model_type"] = f"{alias}_text"
+    (alias_dir / "config.json").write_text(json.dumps(cfg))
+
+    tokens = "2,5,9,33,100,7,3"
+    out_ref, out_alias = tmp_path / "ref.f32", tmp_path / "alias.f32"
+    subprocess.check_output([str(native_cli), "logits", "--model", str(ref_dir), "--backend", backend,
+                             "--tokens", tokens, "--prefill", "4", "--out", str(out_ref)], text=True)
+    info = json.loads(subprocess.check_output([str(native_cli), "info", "--model", str(alias_dir),
+                                               "--backend", backend], text=True))
+    assert info["architecture"] == target
+    subprocess.check_output([str(native_cli), "logits", "--model", str(alias_dir), "--backend", backend,
+                             "--tokens", tokens, "--prefill", "4", "--out", str(out_alias)], text=True)
+    np.testing.assert_array_equal(np.fromfile(out_alias, np.float32), np.fromfile(out_ref, np.float32))
+
+
+def test_mistral3_and_phi3_fail_closed_on_unsupported_variants(native_cli, tmp_path):
+    bad_mistral = tmp_path / "mistral4"
+    bad_mistral.mkdir()
+    (bad_mistral / "config.json").write_text(json.dumps({
+        "model_type": "mistral3",
+        "text_config": {"model_type": "mistral4", "vocab_size": 128, "hidden_size": 256,
+                        "intermediate_size": 128, "num_hidden_layers": 1, "num_attention_heads": 4},
+    }))
+    res = subprocess.run([str(native_cli), "info", "--model", str(bad_mistral)], capture_output=True, text=True)
+    assert res.returncode != 0 and "unsupported architecture 'mistral4'" in res.stderr
+
+    bad_phi = tmp_path / "bad_phi"
+    bad_phi.mkdir()
+    (bad_phi / "config.json").write_text(json.dumps({
+        "model_type": "phi3", "vocab_size": 128, "hidden_size": 256, "intermediate_size": 128,
+        "num_hidden_layers": 1, "num_attention_heads": 4, "partial_rotary_factor": 0.75,
+        "rope_scaling": {"type": "longrope", "long_factor": [1.0, 2.0]},
+    }))
+    res2 = subprocess.run([str(native_cli), "info", "--model", str(bad_phi)], capture_output=True, text=True)
+    assert res2.returncode != 0 and "long_factor must have 24 entries" in res2.stderr

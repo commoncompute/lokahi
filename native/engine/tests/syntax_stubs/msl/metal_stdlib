@@ -25,6 +25,7 @@ struct half2 {
   half2(half a, half b) : x(a), y(b) {}
 };
 struct bool2 { bool x, y; };
+struct bool4 { bool x, y, z, w; };
 struct float2 {
   float x, y;
   float2() = default;
@@ -52,6 +53,22 @@ struct float4 {
   explicit float4(float v) : x(v), y(v), z(v), w(v) {}
   float4(float a, float b, float c, float d) : x(a), y(b), z(c), w(d) {}
   float operator[](int i) const { return i == 0 ? x : i == 1 ? y : i == 2 ? z : w; }
+  float4 operator-() const { return float4(-x, -y, -z, -w); }
+  bool4 operator>(float4 o) const { return {x > o.x, y > o.y, z > o.z, w > o.w}; }
+  bool4 operator!=(float v) const { return {x != v, y != v, z != v, w != v}; }
+  float4 operator+(float v) const { return float4(x + v, y + v, z + v, w + v); }
+  float4 operator-(float v) const { return float4(x - v, y - v, z - v, w - v); }
+  float4 operator/(float v) const { return float4(x / v, y / v, z / v, w / v); }
+  float4 operator*(float v) const { return float4(x * v, y * v, z * v, w * v); }
+  float4& operator*=(float v) { x *= v; y *= v; z *= v; w *= v; return *this; }
+  float4& operator+=(float4 o) { x += o.x; y += o.y; z += o.z; w += o.w; return *this; }
+  float4& operator-=(float4 o) { x -= o.x; y -= o.y; z -= o.z; w -= o.w; return *this; }
+  float4& operator*=(float4 o) { x *= o.x; y *= o.y; z *= o.z; w *= o.w; return *this; }
+  float4 operator+(float4 o) const { return float4(x + o.x, y + o.y, z + o.z, w + o.w); }
+  float4 operator-(float4 o) const { return float4(x - o.x, y - o.y, z - o.z, w - o.w); }
+  float4 operator*(float4 o) const { return float4(x * o.x, y * o.y, z * o.z, w * o.w); }
+  float4 operator/(float4 o) const { return float4(x / o.x, y / o.y, z / o.z, w / o.w); }
+  friend float4 operator*(float v, float4 o) { return float4(v * o.x, v * o.y, v * o.z, v * o.w); }
 };
 template <typename T, int N> struct vec {
   T v[N];
@@ -107,8 +124,15 @@ template <typename T> T min(T a, T b) { return a < b ? a : b; }
 inline float2 min(float2 a, float2 b) { return {min(a.x, b.x), min(a.y, b.y)}; }
 inline float2 max(float2 a, float2 b) { return {max(a.x, b.x), max(a.y, b.y)}; }
 inline float2 select(float2 a, float2 b, bool2 mask) { return {mask.x ? b.x : a.x, mask.y ? b.y : a.y}; }
+inline float4 min(float4 a, float4 b) { return float4(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z), min(a.w, b.w)); }
+inline float4 max(float4 a, float4 b) { return float4(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z), max(a.w, b.w)); }
+inline float4 select(float4 a, float4 b, bool4 m) { return float4(m.x ? b.x : a.x, m.y ? b.y : a.y, m.z ? b.z : a.z, m.w ? b.w : a.w); }
+inline bool any(bool2 m) { return m.x || m.y; }
+inline bool any(bool4 m) { return m.x || m.y || m.z || m.w; }
 template <typename T> T clamp(T v, T lo, T hi) { return v < lo ? lo : v > hi ? hi : v; }
+using ::floor;
 namespace fast {
+inline float4 exp2(float4 v) { return float4(std::exp2(v.x), std::exp2(v.y), std::exp2(v.z), std::exp2(v.w)); }
 inline float2 exp2(float2 v) { return {std::exp2(v.x), std::exp2(v.y)}; }
 inline float exp2(float v) { return std::exp2(v); }
 }  // namespace fast
@@ -116,6 +140,7 @@ namespace precise {
 inline float fma(float a, float b, float c) { return std::fma(a, b, c); }
 inline float rsqrt(float v) { return 1.0f / std::sqrt(v); }
 inline float sqrt(float v) { return std::sqrt(v); }
+inline float4 tanh(float4 v) { return float4(std::tanh(v.x), std::tanh(v.y), std::tanh(v.z), std::tanh(v.w)); }
 inline float2 tanh(float2 v) { return {std::tanh(v.x), std::tanh(v.y)}; }
 inline float tanh(float v) { return std::tanh(v); }
 inline float cos(float v) { return std::cos(v); }

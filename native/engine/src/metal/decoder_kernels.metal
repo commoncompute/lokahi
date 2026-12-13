@@ -2396,6 +2396,9 @@ struct RopeParams {
   int paged_stride;
   int paged_base;
   int even_odd;
+  float rope_mscale;
+  float llama4_beta;
+  float llama4_orig_max;
 };
 
 // A token's (temporal, row, column) RoPE positions.
@@ -2412,12 +2415,12 @@ inline float rope_angle(int k, RopePos pos, int mrope, const device int* axes, c
 // Classic partial RoPE for value j of a normed head in `head`: rotate-half
 // within the first 2 * rh dimensions; the rest pass through.
 inline float rotate_partial(threadgroup const float* head, int j, int rh, RopePos pos, int mrope,
-                            const device int* axes, const device float* inv_freq) {
+                            const device int* axes, const device float* inv_freq, float mscale) {
   if (j >= 2 * rh) return head[j];
   const int k = j < rh ? j : j - rh;
   const float angle = rope_angle(k, pos, mrope, axes, inv_freq);
-  const float cs = precise::cos(angle);
-  const float sn = precise::sin(angle);
+  const float cs = precise::cos(angle) * mscale;
+  const float sn = precise::sin(angle) * mscale;
   return j < rh ? head[j] * cs - head[j + rh] * sn : head[j] * cs + head[j - rh] * sn;
 }
 
@@ -2486,18 +2489,24 @@ template <typename KV, bool PAGED = false>
   float ra, rb;
   if (p.rotary == p.head_dim) {
     const float angle = rope_angle(i, rpos, p.mrope, rope_axes, inv_freq);
-    const float cs = precise::cos(angle);
-    const float sn = precise::sin(angle);
+    const float mscale = inv_freq[i] != 0.0f ? p.rope_mscale : 1.0f;
+    const float cs = precise::cos(angle) * mscale;
+    const float sn = precise::sin(angle) * mscale;
     ra = na * cs - nb * sn;
     rb = nb * cs + na * sn;
   } else {  // Uniform across the threadgroup.
     normed[i] = na;
     normed[i + half_dim] = nb;
     threadgroup_barrier(mem_flags::mem_threadgroup);
-    ra = rotate_partial(normed, i, p.rotary / 2, rpos, p.mrope, rope_axes, inv_freq);
-    rb = rotate_partial(normed, i + half_dim, p.rotary / 2, rpos, p.mrope, rope_axes, inv_freq);
+    ra = rotate_partial(normed, i, p.rotary / 2, rpos, p.mrope, rope_axes, inv_freq, p.rope_mscale);
+    rb = rotate_partial(normed, i + half_dim, p.rotary / 2, rpos, p.mrope, rope_axes, inv_freq, p.rope_mscale);
   }
   if (is_q) {
+    if (p.llama4_beta != 0.0f) {
+      const float q_scale = 1.0f + p.llama4_beta * precise::log(1.0f + floor(float(rpos.t) / p.llama4_orig_max));
+      ra *= q_scale;
+      rb *= q_scale;
+    }
     device float* dst = q + (t * p.heads + head) * p.head_dim;
     dst[left] = ra;
     dst[right] = rb;

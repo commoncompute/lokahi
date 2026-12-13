@@ -916,7 +916,8 @@ def test_llama3_scaling_changes_the_fixture_output():
 @pytest.mark.parametrize(
     ("change", "message"),
     [
-        ({"model_type": "phi3"}, "unsupported architecture 'phi3'"),
+        ({"model_type": "inkling2_loop"}, "unsupported architecture 'inkling2_loop'"),
+        ({"model_type": "phi3"}, "missing tensor model.layers.0.self_attn.qkv_proj.weight"),
         ({"attention_bias": True}, "attention_bias is not supported"),
         ({"mlp_bias": True}, "mlp_bias is not supported"),
         ({"hidden_act": "gelu"}, "unsupported activation gelu"),

@@ -4,7 +4,11 @@
 #include <stddef.h>
 typedef unsigned long NSUInteger;
 typedef long NSInteger;
+#if defined(__OBJC_BOOL_IS_BOOL) && __OBJC_BOOL_IS_BOOL
+typedef bool BOOL;
+#else
 typedef signed char BOOL;
+#endif
 #define nil nullptr
 @interface NSObject
 + (instancetype)new;
@@ -13,6 +17,9 @@ typedef signed char BOOL;
 + (instancetype)stringWithUTF8String:(const char*)s;
 - (const char*)UTF8String;
 - (NSString*)stringByAppendingString:(NSString*)s;
+@end
+@interface NSURL : NSObject
++ (instancetype)fileURLWithPath:(NSString*)path;
 @end
 @interface NSError : NSObject
 - (NSString*)localizedDescription;

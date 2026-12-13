@@ -1,4 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+  set(CMAKE_OSX_DEPLOYMENT_TARGET "14.0" CACHE STRING "Minimum macOS deployment target")
+endif()
 project(lokahi_engine LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)

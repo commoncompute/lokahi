@@ -53,8 +53,8 @@ bool is_muse_glimmer(const Json& raw) {
 
 bool is_llama_family(const Json& raw) {
   const std::string type = model_type(raw);
-  return type == "llama" || type == "mistral" || type == "qwen2" || type == "qwen3" || type == "qwen3_moe" ||
-         type == "gpt_oss" || type == "glm4_moe";
+  return type == "llama" || type == "mistral" || type == "mistral3" || type == "ministral3" || type == "phi3" ||
+         type == "qwen2" || type == "qwen3" || type == "qwen3_moe" || type == "gpt_oss" || type == "glm4_moe";
 }
 
 // DeepSeek V2 and V3; Kimi K2, Moonlight and GLM-4.7-Flash (glm4_moe_lite)
@@ -117,11 +117,12 @@ std::vector<int> interleaved_mrope_axes(const Json& rope, const std::string& arc
   return axes;
 }
 
-// Qwen3.5 (dense and MoE: the text models of the multimodal checkpoints) and
-// Qwen3-Next.
+// Qwen3.5 / Qwen3.8 (dense and MoE: the text models of the multimodal
+// checkpoints) and Qwen3-Next.
 bool is_qwen3_5(const Json& raw) {
   const std::string type = model_type(raw);
   return type == "qwen3_5" || type == "qwen3_5_text" || type == "qwen3_5_moe" || type == "qwen3_5_moe_text" ||
+         type == "qwen3_8" || type == "qwen3_8_text" || type == "qwen3_8_moe" || type == "qwen3_8_moe_text" ||
          type == "qwen3_next";
 }
 
@@ -499,8 +500,9 @@ double parse_yarn(const Json& cfg, const Json& scaling, RopeScaling& y) {
   y.truncate = truncate == nullptr || !truncate->is_bool() || truncate->as_bool();
   const double attention = scaling.number_or("attention_factor", 0.0);
   if (attention != 0.0) return attention;
-  const double m = scaling.number_or("mscale", 0.0), all = scaling.number_or("mscale_all_dim", 0.0);
-  return m != 0.0 && all != 0.0 ? yarn_mscale(y.factor, m) / yarn_mscale(y.factor, all) : yarn_mscale(y.factor, 1.0);
+  const double m = scaling.number_or("mscale", 1.0), all = scaling.number_or("mscale_all_dim", 0.0);
+  return m != 0.0 ? yarn_mscale(y.factor, m) / (all != 0.0 ? yarn_mscale(y.factor, all) : 1.0)
+                  : yarn_mscale(y.factor, 1.0);
 }
 
 // Llama 3.x, Mistral, Qwen 2/2.5, Qwen 3, Qwen 3 MoE and GPT-OSS: pre-norm
@@ -513,9 +515,10 @@ double parse_yarn(const Json& cfg, const Json& scaling, RopeScaling& y) {
 // norms, classic partial RoPE, leading dense layers, and a grouped sigmoid
 // router over routed experts plus a shared expert. Options these checkpoints
 // do not use fail closed.
-DecoderConfig llama_family_config(const Json& cfg, const std::string& family = "", bool mrope = false) {
+DecoderConfig llama_family_config(const Json& raw, const std::string& family = "", bool mrope = false) {
+  const Json& cfg = text_config(raw);
   DecoderConfig c;
-  c.architecture = family.empty() ? model_type(cfg) : family;
+  c.architecture = family.empty() ? model_type(raw) : family;
   const std::string& arch = c.architecture;
   c.vocab_size = static_cast<int>(cfg.at("vocab_size").as_int());
   c.hidden_size = static_cast<int>(cfg.at("hidden_size").as_int());
@@ -526,13 +529,22 @@ DecoderConfig llama_family_config(const Json& cfg, const std::string& family = "
   const Json* head_dim = cfg.find("head_dim");
   c.head_dim = head_dim != nullptr && head_dim->is_number() ? static_cast<int>(head_dim->as_int())
                                                              : c.hidden_size / c.num_heads;
+  LK_CHECK(arch != "phi3" || (c.hidden_size % c.num_heads == 0 && c.head_dim == c.hidden_size / c.num_heads),
+           arch + ": head_dim must be hidden_size / num_attention_heads");
   c.rms_norm_eps = static_cast<float>(cfg.number_or("rms_norm_eps", 1e-6));
   c.qk_norm = arch == "qwen3" || arch == "qwen3_moe" || (arch == "glm4_moe" && flag(cfg, "use_qk_norm"));
   c.qkv_bias = arch == "qwen2" || arch == "gpt_oss" || (arch == "glm4_moe" && flag(cfg, "attention_bias"));
   c.o_bias = arch == "gpt_oss";
   c.attention_sinks = arch == "gpt_oss";
   c.attn_scale = 1.0f / std::sqrt(static_cast<float>(c.head_dim));
-  c.rope_theta = static_cast<float>(cfg.number_or("rope_theta", 1e4));
+  const Json* rope_scaling = cfg.find("rope_scaling");
+  const Json* rope_params = cfg.find("rope_parameters");
+  const Json* scaling = rope_scaling != nullptr && rope_scaling->is_object() ? rope_scaling
+                        : rope_params != nullptr && rope_params->is_object() ? rope_params
+                                                                             : nullptr;
+  c.rope_theta = static_cast<float>(
+      scaling != nullptr ? scaling->number_or("rope_theta", cfg.number_or("rope_theta", 1e4))
+                         : cfg.number_or("rope_theta", 1e4));
 
   const std::string activation = cfg.string_or("hidden_act", "silu");
   LK_CHECK(activation == "silu", arch + ": unsupported activation " + activation);
@@ -540,15 +552,19 @@ DecoderConfig llama_family_config(const Json& cfg, const std::string& family = "
   LK_CHECK(arch == "gpt_oss" || arch == "glm4_moe" || !flag(cfg, "attention_bias"),
            arch + ": attention_bias is not supported");
   LK_CHECK(!flag(cfg, "mlp_bias"), arch + ": mlp_bias is not supported");
-  const double rotary = cfg.number_or("partial_rotary_factor", 1.0);
-  LK_CHECK(rotary == 1.0 || arch == "glm4_moe", arch + ": partial_rotary_factor is not supported");
+  LK_CHECK(!flag(cfg, "rope_traditional"), arch + ": rope_traditional is not supported");
+  const double rotary =
+      scaling != nullptr ? scaling->number_or("partial_rotary_factor", cfg.number_or("partial_rotary_factor", 1.0))
+                         : cfg.number_or("partial_rotary_factor", 1.0);
+  LK_CHECK(rotary == 1.0 || arch == "glm4_moe" || arch == "phi3",
+           arch + ": partial_rotary_factor is not supported");
   if (rotary != 1.0) {
     c.rotary_dim = static_cast<int>(c.head_dim * rotary);
     LK_CHECK(c.rotary_dim > 0 && c.rotary_dim <= c.head_dim && c.rotary_dim % 2 == 0,
              arch + ": partial_rotary_factor must rotate an even number of dimensions");
   }
 
-  if (const Json* scaling = cfg.find("rope_scaling"); scaling != nullptr && scaling->is_object()) {
+  if (scaling != nullptr) {
     const std::string kind = scaling->string_or("rope_type", scaling->string_or("type", "default"));
     if (kind == "llama3") {
       c.rope_scaling.kind = RopeScaling::Kind::Llama3;
@@ -567,22 +583,72 @@ DecoderConfig llama_family_config(const Json& cfg, const std::string& family = "
       // square.
       const double attention = parse_yarn(cfg, *scaling, c.rope_scaling);
       c.attn_scale *= static_cast<float>(attention * attention);
+    } else if (kind == "longrope" || kind == "su") {
+      LK_CHECK(arch == "phi3", arch + ": rope_scaling type '" + kind + "' is not supported");
+      c.rope_scaling.kind = RopeScaling::Kind::LongRope;
+      const int rotated_dims = c.rotary_dim > 0 ? c.rotary_dim : c.head_dim;
+      const size_t pairs = static_cast<size_t>(rotated_dims / 2);
+      const Json& lf = scaling->at("long_factor");
+      if (lf.is_number()) {
+        const double v = lf.as_number();
+        LK_CHECK(v > 0.0, arch + ": long_factor must be positive");
+        c.rope_scaling.long_factor.assign(pairs, v);
+      } else {
+        LK_CHECK(lf.is_array() && lf.as_array().size() == pairs,
+                 arch + ": long_factor must have " + std::to_string(pairs) + " entries");
+        c.rope_scaling.long_factor.reserve(pairs);
+        for (const Json& item : lf.as_array()) {
+          const double v = item.as_number();
+          LK_CHECK(v > 0.0, arch + ": long_factor entries must be positive");
+          c.rope_scaling.long_factor.push_back(v);
+        }
+      }
+      const double orig_max = scaling->number_or("original_max_position_embeddings",
+                                                 cfg.number_or("original_max_position_embeddings", 4096.0));
+      const double max_pos = cfg.number_or("max_position_embeddings", 131072.0);
+      LK_CHECK(orig_max > 1.0 && max_pos > 0.0, arch + ": invalid longrope position limits");
+      const double factor = max_pos / orig_max;
+      const double default_mscale = factor <= 1.0 ? 1.0 : std::sqrt(1.0 + std::log(factor) / std::log(orig_max));
+      const double long_mscale = scaling->number_or("long_mscale", 0.0);
+      c.rope_mscale = static_cast<float>(long_mscale != 0.0 ? long_mscale : default_mscale);
     } else {
       // Qwen2.5-VL's {"type": "mrope"} names its M-RoPE sections, which the
       // caller reads; it scales nothing.
       LK_CHECK(kind == "default" || (mrope && kind == "mrope"),
                arch + ": rope_scaling type '" + kind + "' is not supported");
     }
+
+    const double llama4_beta = scaling->number_or("llama_4_scaling_beta", 0.0);
+    if (llama4_beta != 0.0) {
+      LK_CHECK(arch == "ministral3" || arch == "mistral3" || arch == "mistral",
+               arch + ": llama_4_scaling_beta is not supported");
+      const double orig_max =
+          scaling->number_or("original_max_position_embeddings", cfg.number_or("original_max_position_embeddings", 0.0));
+      LK_CHECK(orig_max > 0.0, arch + ": llama_4_scaling_beta requires original_max_position_embeddings");
+      c.llama4_scaling_beta = static_cast<float>(llama4_beta);
+      c.llama4_orig_max_pos = static_cast<float>(orig_max);
+    }
   }
 
-  // Mistral applies its window to every layer; Qwen's optional per-layer
-  // windows (use_sliding_window) are not supported.
+  // Mistral applies its window to every layer (or by layer_types in Ministral 3);
+  // Qwen's optional per-layer windows (use_sliding_window) are not supported.
   LK_CHECK(!flag(cfg, "use_sliding_window"), arch + ": use_sliding_window is not supported");
+  const bool is_mistral = arch == "mistral" || arch == "mistral3" || arch == "ministral3";
   const Json* window = cfg.find("sliding_window");
-  const bool sliding = arch == "mistral" && window != nullptr && window->is_number();
-  if (sliding) c.sliding_window = static_cast<int>(window->as_int());
-  c.layer_is_sliding.assign(static_cast<size_t>(c.num_layers), sliding);
-  c.eos_token_ids = eos_ids(cfg, cfg);
+  if (is_mistral && window != nullptr && window->is_number()) {
+    c.sliding_window = static_cast<int>(window->as_int());
+  }
+  if (const Json* types = cfg.find("layer_types"); is_mistral && types != nullptr && types->is_array()) {
+    for (const Json& kind : types->as_array()) {
+      LK_CHECK(kind.is_string() && (kind.as_string() == "full_attention" || kind.as_string() == "sliding_attention"),
+               arch + ": unsupported layer_types entry");
+      c.layer_is_sliding.push_back(kind.as_string() == "sliding_attention");
+    }
+  } else {
+    const bool sliding = (arch == "mistral" || arch == "mistral3") && c.sliding_window > 0;
+    c.layer_is_sliding.assign(static_cast<size_t>(c.num_layers), sliding);
+  }
+  c.eos_token_ids = eos_ids(raw, cfg);
 
   if (arch == "glm4_moe") {
     LK_CHECK(cfg.string_or("scoring_func", "sigmoid") == "sigmoid", arch + ": only sigmoid routing is supported");
@@ -783,7 +849,8 @@ DecoderConfig qwen3_5_config(const Json& raw) {
   DecoderConfig c;
   const std::string type = model_type(raw);
   const bool next = type == "qwen3_next";
-  const bool moe = type == "qwen3_5_moe" || type == "qwen3_5_moe_text";
+  const bool moe =
+      type == "qwen3_5_moe" || type == "qwen3_5_moe_text" || type == "qwen3_8_moe" || type == "qwen3_8_moe_text";
   c.architecture = next ? "qwen3_next" : moe ? "qwen3_5_moe" : "qwen3_5";
   const std::string& arch = c.architecture;
   c.vocab_size = static_cast<int>(cfg.at("vocab_size").as_int());
@@ -982,9 +1049,10 @@ bool is_supported_decoder(const Json& raw) {
 DecoderConfig DecoderConfig::from_json(const Json& raw) {
   LK_CHECK(is_supported_decoder(raw),
            "unsupported architecture '" + model_type(raw) +
-               "'; this build supports gemma3, gemma4, llama, mistral, qwen2, qwen3, qwen3_moe, gpt_oss, glm4_moe, "
-               "glm4_moe_lite, deepseek_v2, deepseek_v3, qwen3_5, qwen3_5_moe, qwen3_next, qwen3_vl, qwen3_vl_moe, "
-               "qwen2_5_vl, qwen2_vl, glm_ocr and muse_glimmer text models");
+               "'; this build supports gemma3, gemma4, llama, mistral, mistral3, ministral3, phi3, qwen2, qwen3, "
+               "qwen3_moe, gpt_oss, glm4_moe, glm4_moe_lite, deepseek_v2, deepseek_v3, qwen3_5, qwen3_5_moe, "
+               "qwen3_8, qwen3_8_moe, qwen3_next, qwen3_vl, qwen3_vl_moe, qwen2_5_vl, qwen2_vl, glm_ocr and "
+               "muse_glimmer text models");
   DecoderConfig c = is_gemma3(raw)       ? gemma3_config(raw)
                     : is_gemma4(raw)     ? gemma4_config(raw)
                     : is_deepseek(raw)   ? deepseek_config(raw)
@@ -1055,6 +1123,9 @@ std::vector<double> DecoderConfig::rope_inv_freq(bool sliding) const {
     double f = 1.0 / std::pow(base, static_cast<double>(2 * i) / dims);
     if (scaling.kind == RopeScaling::Kind::Linear) {
       f /= scaling.factor;
+    } else if (scaling.kind == RopeScaling::Kind::LongRope) {
+      LK_CHECK(i < scaling.long_factor.size(), architecture + ": long_factor length mismatch");
+      f /= scaling.long_factor[i];
     } else if (scaling.kind == RopeScaling::Kind::Llama3) {
       // Hugging Face's _compute_llama3_parameters: long wavelengths are
       // divided by the factor, short ones kept, and the band between them
@@ -1354,13 +1425,25 @@ DecoderLayer bind_layer(const DecoderWeights& w, const std::string& base, int i,
     load_vector(ck, p + base + ".self_attn.sinks", c.num_heads, layer.sinks.data());
   }
   if (!c.mla() && !c.is_linear(i)) {
-    layer.q_proj = linear(base + ".self_attn.q_proj");
-    if (own_kv) {
-      layer.k_proj = linear(base + ".self_attn.k_proj");
-      if (!c.k_eq_v(i)) layer.v_proj = linear(base + ".self_attn.v_proj");
-      LK_CHECK(layer.k_proj.rows == kv_out && layer.k_proj.cols == c.hidden_size &&
-                   (c.k_eq_v(i) || (layer.v_proj.rows == kv_out && layer.v_proj.cols == c.hidden_size)),
-               base + ": k/v shape");
+    if (arch == "phi3") {
+      const std::string fused = base + ".self_attn.qkv_proj";
+      LK_CHECK(!ck.contains(p + fused + ".bias"), fused + ": unexpected bias for " + arch);
+      const Linear qkv = linear(fused);
+      LK_CHECK(qkv.rows == q_out + 2 * kv_out && qkv.cols == c.hidden_size, fused + ": shape mismatch");
+      layer.q_proj = row_slice(qkv, 0, q_out);
+      if (own_kv) {
+        layer.k_proj = row_slice(qkv, q_out, kv_out);
+        if (!c.k_eq_v(i)) layer.v_proj = row_slice(qkv, q_out + kv_out, kv_out);
+      }
+    } else {
+      layer.q_proj = linear(base + ".self_attn.q_proj");
+      if (own_kv) {
+        layer.k_proj = linear(base + ".self_attn.k_proj");
+        if (!c.k_eq_v(i)) layer.v_proj = linear(base + ".self_attn.v_proj");
+        LK_CHECK(layer.k_proj.rows == kv_out && layer.k_proj.cols == c.hidden_size &&
+                     (c.k_eq_v(i) || (layer.v_proj.rows == kv_out && layer.v_proj.cols == c.hidden_size)),
+                 base + ": k/v shape");
+      }
     }
     layer.o_proj = linear(base + ".self_attn.o_proj");
     // With an output gate in q_proj, each head's query rows are followed by its gate's.
@@ -1385,7 +1468,7 @@ DecoderLayer bind_layer(const DecoderWeights& w, const std::string& base, int i,
     load_vector(ck, p + base + ".router.per_expert_scale", c.num_experts, layer.per_expert_scale.data());
   }
   if (!c.is_moe(i) || c.experts_beside_mlp) {
-    if (arch == "glm_ocr") {
+    if (arch == "glm_ocr" || arch == "phi3") {
       const std::string fused = base + ".mlp.gate_up_proj";
       LK_CHECK(!ck.contains(p + fused + ".bias"), fused + ": unexpected bias");
       const Linear gate_up = linear(fused);
@@ -1432,7 +1515,8 @@ void bind_mtp(DecoderWeights& w, const std::string& draft_model, bool mlx_layout
   if (!draft_model.empty()) {
     const Json config = Json::parse(read_text_file(draft_model + "/config.json"));
     const std::string type = config.string_or("model_type", "");
-    LK_CHECK(type == "qwen3_5_mtp", draft_model + ": expected a qwen3_5_mtp drafter, not '" + type + "'");
+    LK_CHECK(type == "qwen3_5_mtp" || type == "qwen3_8_mtp",
+             draft_model + ": expected a qwen3_5_mtp drafter, not '" + type + "'");
     // A drafter carries its target's text config; the head must fit the decoder.
     const Json& target = text_config(w.raw_config);
     const Json& drafter = text_config(config);
@@ -1554,6 +1638,7 @@ std::shared_ptr<DecoderWeights> DecoderWeights::load(const std::string& director
   } else {
     const Json& cfg = text_config(w->raw_config);
     const Json* tie = cfg.find("tie_word_embeddings");
+    if (tie == nullptr) tie = w->raw_config.find("tie_word_embeddings");
     LK_CHECK(tie == nullptr || !tie->is_bool() || tie->as_bool(),
              arch + ": tie_word_embeddings is false but the checkpoint has no lm_head");
     w->lm_head = w->embed;
@@ -2402,8 +2487,8 @@ class DecoderCpu final : public Model {
       if (f == 0.0) continue;
       const int axis = static_cast<size_t>(i) < axes.size() ? axes[static_cast<size_t>(i)] : 0;
       const double angle = static_cast<double>(pos[static_cast<size_t>(axis)]) * f;
-      const float cs = static_cast<float>(std::cos(angle));
-      const float sn = static_cast<float>(std::sin(angle));
+      const float cs = static_cast<float>(std::cos(angle)) * c_.rope_mscale;
+      const float sn = static_cast<float>(std::sin(angle)) * c_.rope_mscale;
       const int left = c_.rope_even_odd ? 2 * i : i;
       const int right = c_.rope_even_odd ? left + 1 : i + half;
       const float a = vec[left], b = vec[right];
@@ -2742,10 +2827,19 @@ class DecoderCpu final : public Model {
         for (int t = 0; t < n; ++t) {
           const std::array<int, 3> pos = rope_position(start + t);
           if (t >= n - query_rows) {
+            const float q_scale =
+                c_.llama4_scaling_beta != 0.0f
+                    ? static_cast<float>(
+                          1.0 + c_.llama4_scaling_beta *
+                                    std::log(1.0 + std::floor(static_cast<double>(pos[0]) / c_.llama4_orig_max_pos)))
+                    : 1.0f;
             for (int hh = 0; hh < H; ++hh) {
               float* qv = q_.data() + (static_cast<size_t>(t) * H + hh) * D;
               if (c_.qk_norm) norm(qv, L.q_norm, D, qv);
               apply_rope(qv, rotated, pos, inv_freq);
+              if (q_scale != 1.0f) {
+                for (int d = 0; d < D; ++d) qv[d] *= q_scale;
+              }
             }
           }
           if (!own_kv) continue;
