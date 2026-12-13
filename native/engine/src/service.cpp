@@ -1034,7 +1034,7 @@ struct Service::Impl {
 
   void end(Slot& slot, Outcome out) {
     slot.r->model->model->select_sequence(slot.sequence);
-    if (out.status == "completed" && !r.start.image) {
+    if (out.status == "completed" && !slot.r->start.image) {
       try {
         park_completed_turn(*slot.r, *slot.r->model->model, slot.tokens);
       } catch (...) {
