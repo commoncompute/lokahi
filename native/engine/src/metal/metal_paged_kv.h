@@ -43,6 +43,11 @@ class MetalPagedKv {
   void stage(std::span<const int32_t> tokens);
   void accept(size_t count);
   void publish(std::span<const int32_t> tokens);
+  void publish_prefix(std::span<const int32_t> tokens);
+  size_t page_remaining(size_t position) const {
+    if (position < PagedKvCache::sink_tokens) return PagedKvCache::sink_tokens - position;
+    return PagedKvCache::page_tokens - seq_.partial_tokens();
+  }
 
   id<MTLBuffer> scratch() const { return scratch_; }
   size_t scratch_base() const { return partial_; }
@@ -108,6 +113,7 @@ class MetalPagedKv {
   id<MTLComputePipelineState> split_ = nil, combine_ = nil;
   id<MTLComputePipelineState> channel_word_split_ = nil;
   id<MTLComputePipelineState> fp16_split_ = nil, fp16_combine_ = nil;
+  std::array<id<MTLComputePipelineState>, 4> fp16_fast_{};              // width 64, 128, 256, 512.
   std::array<id<MTLComputePipelineState>, 3> packed_splits_{}, matrix_splits_{};
   std::array<id<MTLComputePipelineState>, 5> paired_splits_{};          // Indexed by width / 128, up to 512.
   std::array<id<MTLComputePipelineState>, 5> paired_prefill_splits_{};  // Safe-math paired prefill matching scalar split_.

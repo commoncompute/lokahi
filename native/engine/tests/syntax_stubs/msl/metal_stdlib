@@ -71,12 +71,15 @@ struct float4 {
   friend float4 operator*(float v, float4 o) { return float4(v * o.x, v * o.y, v * o.z, v * o.w); }
 };
 template <typename T, int N> struct vec {
+  T x, y, z, w;
   T v[N];
   vec() = default;
   explicit vec(T) {}
   explicit vec(float4) {}  // MSL converts between vector element types
   template <typename U> explicit vec(const vec<U, N>&) {}
   vec(T, T, T, T) {}
+  T operator[](int i) const { return v[i]; }
+  T& operator[](int i) { return v[i]; }
 };
 using half4 = vec<half, 4>;
 #define M_LOG2E_F 1.4426950408889634f

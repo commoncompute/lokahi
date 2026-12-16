@@ -1094,7 +1094,7 @@ class DecoderMetal final : public Model {
   std::vector<int32_t> generate(const std::vector<int32_t>& prompt, int max_new, const SamplingParams& sampling,
                                 bool stop_at_eos, GenerationTiming* timing, const TokenCallback& on_token,
                                 std::vector<float>* first_logits) override {
-    if (paged_ || weight_streaming_active()) {
+    if (weight_streaming_active()) {
       return Model::generate(prompt, max_new, sampling, stop_at_eos, timing, on_token, first_logits);
     }
     std::vector<int32_t> out;
@@ -1135,9 +1135,56 @@ class DecoderMetal final : public Model {
       InferenceVector<double> times = {first};
 
       const int base = position_;  // position of the first generated token
+      bool stopped = (stop_at_eos && is_eos(out[0])) || (on_token && !on_token(out[0]));
+      if (paged_) {
+        const int max_inflight = std::max(1, tuning_.inflight_steps);
+        int step = 1;
+        std::vector<int32_t> page_tokens;
+        page_tokens.reserve(PagedKvCache::page_tokens);
+        while (!stopped && static_cast<int>(out.size()) < max_new) {
+          const int remaining = max_new - static_cast<int>(out.size());
+          const int page_room = static_cast<int>(paged_->page_remaining(static_cast<size_t>(position_)));
+          const int window = std::max(
+              1, static_cast<int>(paged_->prefill_limit(
+                     static_cast<size_t>(position_), static_cast<size_t>(std::min({remaining, page_room, chunk_})))));
+          paged_->prepare(static_cast<size_t>(position_), static_cast<size_t>(window));
+          static_cast<int32_t*>([token_ contents])[0] = out.back();
+          std::deque<std::pair<id<MTLCommandBuffer>, int>> inflight;
+          int submitted = 0;
+          page_tokens.clear();
+          while (!stopped && static_cast<int>(page_tokens.size()) < window) {
+            while (submitted < window && static_cast<int>(inflight.size()) < max_inflight) {
+              id<MTLCommandBuffer> cb = encode_decode_step(position_ + submitted, step + submitted);
+              [cb commit];
+              inflight.emplace_back(cb, step + submitted);
+              ++submitted;
+            }
+            auto [cb, s] = inflight.front();
+            inflight.pop_front();
+            wait(cb);
+            page_tokens.push_back(out.back());
+            times.push_back(now_seconds());
+            out.push_back(history[s]);
+            if (stop_at_eos && is_eos(out.back())) stopped = true;
+            if (on_token && !on_token(out.back())) stopped = true;
+          }
+          for (auto& [cb, s] : inflight) wait(cb);
+          if (!inflight.empty()) mtp_on_ = false;
+          if (!page_tokens.empty()) {
+            paged_->publish_prefix(page_tokens);
+            position_ += static_cast<int>(page_tokens.size());
+          }
+          step += static_cast<int>(page_tokens.size());
+        }
+        if (timing) {
+          timing->prefill_seconds = first - start;
+          timing->decode_seconds = times.back() - first;
+          timing->token_times.assign(times.begin(), times.end());
+        }
+        return out;
+      }
       std::deque<std::pair<id<MTLCommandBuffer>, int>> inflight;
       int next_step = 1;
-      bool stopped = (stop_at_eos && is_eos(out[0])) || (on_token && !on_token(out[0]));
       while (!stopped && static_cast<int>(out.size()) < max_new) {
         while (next_step < max_new && static_cast<int>(inflight.size()) < tuning_.inflight_steps) {
           id<MTLCommandBuffer> cb = encode_decode_step(base + next_step - 1, next_step);
@@ -2785,7 +2832,7 @@ class DecoderMetal final : public Model {
                           c_.rotary_dim > 0 ? c_.rotary_dim : G.head_dim, rope_axes_ != nil ? 1 : 0, given ? 1 : 0,
                           rope_offset_, kv_only ? c_.num_heads : 0, batched_ ? 1 : 0,
                           paged_ ? static_cast<int>(paged_->row_half_elements()) : 0,
-                          paged_ ? static_cast<int>(paged_->scratch_base()) : 0,
+                          paged_ ? static_cast<int>(paged_->scratch_base()) + (start - position_) : 0,
                           c_.rope_even_odd ? 1 : 0,
                           c_.rope_mscale, c_.llama4_scaling_beta, c_.llama4_orig_max_pos},
           8);

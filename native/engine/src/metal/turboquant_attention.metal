@@ -801,6 +801,103 @@ LOKAHI_SPLIT(4, 3, "paged_attention_split_tq3_d4")
 LOKAHI_SPLIT(8, 3, "paged_attention_split_tq3_d8")
 #undef LOKAHI_SPLIT
 
+// Fast register-resident, vectorized FP16 paged attention (no rotated buffer,
+// Q cached once in registers, coalesced half2/half4 loads). When split.splits
+// == 1, writes normalized output directly to buffer(2) and skips combine.
+template <uint DPL>
+[[kernel]] void paged_fp16_fast(
+    const device float* query [[buffer(0)]], const device AttentionPage* pages [[buffer(1)]],
+    device float* out_or_sums [[buffer(2)]], device float2* moments [[buffer(3)]],
+    const device float* sinks [[buffer(4)]], constant SplitAttention& split [[buffer(5)]],
+    const device int* last_key [[buffer(9)]],
+    uint3 group [[threadgroup_position_in_grid]], uint lane [[thread_index_in_simdgroup]]) {
+  constant PageAttention& p = split.attention;
+  const uint split_id = group.z;
+  const uint item = group.y * p.heads + group.x;
+  const uint pos = p.query_pos + group.y;
+  const uint head = group.x / (p.heads / p.kv_heads);
+  const uint base = DPL * lane;
+  const device float* q = query + item * p.width + base;
+  float qr[DPL];
+  for (uint i = 0; i < DPL; ++i) qr[i] = q[i];
+  float sum[DPL];
+  for (uint i = 0; i < DPL; ++i) sum[i] = 0.0f;
+  float2 stats = float2(-INFINITY, 0.0f);
+  const uint first_visible = pos + 1 > p.window ? pos + 1 - p.window : 0;
+  const uint last = p.has_last_key != 0 ? uint(last_key[group.y]) : pos;
+  const uint begin = split.first_page + split_id * split.pages_per_split;
+  const uint end = min(split.page_end, begin + split.pages_per_split);
+  const uint kv_head_off = (p.value_alias != 0 ? 1u : 2u) * head * p.width;
+  const uint v_delta = p.value_alias != 0 ? 0u : p.width;
+  for (uint page = begin; page < end; ++page) {
+    const AttentionPage tile = pages[page];
+    const uint lo = max(tile.first, first_visible);
+    const uint hi = min(tile.first + tile.tokens, last + 1);
+    if (lo >= hi) continue;
+    const device half* half_page = reinterpret_cast<const device half*>(tile.data);
+    const uint stride = tile.compressed != 0 ? split.packed_stride / sizeof(half) : split.half_stride;
+    const uint offset = (tile.compressed != 0 ? split.packed_offset / sizeof(half) : split.half_offset) + kv_head_off + base;
+    const bool aligned_vec = (tile.compressed == 0) || ((offset & 3u) == 0 && (stride & 3u) == 0);
+    for (uint token = lo; token < hi; ++token) {
+      const device half* k = half_page + (token - tile.first) * size_t(stride) + offset;
+      const device half* v = k + v_delta;
+      float dot = 0.0f;
+      if (DPL == 2 && aligned_vec) {
+        const half2 kv = *reinterpret_cast<const device half2*>(k);
+        dot = qr[0] * float(kv.x) + qr[1] * float(kv.y);
+      } else if (DPL >= 4 && aligned_vec) {
+        for (uint g = 0; g < DPL; g += 4) {
+          const half4 kv = *reinterpret_cast<const device half4*>(k + g);
+          dot += qr[g] * float(kv.x) + qr[g + 1] * float(kv.y) +
+                 qr[g + 2] * float(kv.z) + qr[g + 3] * float(kv.w);
+        }
+      } else {
+        for (uint g = 0; g < DPL; ++g) dot += qr[g] * float(k[g]);
+      }
+      float s = simd_sum(dot) * p.scale;
+      if (p.cap > 0.0f) s = precise::tanh(s / p.cap) * p.cap;
+      const float2 step = paged_step(s, stats);
+      if (DPL == 2 && aligned_vec) {
+        const half2 vv = *reinterpret_cast<const device half2*>(v);
+        sum[0] = sum[0] * step.x + step.y * float(vv.x);
+        sum[1] = sum[1] * step.x + step.y * float(vv.y);
+      } else if (DPL >= 4 && aligned_vec) {
+        for (uint g = 0; g < DPL; g += 4) {
+          const half4 vv = *reinterpret_cast<const device half4*>(v + g);
+          sum[g]     = sum[g]     * step.x + step.y * float(vv.x);
+          sum[g + 1] = sum[g + 1] * step.x + step.y * float(vv.y);
+          sum[g + 2] = sum[g + 2] * step.x + step.y * float(vv.z);
+          sum[g + 3] = sum[g + 3] * step.x + step.y * float(vv.w);
+        }
+      } else {
+        for (uint g = 0; g < DPL; ++g) sum[g] = sum[g] * step.x + step.y * float(v[g]);
+      }
+    }
+  }
+  if (split_id == 0 && p.has_sinks != 0) {
+    const float2 step = paged_step(sinks[group.x], stats);
+    for (uint i = 0; i < DPL; ++i) sum[i] *= step.x;
+  }
+  if (split.splits == 1) {
+    device float* dst = out_or_sums + item * size_t(p.width) + base;
+    for (uint i = 0; i < DPL; ++i) dst[i] = sum[i] / stats.y;
+  } else {
+    const size_t first = item * size_t(split.value_vectors);
+    device float* dst = out_or_sums + (first + split_id) * p.width + base;
+    for (uint i = 0; i < DPL; ++i) dst[i] = sum[i];
+    if (lane == 0) moments[item * size_t(split.splits) + split_id] = stats;
+  }
+}
+
+#define LOKAHI_FP16_FAST(DPL, name) \
+  template LOKAHI_INSTANCE_ATTRS(name) \
+  decltype(paged_fp16_fast<DPL>) paged_fp16_fast<DPL>;
+LOKAHI_FP16_FAST(2, "paged_fp16_fast_d2")
+LOKAHI_FP16_FAST(4, "paged_fp16_fast_d4")
+LOKAHI_FP16_FAST(8, "paged_fp16_fast_d8")
+LOKAHI_FP16_FAST(16, "paged_fp16_fast_d16")
+#undef LOKAHI_FP16_FAST
+
 // Rebase the independent softmax states to one shared maximum and then
 // apply the inverse rotation to the combined packed contribution.
 kernel void paged_attention_combine(

@@ -70,7 +70,7 @@ struct Tuning {
   int paged_paired_prefill = 0;
   int paged_layer_major = 0;
   // Use tiled Metal prefill when every visible KV page still has its FP16 layout.
-  int paged_flash_prefill = 0;
+  int paged_flash_prefill = 1;
 };
 
 // Overrides the fields `json` (an object) names; refuses unknown fields and

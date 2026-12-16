@@ -131,6 +131,10 @@ MetalPagedKv::MetalPagedKv(id<MTLDevice> device, id<MTLCommandQueue> queue, std:
       combine_ = pipeline(@"paged_attention_combine");
       fp16_split_ = channel_keys_ ? pipeline(@"paged_attention_split", fp16_library) : split_;
       fp16_combine_ = channel_keys_ ? pipeline(@"paged_attention_combine", fp16_library) : combine_;
+      fp16_fast_[0] = pipeline(@"paged_fp16_fast_d2", fp16_library);
+      fp16_fast_[1] = pipeline(@"paged_fp16_fast_d4", fp16_library);
+      fp16_fast_[2] = pipeline(@"paged_fp16_fast_d8", fp16_library);
+      fp16_fast_[3] = pipeline(@"paged_fp16_fast_d16", fp16_library);
     }
   }
   if (scalar_bits_) {
@@ -419,6 +423,14 @@ void MetalPagedKv::publish(std::span<const int32_t> tokens) {
   seq_.append(tokens, completed_rows(tokens.size()), packer());
 }
 
+void MetalPagedKv::publish_prefix(std::span<const int32_t> tokens) {
+  resource_encoder_ = nil;
+  LK_CHECK(tokens.size() <= rows_ && seq_.staged() == 0, "metal: paged KV prefix count mismatch");
+  const size_t width = cache_.row_half_elements();
+  const auto* values = static_cast<const uint16_t*>([scratch_ contents]) + partial_ * width;
+  seq_.append(tokens, {values, tokens.size() * width}, packer());
+}
+
 void MetalPagedKv::pack_page(const KvPageView& source, std::span<std::byte> destination) {
   @autoreleasepool {
     constexpr auto options = MTLResourceStorageModeShared;
@@ -543,6 +555,59 @@ const char* MetalPagedKv::attend(id<MTLComputeCommandEncoder> enc, id<MTLBuffer>
       last_key != nil ? 1u : 0u, center, cache_.layer_value_correction_offset(layer)};
   if (mixed && params.value_correction_offset != 0) ++corrected_attention_calls_;
   if (split_ != nil) {
+    // Fast register-resident, single-pass-capable FP16 paged attention.
+    int fast_idx = -1;
+    if (!mixed) {
+      if (width == 64) fast_idx = 0;
+      else if (width == 128) fast_idx = 1;
+      else if (width == 256) fast_idx = 2;
+      else if (width == 512) fast_idx = 3;
+    }
+    if (fast_idx >= 0 && fp16_fast_[static_cast<size_t>(fast_idx)] != nil) {
+      constexpr size_t max_splits = 64;
+      constexpr size_t partial_float_budget = 2 * 1024 * 1024;
+      const size_t visible_pages = pages_.size() + 1 - first_page;
+      size_t splits = 1;
+      size_t pages_per_split = visible_pages;
+      if (visible_pages > 1) {
+        const size_t floats_per_split = queries * width;
+        const size_t target = std::clamp(partial_float_budget / floats_per_split, size_t{1}, max_splits);
+        pages_per_split = (visible_pages + target - 1) / target;
+        splits = (visible_pages + pages_per_split - 1) / pages_per_split;
+      }
+      const SplitAttention split{params, static_cast<uint32_t>(first_page), static_cast<uint32_t>(pages_.size() + 1),
+          static_cast<uint32_t>(pages_per_split), static_cast<uint32_t>(splits),
+          static_cast<uint32_t>(cache_.row_half_elements()), static_cast<uint32_t>(cache_.layer_half_offset(layer)),
+          static_cast<uint32_t>(cache_.layer_packed_token_stride(layer)), static_cast<uint32_t>(cache_.layer_packed_offset(layer)),
+          0u, static_cast<uint32_t>(splits), 0u, 0u, static_cast<uint32_t>(rows)};
+      declare_pages(enc, first_page);
+      [enc setComputePipelineState:fp16_fast_[static_cast<size_t>(fast_idx)]];
+      bind(enc, query, query_offset, 0);
+      bind(enc, page_table_, 0, 1);
+      if (splits == 1) {
+        bind(enc, out, out_offset, 2);
+        bind(enc, query, query_offset, 3);
+      } else {
+        sums_ = reserve(sums_, queries * splits * width * sizeof(float), MTLResourceStorageModePrivate);
+        moments_ = reserve(moments_, queries * splits * 2 * sizeof(float), MTLResourceStorageModePrivate);
+        bind(enc, sums_, 0, 2);
+        bind(enc, moments_, 0, 3);
+      }
+      bind(enc, sinks, sink_offset, 4);
+      bytes(enc, split, 5);
+      bind(enc, last_key != nil ? last_key : query, last_key != nil ? last_key_offset : query_offset, 9);
+      [enc dispatchThreadgroups:MTLSizeMake(heads, rows, splits) threadsPerThreadgroup:MTLSizeMake(32, 1, 1)];
+      if (splits > 1) {
+        [enc setComputePipelineState:fp16_combine_];
+        bind(enc, sums_, 0, 0);
+        bind(enc, moments_, 0, 1);
+        bind(enc, out, out_offset, 2);
+        bytes(enc, split, 3);
+        bind(enc, query, query_offset, 5);
+        [enc dispatchThreadgroups:MTLSizeMake(queries, 1, 1) threadsPerThreadgroup:MTLSizeMake(width, 1, 1)];
+      }
+      return "attention";
+    }
     // Bound partial buffers for wide multi-row prefill. Decode has room for
     // enough splits to keep the GPU occupied even for heads with few queries.
     constexpr size_t max_splits = 128;

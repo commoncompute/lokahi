@@ -28,7 +28,7 @@ def test_commoncompute_wire_fixtures_fail_closed() -> None:
 
     counts = module.verify_fixture_tree(KIT)
 
-    assert counts == {"valid": 7, "invalid": 9}
+    assert counts == {"valid": 8, "invalid": 10}
 
 
 def test_commoncompute_schema_freezes_four_message_families() -> None:
@@ -39,7 +39,7 @@ def test_commoncompute_schema_freezes_four_message_families() -> None:
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert set(schema["$defs"]) >= {"start", "control", "event", "receipt"}
     assert schema["$defs"]["start"]["properties"]["operation"] == {
-        "const": "llm.generate"
+        "enum": ["llm.generate", "vlm.generate"]
     }
     assert schema["$defs"]["memory"]["properties"]["ssd_offload"] == {
         "const": "disabled"
@@ -69,7 +69,7 @@ def test_commoncompute_bundle_is_deterministic_and_manifested(tmp_path: Path) ->
     with zipfile.ZipFile(bundle) as archive:
         root = "lokahi-commoncompute-integration-v1/"
         manifest = json.loads(archive.read(root + "BUNDLE_MANIFEST.json"))
-        assert manifest["version"] == "1.0.0"
+        assert manifest["version"] == "1.1.0"
         for entry in manifest["files"]:
             content = archive.read(root + entry["path"])
             assert len(content) == entry["bytes"]
