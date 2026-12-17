@@ -152,10 +152,12 @@ struct GpuLinear {
   int group = 0;
   bool bf16 = true;
   bool mxfp4 = false;  // scales hold E8M0 exponents; no biases
+  bool dense = false;
+  int dense_dtype = 0;  // 0 F32, 1 BF16, 2 F16
 
   bool same_format(const GpuLinear& other) const {
-    return bits == other.bits && group == other.group && bf16 == other.bf16 && cols == other.cols &&
-           mxfp4 == other.mxfp4;
+    return !dense && !other.dense && bits == other.bits && group == other.group && bf16 == other.bf16 &&
+           cols == other.cols && mxfp4 == other.mxfp4;
   }
 };
 
@@ -438,6 +440,9 @@ struct SplitGateParams { int head_dim; int count; };
 struct SigmoidScaleParams { int cols; int count; };
 struct MoeGroupedParams { int experts; int k; int groups; int topk_groups; int norm_topk; float scaling; int exclude; };
 struct DenseParams { int rows; int cols; int dtype; };
+struct DenseEmbedParams { int cols; int n; int dtype; float scale; };
+struct DenseMvParams { int rows; int cols; int dtype; int add_dst; };
+struct DenseMmParams { int n; int rows; int cols; int dtype; };
 struct AttnParams {
   int heads; int kv_heads; int head_dim; int start_pos; int window; int capacity; int block; int n_blocks;
   float scale; float softcap; int has_last_key; int groups_per_kv; int batched = 0;
@@ -1230,14 +1235,20 @@ class DecoderMetal final : public Model {
       LK_CHECK(c_.linear_k_dim <= 256 && c_.linear_v_dim <= 1024,
                "metal: Gated DeltaNet is built for key heads up to 256 and value heads up to 1024 wide");
     }
-    // Experts run only through the matrix-vector kernels, which also read
-    // MXFP4; other matrices must be affine.
+    // Experts run only through the quantized matrix-vector kernels, which also
+    // read MXFP4; other matrices may be affine-quantized or dense F32/BF16/F16.
     auto check_any = [&](const Linear& l) {
       LK_CHECK(l.quant.quantized(), "metal: " + l.name + " is not quantized; use --backend cpu");
       LK_CHECK(l.cols % 32 == 0 && l.quant.group_size % 32 == 0,
                "metal: " + l.name + " needs cols and group_size divisible by 32");
     };
     auto check = [&](const Linear& l) {
+      if (!l.quant.quantized()) {
+        LK_CHECK(l.dense != nullptr &&
+                     (l.dense_dtype == DType::F32 || l.dense_dtype == DType::BF16 || l.dense_dtype == DType::F16),
+                 "metal: " + l.name + " has an unsupported dense dtype");
+        return;
+      }
       check_any(l);
       LK_CHECK(!l.quant.mxfp4(), "metal: " + l.name + " is mxfp4, which the Metal kernels implement only for "
                "experts so far; use --backend cpu");
@@ -1331,11 +1342,24 @@ class DecoderMetal final : public Model {
     }
   }
 
+  static int dense_dtype_code(DType dt) {
+    return dt == DType::BF16 ? 1 : dt == DType::F16 ? 2 : 0;
+  }
+
   GpuLinear add_linear(WeightArena& arena, const Linear& l, std::vector<std::pair<GpuLinear*, std::array<size_t, 3>>>& fix,
                        GpuLinear* target) {
     GpuLinear g;
     g.rows = static_cast<int>(l.rows);
     g.cols = static_cast<int>(l.cols);
+    if (!l.quant.quantized()) {
+      g.dense = true;
+      g.dense_dtype = dense_dtype_code(l.dense_dtype);
+      g.bf16 = l.dense_dtype == DType::BF16;
+      const size_t bytes = static_cast<size_t>(l.rows) * static_cast<size_t>(l.cols) * dtype_size(l.dense_dtype);
+      const size_t data_id = arena.add(l.dense, bytes);
+      fix.push_back({target, {data_id, data_id, data_id}});
+      return g;
+    }
     g.bits = l.quant.bits;
     g.group = l.quant.group_size;
     g.bf16 = l.scale_dtype == DType::BF16;
@@ -1390,6 +1414,9 @@ class DecoderMetal final : public Model {
 
   static size_t linear_slot_bytes(const Linear& l) {
     if (l.rows == 0 || l.cols == 0) return 0;
+    if (!l.quant.quantized()) {
+      return align_up(static_cast<size_t>(l.rows) * static_cast<size_t>(l.cols) * dtype_size(l.dense_dtype), 256);
+    }
     const size_t words = static_cast<size_t>(l.rows * l.words_per_row()) * 4;
     const size_t scales = static_cast<size_t>(l.rows * l.groups_per_row()) * 2;
     return align_up(words, 256) + 2 * align_up(scales, 256);
@@ -1424,6 +1451,18 @@ class DecoderMetal final : public Model {
     GpuLinear g;
     g.rows = static_cast<int>(l.rows);
     g.cols = static_cast<int>(l.cols);
+    if (!l.quant.quantized()) {
+      g.dense = true;
+      g.dense_dtype = dense_dtype_code(l.dense_dtype);
+      g.bf16 = l.dense_dtype == DType::BF16;
+      const size_t bytes = static_cast<size_t>(l.rows) * static_cast<size_t>(l.cols) * dtype_size(l.dense_dtype);
+      g.words = {buf, cursor};
+      g.scales = g.words;
+      g.biases = g.words;
+      slices.push_back(locate_file_slice(l.dense, bytes, cursor));
+      cursor += align_up(bytes, 256);
+      return g;
+    }
     g.bits = l.quant.bits;
     g.group = l.quant.group_size;
     g.bf16 = l.scale_dtype == DType::BF16;
@@ -2104,8 +2143,37 @@ class DecoderMetal final : public Model {
 
   static NSUInteger qmv_groups(int rows) { return static_cast<NSUInteger>((rows + 7) / 8); }
 
+  void encode_embed_rows(id<MTLComputeCommandEncoder> enc, const GpuLinear& l, id<MTLBuffer> tokens,
+                         size_t tokens_offset, id<MTLBuffer> out, int cols, int rows, float scale) {
+    if (l.dense) {
+      [enc setComputePipelineState:pipeline("dense_embed_rows")];
+      bind(enc, l.words, 0);
+      bind(enc, tokens, tokens_offset, 1);
+      bind(enc, out, 0, 2);
+      bytes(enc, DenseEmbedParams{cols, rows, l.dense_dtype, scale}, 3);
+    } else {
+      [enc setComputePipelineState:quant_pipeline("embed_rows", l)];
+      bind_weights(enc, l, 0);
+      bind(enc, tokens, tokens_offset, 3);
+      bind(enc, out, 0, 4);
+      bytes(enc, EmbedParams{cols, rows, scale}, 5);
+    }
+    [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(cols), static_cast<NSUInteger>(rows), 1)
+        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+  }
+
   void encode_qmv(id<MTLComputeCommandEncoder> enc, const GpuLinear& l, id<MTLBuffer> x, size_t x_off,
                   id<MTLBuffer> y, size_t y_off, bool add_dst = false) {
+    if (l.dense) {
+      [enc setComputePipelineState:pipeline("dense_mv")];
+      bind(enc, l.words, 0);
+      bind(enc, x, x_off, 1);
+      bind(enc, y, y_off, 2);
+      bytes(enc, DenseMvParams{l.rows, l.cols, l.dense_dtype, add_dst ? 1 : 0}, 3);
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((l.rows + 3) / 4), 1, 1)
+          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      return;
+    }
     const int base_tgs = static_cast<int>(qmv_groups(l.rows));
     const int max_splits = std::min(tuning_.qmv_split_k_max, kMaxSplitK);
     if (max_splits > 1 && l.rows <= kSplitKMaxRows && l.cols >= 1024 && base_tgs < profile_.min_resident_tgs()) {
@@ -2153,13 +2221,34 @@ class DecoderMetal final : public Model {
   // weights, whose x stays float. On M1 16 rows cost 2.8x one row's qmv,
   // against 3.2x for two qmv_mma passes and a whole 32-row qmm tile's 3.4x.
   static bool short_mma16(const GpuLinear& l, int n) {
-    return n > kQmvNMax && n <= 2 * kQmvNMax && l.bits == 4 && !l.mxfp4 && l.group % 32 == 0;
+    return !l.dense && n > kQmvNMax && n <= 2 * kQmvNMax && l.bits == 4 && !l.mxfp4 && l.group % 32 == 0;
   }
 
   void encode_qmm(id<MTLComputeCommandEncoder> enc, const GpuLinear& l, id<MTLBuffer> x, int n,
                   id<MTLBuffer> y, bool exact = false) {
     if (n == 1) {
       encode_qmv(enc, l, x, 0, y, 0);
+      return;
+    }
+    if (l.dense) {
+      if (n <= kQmvNMax) {
+        [enc setComputePipelineState:pipeline("dense_mv_n")];
+        bind(enc, l.words, 0);
+        bind(enc, x, 0, 1);
+        bind(enc, y, 0, 2);
+        bytes(enc, DenseMmParams{n, l.rows, l.cols, l.dense_dtype}, 3);
+        [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((l.rows + 3) / 4), 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      } else {
+        [enc setComputePipelineState:pipeline("dense_mm_f")];
+        bind(enc, l.words, 0);
+        bind(enc, x, 0, 1);
+        bind(enc, y, 0, 2);
+        bytes(enc, DenseMmParams{n, l.rows, l.cols, l.dense_dtype}, 3);
+        [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((l.rows + 31) / 32),
+                                              static_cast<NSUInteger>((n + 31) / 32), 1)
+            threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      }
       return;
     }
     if (short_mma16(l, n) && x != h16_) {  // two 8-token blocks per dequantized fragment (qmv_mma16)
@@ -2301,7 +2390,7 @@ class DecoderMetal final : public Model {
   // -- the same products, at 2.05 TFLOPS against 1.89 reading float on M1.
   // Passes that l (the group's first matrix) takes on qmv_mma16 keep float.
   id<MTLBuffer> prefill_input(id<MTLComputeCommandEncoder> enc, int n, const GpuLinear& l) {
-    if (n <= kQmvNMax || short_mma16(l, n) || decode_rows(n) || h16_ == nil) return h_;
+    if (l.dense || n <= kQmvNMax || short_mma16(l, n) || decode_rows(n) || h16_ == nil) return h_;
     [enc setComputePipelineState:pipeline("floats_to_half")];
     bind(enc, h_, 0, 0);
     bind(enc, h16_, 0, 1);
@@ -2652,13 +2741,7 @@ class DecoderMetal final : public Model {
   // hidden_offset.
   void encode_mtp_input(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> tokens, size_t tokens_offset,
                         id<MTLBuffer> hidden, size_t hidden_offset, int rows) {
-    [enc setComputePipelineState:quant_pipeline("embed_rows", embed_)];
-    bind_weights(enc, embed_, 0);
-    bind(enc, tokens, tokens_offset, 3);
-    bind(enc, mtp_e_, 0, 4);
-    bytes(enc, EmbedParams{c_.hidden_size, rows, c_.embed_scale}, 5);
-    [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(c_.hidden_size), static_cast<NSUInteger>(rows), 1)
-        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    encode_embed_rows(enc, embed_, tokens, tokens_offset, mtp_e_, c_.hidden_size, rows, c_.embed_scale);
     if (c_.embed_norm) encode_rms_norm(enc, mtp_e_, unit_norm_, mtp_e_, rows);
     id<MTLComputePipelineState> pso = pipeline("mtp_concat_norms");
     [enc setComputePipelineState:pso];
@@ -3231,13 +3314,7 @@ class DecoderMetal final : public Model {
   // scaled embedding in x_.
   void encode_per_layer_inputs(id<MTLComputeCommandEncoder> enc, id<MTLBuffer> tokens, size_t tokens_offset, int n) {
     const int width = c_.num_layers * c_.per_layer_input;
-    [enc setComputePipelineState:quant_pipeline("embed_rows", embed_per_layer_)];
-    bind_weights(enc, embed_per_layer_, 0);
-    bind(enc, tokens, tokens_offset, 3);
-    bind(enc, per_layer_lookup_, 0, 4);
-    bytes(enc, EmbedParams{width, n, c_.per_layer_embed_scale}, 5);
-    [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(width), static_cast<NSUInteger>(n), 1)
-        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    encode_embed_rows(enc, embed_per_layer_, tokens, tokens_offset, per_layer_lookup_, width, n, c_.per_layer_embed_scale);
     encode_qmm(enc, per_layer_model_proj_, x_, n, per_layer_proj_);
     id<MTLComputePipelineState> pso = pipeline("per_layer_combine");
     [enc setComputePipelineState:pso];
@@ -3920,13 +3997,7 @@ class DecoderMetal final : public Model {
     const bool profiling = profiler_ != nullptr;
     const int64_t hidden = c_.hidden_size;
     rolling_tail_slot_ = -1;
-    [enc setComputePipelineState:quant_pipeline("embed_rows", embed_)];
-    bind_weights(enc, embed_, 0);
-    bind(enc, tokens, tokens_offset, 3);
-    bind(enc, x_, 0, 4);
-    bytes(enc, EmbedParams{c_.hidden_size, n, c_.embed_scale}, 5);
-    [enc dispatchThreads:MTLSizeMake(static_cast<NSUInteger>(c_.hidden_size), static_cast<NSUInteger>(n), 1)
-        threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+    encode_embed_rows(enc, embed_, tokens, tokens_offset, x_, c_.hidden_size, n, c_.embed_scale);
     if (c_.embed_norm) encode_rms_norm(enc, x_, unit_norm_, x_, n);
     if (!plan_.empty()) {  // injected rows (image features) replace the scaled embeddings
       [enc setComputePipelineState:pipeline("replace_rows")];

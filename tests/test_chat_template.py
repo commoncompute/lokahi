@@ -532,7 +532,12 @@ SYNTHETIC = [
     " {{ [{'n': 'x'}, {'n': 'y'}]|map(attribute='n')|join('-') }} {{ ['a', 'b']|join(d='+') }}",
     "{{ 'a  b'|replace(' ', '_') }} {{ 'aaa'|replace('a', 'b', 2) }} {{ 'ab'|replace('', '-') }}"
     " {{ 5|replace('5', 'five') }}",
-    "{{ x|default('d') }} {{ ''|default('d') }} {{ ''|default('d', true) }} {{ none|default('d') }} {{ x|d('z') }}"
+    "{{ x|default('d') }} {{ ''|default('d') }} {{ ''|default('d', true) }} {{ none|default('d') }} {{ x|d('z') }}",
+    "{% for k, v in {'b': 2, 'A': 1, 'c': 3}|dictsort %}{{ k }}={{ v }};{% endfor %}"
+    "|{% for k, v in {'b': 2, 'A': 1, 'c': 3}|dictsort(true) %}{{ k }}={{ v }};{% endfor %}"
+    "|{% for k, v in {'b': 2, 'A': 3, 'c': 1}|dictsort(by='value') %}{{ k }}={{ v }};{% endfor %}"
+    "|{% for k, v in {'b': 2, 'A': 1, 'c': 3}|dictsort(reverse=true) %}{{ k }}={{ v }};{% endfor %}",
+    "{{ x|dictsort }}",
     " {{ 0|d(5, boolean=true) }} {{ x|default }}|",
     "{{ [1, 2]|first }} {{ []|first }} {{ 'ab'|last }} {{ {'a': 1, 'b': 2}|first }} {{ (1, 2)|last }}"
     " {{ 'Abc'|first }} {{ {'a': 1, 'b': 2}|last }}",

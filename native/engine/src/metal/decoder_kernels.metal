@@ -168,6 +168,29 @@ kernel void embed_rows(const device uint* w [[buffer(0)]],
   out[t * p.cols + c] = (scale_at(scales, g) * float(code) + scale_at(biases, g)) * p.scale;
 }
 
+struct DenseEmbedParams {
+  int cols;
+  int n;
+  int dtype;  // 0 F32, 1 BF16, 2 F16
+  float scale;
+};
+
+kernel void dense_embed_rows(const device uchar* w [[buffer(0)]],
+                             const device int* tokens [[buffer(1)]],
+                             device float* out [[buffer(2)]],
+                             constant DenseEmbedParams& p [[buffer(3)]],
+                             uint2 gid [[thread_position_in_grid]]) {
+  const int c = int(gid.x);
+  const int t = int(gid.y);
+  if (c >= p.cols || t >= p.n) return;
+  const size_t idx = size_t(tokens[t]) * size_t(p.cols) + size_t(c);
+  float v;
+  if (p.dtype == 1) v = as_type<float>(uint(reinterpret_cast<const device ushort*>(w)[idx]) << 16);
+  else if (p.dtype == 2) v = float(reinterpret_cast<const device half*>(w)[idx]);
+  else v = reinterpret_cast<const device float*>(w)[idx];
+  out[size_t(t) * size_t(p.cols) + size_t(c)] = v * p.scale;
+}
+
 struct ReplaceParams {
   int cols;
   int n;
@@ -1369,7 +1392,7 @@ struct DenseParams {
   int dtype;
 };
 
-inline float dense_at(const device uchar* w, int index, int dtype) {
+inline float dense_at(const device uchar* w, size_t index, int dtype) {
   if (dtype == 1) return as_type<float>(uint(reinterpret_cast<const device ushort*>(w)[index]) << 16);
   if (dtype == 2) return float(reinterpret_cast<const device half*>(w)[index]);
   return reinterpret_cast<const device float*>(w)[index];
@@ -1386,9 +1409,152 @@ kernel void dense_rows(const device uchar* w [[buffer(0)]],
   const int t = int(tg.y);
   if (row >= p.rows) return;
   float acc = 0.0f;
-  for (int c = int(lane); c < p.cols; c += 32) acc += dense_at(w, row * p.cols + c, p.dtype) * x[t * p.cols + c];
+  const size_t base = size_t(row) * size_t(p.cols);
+  for (int c = int(lane); c < p.cols; c += 32) acc += dense_at(w, base + size_t(c), p.dtype) * x[size_t(t) * size_t(p.cols) + size_t(c)];
   acc = simd_sum(acc);
-  if (lane == 0) y[t * p.rows + row] = acc;
+  if (lane == 0) y[size_t(t) * size_t(p.rows) + size_t(row)] = acc;
+}
+
+struct DenseMvParams {
+  int rows;
+  int cols;
+  int dtype;   // 0 F32, 1 BF16, 2 F16
+  int add_dst;
+};
+
+// Decode matrix-vector product for dense F32/BF16/F16 weights: 4 simdgroups
+// (128 threads) per threadgroup, 1 row per simdgroup, vectorized 4-wide loads.
+kernel void dense_mv(const device uchar* w [[buffer(0)]],
+                     const device float* x [[buffer(1)]],
+                     device float* y [[buffer(2)]],
+                     constant DenseMvParams& p [[buffer(3)]],
+                     uint tg [[threadgroup_position_in_grid]],
+                     uint sg [[simdgroup_index_in_threadgroup]],
+                     uint lane [[thread_index_in_simdgroup]]) {
+  const int row = int(tg) * 4 + int(sg);
+  if (row >= p.rows) return;
+  const size_t base = size_t(row) * size_t(p.cols);
+  float acc = 0.0f;
+  if ((p.cols & 3) == 0) {
+    const int n4 = p.cols >> 2;
+    const device float4* x4 = reinterpret_cast<const device float4*>(x);
+    if (p.dtype == 1) {
+      const device ushort4* w4 = reinterpret_cast<const device ushort4*>(w) + (base >> 2);
+      for (int i = int(lane); i < n4; i += 32) {
+        const ushort4 raw = w4[i];
+        const float4 wf(as_type<float>(uint(raw.x) << 16), as_type<float>(uint(raw.y) << 16),
+                        as_type<float>(uint(raw.z) << 16), as_type<float>(uint(raw.w) << 16));
+        acc += dot(wf, x4[i]);
+      }
+    } else if (p.dtype == 2) {
+      const device half4* w4 = reinterpret_cast<const device half4*>(w) + (base >> 2);
+      for (int i = int(lane); i < n4; i += 32) acc += dot(float4(w4[i]), x4[i]);
+    } else {
+      const device float4* w4 = reinterpret_cast<const device float4*>(w) + (base >> 2);
+      for (int i = int(lane); i < n4; i += 32) acc += dot(w4[i], x4[i]);
+    }
+  } else {
+    for (int c = int(lane); c < p.cols; c += 32) acc += dense_at(w, base + size_t(c), p.dtype) * x[c];
+  }
+  acc = simd_sum(acc);
+  if (lane == 0) {
+    if (p.add_dst != 0) y[row] += acc;
+    else y[row] = acc;
+  }
+}
+
+struct DenseMmParams {
+  int n;
+  int rows;
+  int cols;
+  int dtype;  // 0 F32, 1 BF16, 2 F16
+};
+
+// Small-batch (n <= 8) dense matmul: reads each weight row once for all n tokens.
+kernel void dense_mv_n(const device uchar* w [[buffer(0)]],
+                       const device float* x [[buffer(1)]],
+                       device float* y [[buffer(2)]],
+                       constant DenseMmParams& p [[buffer(3)]],
+                       uint tg [[threadgroup_position_in_grid]],
+                       uint sg [[simdgroup_index_in_threadgroup]],
+                       uint lane [[thread_index_in_simdgroup]]) {
+  const int row = int(tg) * 4 + int(sg);
+  if (row >= p.rows) return;
+  const size_t base = size_t(row) * size_t(p.cols);
+  float acc[8];
+  for (int t = 0; t < 8; ++t) acc[t] = 0.0f;
+  for (int c = int(lane); c < p.cols; c += 32) {
+    const float wv = dense_at(w, base + size_t(c), p.dtype);
+    for (int t = 0; t < p.n; ++t) acc[t] += wv * x[size_t(t) * size_t(p.cols) + size_t(c)];
+  }
+  for (int t = 0; t < p.n; ++t) {
+    const float s = simd_sum(acc[t]);
+    if (lane == 0) y[size_t(t) * size_t(p.rows) + size_t(row)] = s;
+  }
+}
+
+// Prefill tiled 32x32 simdgroup_float8x8 matmul for dense F32/BF16/F16 weights:
+// Y[n, rows] = X[n, cols] * W[rows, cols]^T. 128 threads (4 simdgroups).
+kernel void dense_mm_f(const device uchar* w [[buffer(0)]],
+                       const device float* x [[buffer(1)]],
+                       device float* y [[buffer(2)]],
+                       constant DenseMmParams& p [[buffer(3)]],
+                       uint2 tg [[threadgroup_position_in_grid]],
+                       uint tid [[thread_index_in_threadgroup]],
+                       uint sg [[simdgroup_index_in_threadgroup]]) {
+  constexpr int LD_X = 20;
+  constexpr int LD_W = 36;
+  threadgroup float xs[32 * LD_X];
+  threadgroup float ws[16 * LD_W];
+  threadgroup float ys[32 * LD_W];
+
+  const int m0 = int(tg.y) * 32;
+  const int n0 = int(tg.x) * 32;
+  const int sg_m = int(sg >> 1) * 16;
+  const int sg_n = int(sg & 1) * 16;
+
+  simdgroup_float8x8 acc00(0.0f), acc01(0.0f), acc10(0.0f), acc11(0.0f);
+  for (int k0 = 0; k0 < p.cols; k0 += 16) {
+    // 128 threads load 32x16 X tile and 32x16 W tile (transposed to 16x32).
+    for (int step = 0; step < 4; ++step) {
+      const int idx = int(tid) + step * 128;
+      const int r = idx >> 4;
+      const int k = idx & 15;
+      const int gm = m0 + r;
+      const int gk = k0 + k;
+      xs[r * LD_X + k] = (gm < p.n && gk < p.cols) ? x[size_t(gm) * size_t(p.cols) + size_t(gk)] : 0.0f;
+      const int gn = n0 + r;
+      ws[k * LD_W + r] = (gn < p.rows && gk < p.cols) ? dense_at(w, size_t(gn) * size_t(p.cols) + size_t(gk), p.dtype) : 0.0f;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (int kk = 0; kk < 16; kk += 8) {
+      simdgroup_float8x8 a0, a1, b0, b1;
+      simdgroup_load(a0, xs + (sg_m + 0) * LD_X + kk, LD_X);
+      simdgroup_load(a1, xs + (sg_m + 8) * LD_X + kk, LD_X);
+      simdgroup_load(b0, ws + kk * LD_W + (sg_n + 0), LD_W);
+      simdgroup_load(b1, ws + kk * LD_W + (sg_n + 8), LD_W);
+      simdgroup_multiply_accumulate(acc00, a0, b0, acc00);
+      simdgroup_multiply_accumulate(acc01, a0, b1, acc01);
+      simdgroup_multiply_accumulate(acc10, a1, b0, acc10);
+      simdgroup_multiply_accumulate(acc11, a1, b1, acc11);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  simdgroup_store(acc00, ys + (sg_m + 0) * LD_W + (sg_n + 0), LD_W);
+  simdgroup_store(acc01, ys + (sg_m + 0) * LD_W + (sg_n + 8), LD_W);
+  simdgroup_store(acc10, ys + (sg_m + 8) * LD_W + (sg_n + 0), LD_W);
+  simdgroup_store(acc11, ys + (sg_m + 8) * LD_W + (sg_n + 8), LD_W);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (int step = 0; step < 8; ++step) {
+    const int idx = int(tid) + step * 128;
+    const int r = idx >> 5;
+    const int c = idx & 31;
+    const int gm = m0 + r;
+    const int gn = n0 + c;
+    if (gm < p.n && gn < p.rows) {
+      y[size_t(gm) * size_t(p.rows) + size_t(gn)] = ys[r * LD_W + c];
+    }
+  }
 }
 
 struct BiasParams {

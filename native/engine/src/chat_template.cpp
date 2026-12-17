@@ -1164,8 +1164,8 @@ enum class Ex : uint8_t {
 };
 enum class BinOp : uint8_t { Add, Sub, Mul, Div, FloorDiv, Mod, Pow };
 enum class FilterId : uint8_t {
-  Abs, Capitalize, Default, Escape, First, Float, Indent, Int, Items, Join, Last, Length, List, Lower, Map, Reject,
-  RejectAttr, Replace, Reverse, Safe, Select, SelectAttr, Sort, String, Title, ToJson, Trim, Unique, Upper,
+  Abs, Capitalize, Default, DictSort, Escape, First, Float, Indent, Int, Items, Join, Last, Length, List, Lower, Map,
+  Reject, RejectAttr, Replace, Reverse, Safe, Select, SelectAttr, Sort, String, Title, ToJson, Trim, Unique, Upper,
 };
 enum class TestId : uint8_t {
   Defined, Undefined, None, String, Number, Integer, Float, Mapping, Iterable, Sequence, Boolean, True, False, Eq,
@@ -1175,7 +1175,8 @@ enum class TestId : uint8_t {
 std::optional<FilterId> filter_named(std::string_view name) {
   static const std::pair<std::string_view, FilterId> kFilters[] = {
       {"abs", FilterId::Abs},          {"capitalize", FilterId::Capitalize}, {"count", FilterId::Length},
-      {"d", FilterId::Default},        {"default", FilterId::Default},       {"e", FilterId::Escape},
+      {"d", FilterId::Default},        {"default", FilterId::Default},       {"dictsort", FilterId::DictSort},
+      {"e", FilterId::Escape},
       {"escape", FilterId::Escape},    {"first", FilterId::First},           {"float", FilterId::Float},
       {"indent", FilterId::Indent},    {"int", FilterId::Int},               {"items", FilterId::Items},
       {"join", FilterId::Join},        {"last", FilterId::Last},             {"length", FilterId::Length},
@@ -3803,6 +3804,37 @@ class Renderer {
                                                                       int_arg(*b[0], "indent"), 0)),
                                                                   ' ');
         return str_value(indent(*v.text, unit, b[1] && truthy(*b[1]), b[2] && truthy(*b[2])), v.aux);
+      }
+      case FilterId::DictSort: {
+        Bound b = bind(a, {"case_sensitive", "by", "reverse"}, 0, "dictsort");
+        const bool case_sensitive = b[0] && truthy(*b[0]);
+        const std::string by = b[1] ? str_arg(*b[1], "dictsort") : std::string("key");
+        if (by != "key" && by != "value") runtime_fail("You can only sort by either 'key' or 'value'");
+        const bool reverse = b[2] && truthy(*b[2]);
+        const bool by_value = (by == "value");
+        std::vector<Value> pairs;
+        if (v.kind == Kind::Undefined) fail_undefined(v);
+        if (v.kind == Kind::Dict) {
+          for (const auto& [key, value] : as_dict(v).items) {
+            pairs.push_back(list_value({key, value}, Flavor::Tuple));
+          }
+        } else {
+          runtime_fail("Can only sort a mapping.");
+        }
+        std::vector<std::pair<Value, size_t>> keyed;
+        keyed.reserve(pairs.size());
+        for (size_t i = 0; i < pairs.size(); ++i) {
+          const auto& tup = as_list(pairs[i]).items;
+          Value k = by_value ? tup[1] : tup[0];
+          keyed.emplace_back(case_sensitive ? std::move(k) : ignore_case(k), i);
+        }
+        std::stable_sort(keyed.begin(), keyed.end(), [&](const auto& x, const auto& y) {
+          return reverse ? py_order(CmpOp::Lt, y.first, x.first) : py_order(CmpOp::Lt, x.first, y.first);
+        });
+        std::vector<Value> out;
+        out.reserve(pairs.size());
+        for (const auto& entry : keyed) out.push_back(std::move(pairs[entry.second]));
+        return list_value(std::move(out));
       }
       case FilterId::Items: {
         bind(a, {}, 0, "items");
