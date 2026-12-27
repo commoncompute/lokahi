@@ -18,6 +18,7 @@ else()
 endif()
 option(LOKAHI_METAL "Build the Metal GPU backend (macOS only)" ${LOKAHI_METAL_DEFAULT})
 option(LOKAHI_CHECK_METAL_SHADERS "Compile shaders with xcrun metal at build time as a syntax check" OFF)
+option(LOKAHI_PRECOMPILE_METALLIB "Precompile Metal shaders into embedded .metallib when xcrun metal is available" ON)
 
 add_compile_options(-Wall -Wextra -Wno-unused-parameter)
 
@@ -77,6 +78,48 @@ if(LOKAHI_METAL)
     COMMENT "Embedding Metal paged attention")
   list(APPEND LOKAHI_CORE_SOURCES src/governor_darwin.mm src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm src/metal/metal_weight_io.mm
        src/metal/gpu_cores.cpp ${LOKAHI_SHADER_HEADER} ${LOKAHI_PAGED_SHADER_HEADER})
+  set(LOKAHI_HAS_PRECOMPILED_METALLIB OFF)
+  if(LOKAHI_PRECOMPILE_METALLIB)
+    execute_process(COMMAND xcrun -sdk macosx metal --version
+                    RESULT_VARIABLE LOKAHI_METAL_RC OUTPUT_QUIET ERROR_QUIET)
+    execute_process(COMMAND xcrun -sdk macosx metallib --version
+                    RESULT_VARIABLE LOKAHI_METALLIB_RC OUTPUT_QUIET ERROR_QUIET)
+    if(LOKAHI_METAL_RC EQUAL 0 AND LOKAHI_METALLIB_RC EQUAL 0)
+      set(LOKAHI_HAS_PRECOMPILED_METALLIB ON)
+      set(LOKAHI_GEN_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+      add_custom_command(
+        OUTPUT ${LOKAHI_GEN_DIR}/decoder_kernels_30.metallib ${LOKAHI_GEN_DIR}/decoder_kernels_30_metallib.h
+        COMMAND xcrun -sdk macosx metal -std=metal3.0 -O2 -c ${LOKAHI_SHADER} -o ${LOKAHI_GEN_DIR}/decoder_kernels_30.air
+        COMMAND xcrun -sdk macosx metallib ${LOKAHI_GEN_DIR}/decoder_kernels_30.air -o ${LOKAHI_GEN_DIR}/decoder_kernels_30.metallib
+        COMMAND ${CMAKE_COMMAND} -DINPUT=${LOKAHI_GEN_DIR}/decoder_kernels_30.metallib
+                -DOUTPUT=${LOKAHI_GEN_DIR}/decoder_kernels_30_metallib.h
+                -DSYMBOL=kDecoderMetallib30 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake
+        DEPENDS ${LOKAHI_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake
+        COMMENT "Precompiling Metal 3.0 decoder kernels (.metallib)")
+      add_custom_command(
+        OUTPUT ${LOKAHI_GEN_DIR}/decoder_kernels_31.metallib ${LOKAHI_GEN_DIR}/decoder_kernels_31_metallib.h
+        COMMAND xcrun -sdk macosx metal -std=metal3.1 -O2 -c ${LOKAHI_SHADER} -o ${LOKAHI_GEN_DIR}/decoder_kernels_31.air
+        COMMAND xcrun -sdk macosx metallib ${LOKAHI_GEN_DIR}/decoder_kernels_31.air -o ${LOKAHI_GEN_DIR}/decoder_kernels_31.metallib
+        COMMAND ${CMAKE_COMMAND} -DINPUT=${LOKAHI_GEN_DIR}/decoder_kernels_31.metallib
+                -DOUTPUT=${LOKAHI_GEN_DIR}/decoder_kernels_31_metallib.h
+                -DSYMBOL=kDecoderMetallib31 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake
+        DEPENDS ${LOKAHI_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake
+        COMMENT "Precompiling Metal 3.1 decoder kernels (.metallib)")
+      add_custom_command(
+        OUTPUT ${LOKAHI_GEN_DIR}/turboquant_attention_30.metallib ${LOKAHI_GEN_DIR}/turboquant_attention_30_metallib.h
+        COMMAND xcrun -sdk macosx metal -std=metal3.0 -O2 -c ${LOKAHI_PAGED_SHADER} -o ${LOKAHI_GEN_DIR}/turboquant_attention_30.air
+        COMMAND xcrun -sdk macosx metallib ${LOKAHI_GEN_DIR}/turboquant_attention_30.air -o ${LOKAHI_GEN_DIR}/turboquant_attention_30.metallib
+        COMMAND ${CMAKE_COMMAND} -DINPUT=${LOKAHI_GEN_DIR}/turboquant_attention_30.metallib
+                -DOUTPUT=${LOKAHI_GEN_DIR}/turboquant_attention_30_metallib.h
+                -DSYMBOL=kTurboQuantMetallib30 -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake
+        DEPENDS ${LOKAHI_PAGED_SHADER} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_binary.cmake
+        COMMENT "Precompiling Metal 3.0 paged attention kernels (.metallib)")
+      list(APPEND LOKAHI_CORE_SOURCES
+           ${LOKAHI_GEN_DIR}/decoder_kernels_30_metallib.h
+           ${LOKAHI_GEN_DIR}/decoder_kernels_31_metallib.h
+           ${LOKAHI_GEN_DIR}/turboquant_attention_30_metallib.h)
+    endif()
+  endif()
   if(LOKAHI_CHECK_METAL_SHADERS)
     add_custom_target(lokahi_shader_check ALL
       COMMAND xcrun -sdk macosx metal -std=metal3.0 -Werror -c ${LOKAHI_SHADER}
@@ -104,6 +147,9 @@ if(APPLE)
 endif()
 if(LOKAHI_METAL)
   target_compile_definitions(lokahi_core PUBLIC LOKAHI_WITH_METAL=1)
+  if(LOKAHI_HAS_PRECOMPILED_METALLIB)
+    target_compile_definitions(lokahi_core PRIVATE LOKAHI_HAS_PRECOMPILED_METALLIB=1)
+  endif()
   set_source_files_properties(src/governor_darwin.mm src/video_ingest.mm src/metal/metal_decoder.mm src/metal/metal_paged_kv.mm src/metal/metal_vision.mm src/metal/metal_weight_io.mm
                               PROPERTIES COMPILE_FLAGS "-fobjc-arc")
   target_link_libraries(lokahi_core PUBLIC "-framework Foundation" "-framework Metal" "-framework IOKit"

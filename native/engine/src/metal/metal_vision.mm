@@ -108,11 +108,8 @@ class MetalKit {
   id<MTLComputePipelineState> pipeline(const std::string& name) {
     auto it = pipelines_.find(name);
     if (it != pipelines_.end()) return it->second;
-    NSError* error = nil;
-    id<MTLFunction> function = [library_ newFunctionWithName:@(name.c_str())];
-    LK_CHECK(function != nil, "metal: missing kernel " + name);
-    id<MTLComputePipelineState> pso = [device_ newComputePipelineStateWithFunction:function error:&error];
-    LK_CHECK(pso != nil, "metal: pipeline " + name + ": " + ns_error(error));
+    id<MTLComputePipelineState> pso =
+        MetalPipelineCache::shared().get_or_compile(device_, library_, "decoder", name);
     pipelines_[name] = pso;
     return pso;
   }

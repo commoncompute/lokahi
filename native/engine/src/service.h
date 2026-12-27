@@ -62,6 +62,8 @@ struct ServiceOptions {
   std::optional<size_t> ssd_reserve_bytes;  // Minimum SSD free-space reserve (defaults to 40 GiB).
   std::optional<size_t> max_resident_weight_bytes;  // Optional Plane B warm weight residency cap.
   int weight_prefetch_distance = 1;
+  std::string expert_pack_path;  // Optional contiguous 4 KiB-aligned MoE expert-row pack path.
+  bool build_expert_pack = false;
   std::string kv_page_layout = "standard";
   bool kv_center_keys = false;
   bool kv_orthogonal_sketch = false;
@@ -73,6 +75,7 @@ struct ServiceOptions {
   int max_sequences = 1;         // requests each model runs at once (0 = auto-size from RAM budget, capped at 16)
   double text_flush_ms = 50.0;   // coalescing interval for text_delta events
   std::string runtime_revision;  // 64 hex; when set, requests for another revision are rejected
+  std::string metal_cache_dir;   // Optional persistent Metal binary archive directory.
   Tuning tuning;                 // LoadOptions::tuning
 
   // {"models": [{"id", "revision", "artifact_digest", "adapter_id"?, "directory",
@@ -91,6 +94,38 @@ struct ServiceMemoryPeaks {
   size_t inference_bytes;
   size_t ssd_scratch_bytes;
   int64_t process_rss_bytes;
+};
+
+struct ServiceLoadStats {
+  double total_seconds = 0.0;
+  double checkpoint_open_seconds = 0.0;
+  double metal_compile_seconds = 0.0;
+  double weight_upload_seconds = 0.0;
+  double kv_alloc_seconds = 0.0;
+  double pso_warm_seconds = 0.0;
+  double tokenizer_seconds = 0.0;
+  size_t zero_copy_weight_bytes = 0;
+  size_t copied_weight_bytes = 0;
+  bool metal_binary_archive_hit = false;
+  bool metal_metallib_hit = false;
+};
+
+struct ServiceStreamStats {
+  bool active = false;
+  bool using_metal_io_queue = false;
+  bool expert_row_pack_active = false;
+  size_t budget_bytes = 0;
+  size_t resident_weight_bytes = 0;
+  size_t total_weight_bytes = 0;
+  size_t expert_cache_slots = 0;
+  size_t expert_anchor_slots = 0;
+  uint64_t bytes_loaded = 0;
+  uint64_t expert_hits = 0;
+  uint64_t expert_misses = 0;
+  uint64_t wave_prefill_waves = 0;
+  double io_seconds = 0.0;
+  double stall_seconds = 0.0;
+  double overlap_saved_seconds = 0.0;
 };
 
 struct ServiceImageGeometry {
@@ -135,6 +170,12 @@ class Service {
 
   // Diagnostic only. The process RSS is measured separately from reservations.
   ServiceMemoryPeaks memory_peaks() const;
+
+  // Sub-phase startup timings and zero-copy weight metrics from service creation.
+  ServiceLoadStats load_stats() const;
+
+  // Live tiered weight streaming and MoE ExpertCache telemetry.
+  ServiceStreamStats stream_stats() const;
 
  private:
   struct Impl;

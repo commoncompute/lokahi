@@ -43,7 +43,16 @@ id<MTLIOFileHandle> MetalWeightIO::open_io_handle(const std::string& path) {
   return nil;
 }
 
-MetalWeightIO::PendingLoad MetalWeightIO::submit_async(std::vector<FileSlice> slices, id<MTLBuffer> dst, int tag) {
+void MetalWeightIO::warm_handles(std::span<const std::string> paths) {
+  for (const std::string& path : paths) {
+    if (path.empty()) continue;
+    (void)open_io_handle(path);
+    pread_.warm_file(path);
+  }
+}
+
+MetalWeightIO::PendingLoad MetalWeightIO::submit_async(std::vector<FileSlice> slices, id<MTLBuffer> dst, int tag,
+                                                       id<MTLSharedEvent> wait_event, uint64_t wait_value) {
   LK_CHECK(dst != nil, "metal_weight_io: nil destination buffer");
   PendingLoad pending;
   pending.tag = tag;
@@ -58,7 +67,7 @@ MetalWeightIO::PendingLoad MetalWeightIO::submit_async(std::vector<FileSlice> sl
   pending.slices = std::move(slices);
   if (pending.bytes == 0) return pending;
 
-  if (io_queue_ != nil) {
+  if (io_queue_ != nil && !stats_->async_io_error.load(std::memory_order_relaxed)) {
     if (@available(macOS 13.0, *)) {
       bool all_handles_ok = true;
       std::vector<id<MTLIOFileHandle>> slice_handles;
@@ -78,6 +87,9 @@ MetalWeightIO::PendingLoad MetalWeightIO::submit_async(std::vector<FileSlice> sl
       if (all_handles_ok) {
         id<MTLIOCommandBuffer> cmd = [io_queue_ commandBuffer];
         if (cmd != nil) {
+          if (wait_event != nil && wait_value > 0) {
+            [cmd waitForEvent:wait_event value:wait_value];
+          }
           for (size_t i = 0; i < pending.slices.size(); ++i) {
             const FileSlice& s = pending.slices[i];
             if (s.length == 0) continue;
@@ -87,6 +99,23 @@ MetalWeightIO::PendingLoad MetalWeightIO::submit_async(std::vector<FileSlice> sl
                     sourceHandle:slice_handles[i]
               sourceHandleOffset:s.file_offset];
           }
+          auto stats = stats_;
+          const uint64_t load_bytes = pending.bytes;
+          const double submitted_at = pending.submitted_at;
+          auto done_time = std::make_shared<std::atomic<double>>(0.0);
+          pending.io_done_time = done_time;
+          [cmd addCompletedHandler:^(id<MTLIOCommandBuffer> completed) {
+            const double done = now_seconds();
+            done_time->store(done, std::memory_order_release);
+            if ([completed status] != MTLIOStatusComplete) {
+              stats->async_io_error.store(true, std::memory_order_relaxed);
+              return;
+            }
+            stats->bytes_loaded.fetch_add(load_bytes, std::memory_order_relaxed);
+            stats->used_metal_io_queue.store(true, std::memory_order_relaxed);
+            std::lock_guard lock(stats->mutex);
+            stats->io_seconds += std::max(0.0, done - submitted_at);
+          }];
           pending.event_ticket = ++next_ticket_;
           [cmd signalEvent:io_event_ value:pending.event_ticket];
           [cmd commit];
@@ -101,6 +130,30 @@ MetalWeightIO::PendingLoad MetalWeightIO::submit_async(std::vector<FileSlice> sl
   return pending;
 }
 
+bool MetalWeightIO::encode_wait(PendingLoad& pending, id<MTLCommandBuffer> cb) {
+  if (pending.bytes == 0) return true;
+  if (!io_queue_verified_ || pending.io_cmd == nil || io_event_ == nil || cb == nil ||
+      stats_->async_io_error.load(std::memory_order_relaxed)) {
+    return false;
+  }
+  if (@available(macOS 13.0, *)) {
+    const double encoded_at = now_seconds();
+    [cb encodeWaitForEvent:io_event_ value:pending.event_ticket];
+    const double done = pending.io_done_time ? pending.io_done_time->load(std::memory_order_acquire) : 0.0;
+    const double overlap = done > pending.submitted_at
+                               ? std::min(done - pending.submitted_at, std::max(0.0, encoded_at - pending.submitted_at))
+                               : std::max(0.0, encoded_at - pending.submitted_at);
+    {
+      std::lock_guard lock(stats_->mutex);
+      stats_->overlap_saved_seconds += overlap;
+    }
+    pending.io_cmd = nil;
+    pending.bytes = 0;
+    return true;
+  }
+  return false;
+}
+
 void MetalWeightIO::wait(PendingLoad& pending) {
   if (pending.bytes == 0) return;
   const double wait_t0 = now_seconds();
@@ -109,34 +162,79 @@ void MetalWeightIO::wait(PendingLoad& pending) {
       [pending.io_cmd waitUntilCompleted];
       const double done = now_seconds();
       if ([pending.io_cmd status] == MTLIOStatusComplete) {
-        used_metal_io_queue_ = true;
-        bytes_loaded_ += pending.bytes;
-        io_seconds_ += (done - pending.submitted_at);
-        stall_seconds_ += (done - wait_t0);
+        io_queue_verified_ = true;
+        const double io_dt = std::max(0.0, done - pending.submitted_at);
+        const double stall_dt = std::max(0.0, done - wait_t0);
+        {
+          std::lock_guard lock(stats_->mutex);
+          stats_->stall_seconds += stall_dt;
+          stats_->overlap_saved_seconds += std::max(0.0, io_dt - stall_dt);
+        }
         pending.io_cmd = nil;
+        pending.bytes = 0;
         return;
       }
     }
     // Fail-safe fallback to F_NOCACHE pread if MTLIOCommandBuffer could not service the volume.
     pending.io_cmd = nil;
     const double io_dt = pread_.read_slices_sync(pending.slices, [pending.dst contents], [pending.dst length]);
-    bytes_loaded_ += pending.bytes;
-    io_seconds_ += io_dt;
-    stall_seconds_ += (now_seconds() - wait_t0);
+    stats_->bytes_loaded.fetch_add(pending.bytes, std::memory_order_relaxed);
+    const double stall_dt = std::max(0.0, now_seconds() - wait_t0);
+    {
+      std::lock_guard lock(stats_->mutex);
+      stats_->io_seconds += io_dt;
+      stats_->stall_seconds += stall_dt;
+    }
+    pending.bytes = 0;
     return;
   }
 
   if (pending.pread_future.valid()) {
     const double io_dt = pending.pread_future.get();
-    bytes_loaded_ += pending.bytes;
-    io_seconds_ += io_dt;
-    stall_seconds_ += (now_seconds() - wait_t0);
+    const double done = now_seconds();
+    stats_->bytes_loaded.fetch_add(pending.bytes, std::memory_order_relaxed);
+    const double stall_dt = std::max(0.0, done - wait_t0);
+    const double wall_dt = std::max(0.0, done - pending.submitted_at);
+    {
+      std::lock_guard lock(stats_->mutex);
+      stats_->io_seconds += io_dt;
+      stats_->stall_seconds += stall_dt;
+      stats_->overlap_saved_seconds += std::max(0.0, wall_dt - stall_dt);
+    }
+    pending.bytes = 0;
   }
 }
 
 void MetalWeightIO::load_sync(std::vector<FileSlice> slices, id<MTLBuffer> dst) {
   PendingLoad p = submit_async(std::move(slices), dst);
   wait(p);
+}
+
+uint64_t MetalWeightIO::bytes_loaded() const noexcept {
+  return stats_->bytes_loaded.load(std::memory_order_relaxed);
+}
+
+double MetalWeightIO::io_seconds() const noexcept {
+  std::lock_guard lock(stats_->mutex);
+  return stats_->io_seconds;
+}
+
+double MetalWeightIO::stall_seconds() const noexcept {
+  std::lock_guard lock(stats_->mutex);
+  return stats_->stall_seconds;
+}
+
+double MetalWeightIO::overlap_saved_seconds() const noexcept {
+  std::lock_guard lock(stats_->mutex);
+  return stats_->overlap_saved_seconds;
+}
+
+bool MetalWeightIO::used_metal_io_queue() const noexcept {
+  return stats_->used_metal_io_queue.load(std::memory_order_relaxed);
+}
+
+bool MetalWeightIO::had_async_io_error() const noexcept {
+  return stats_->async_io_error.load(std::memory_order_relaxed);
 }
 
 }  // namespace lokahi

@@ -17,13 +17,19 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <limits>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
+#include <unistd.h>
 
 #include "common.h"
 #include "decoder_kernels_source.h"
@@ -32,6 +38,14 @@
 #include "metal/gpu_cores.h"
 #include "metal/metal_paged_kv.h"
 #include "metal/metal_weight_io.h"
+#include "thread_pool.h"
+#include "turboquant_attention_source.h"
+#if defined(LOKAHI_HAS_PRECOMPILED_METALLIB)
+#include <dispatch/dispatch.h>
+#include "decoder_kernels_30_metallib.h"
+#include "decoder_kernels_31_metallib.h"
+#include "turboquant_attention_30_metallib.h"
+#endif
 
 @interface LokahiBufferReservation : NSObject {
  @public
@@ -90,12 +104,74 @@ std::string ns_error(NSError* error) {
   return error ? std::string([[error localizedDescription] UTF8String]) : std::string("unknown error");
 }
 
+namespace {
+
+uint64_t fnv1a_bytes(const char* data, size_t len, uint64_t seed = 14695981039346656037ull) {
+  uint64_t h = seed;
+  for (size_t i = 0; i < len; ++i) {
+    h ^= static_cast<unsigned char>(data[i]);
+    h *= 1099511628211ull;
+  }
+  return h;
+}
+
+std::string shader_build_digest() {
+  static const std::string digest = [] {
+    uint64_t h = fnv1a_bytes(kDecoderKernelSource, std::strlen(kDecoderKernelSource));
+    h = fnv1a_bytes(kTurboQuantAttentionSource, std::strlen(kTurboQuantAttentionSource), h);
+    char buf[24];
+    std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+    return std::string(buf);
+  }();
+  return digest;
+}
+
+std::string sanitize_slug(const std::string& raw) {
+  std::string out;
+  out.reserve(raw.size());
+  for (char c : raw) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+      out.push_back(c);
+    } else if (!out.empty() && out.back() != '_') {
+      out.push_back('_');
+    }
+  }
+  return out.empty() ? "metal" : out;
+}
+
+std::mutex g_metal_cache_mutex;
+std::set<uint64_t> g_verified_layout_devices;
+std::unordered_map<uint64_t, MetalCompileResult> g_decoder_libraries;
+std::unordered_map<std::string, MetalCompileResult> g_paged_libraries;
+
+struct PipelineCacheState {
+  struct DeviceArchive {
+    id<MTLBinaryArchive> archive = nil;
+    std::string path;
+    bool loaded_from_disk = false;
+    bool dirty = false;
+  };
+  std::mutex mutex;
+  std::unordered_map<uint64_t, DeviceArchive> archives;
+  std::unordered_map<std::string, id<MTLComputePipelineState>> pipelines;
+  std::unordered_map<uint64_t, std::vector<MTLComputePipelineDescriptor*>> device_descriptors;
+};
+
+PipelineCacheState& pipeline_cache_state() {
+  static auto* state = new PipelineCacheState();
+  return *state;
+}
+
+}  // namespace
+
 void check_fragment_layout(id<MTLDevice> device, id<MTLCommandQueue> queue, id<MTLLibrary> library) {
-  NSError* error = nil;
-  id<MTLFunction> function = [library newFunctionWithName:@"simdgroup_layout_probe"];
-  LK_CHECK(function != nil, "metal: missing kernel simdgroup_layout_probe");
-  id<MTLComputePipelineState> probe = [device newComputePipelineStateWithFunction:function error:&error];
-  LK_CHECK(probe != nil, "metal: pipeline simdgroup_layout_probe: " + ns_error(error));
+  const uint64_t dev_id = static_cast<uint64_t>([device registryID]);
+  {
+    std::lock_guard<std::mutex> lock(g_metal_cache_mutex);
+    if (g_verified_layout_devices.count(dev_id) != 0) return;
+  }
+  id<MTLComputePipelineState> probe =
+      MetalPipelineCache::shared().get_or_compile(device, library, "decoder", "simdgroup_layout_probe");
   id<MTLBuffer> out = allocate_metal_buffer(device, 192 * sizeof(float), MTLResourceStorageModeShared);
   id<MTLCommandBuffer> cb = [queue commandBuffer];
   id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -117,24 +193,268 @@ void check_fragment_layout(id<MTLDevice> device, id<MTLCommandQueue> queue, id<M
   }
   LK_CHECK(matches, std::string("metal: ") + [[device name] UTF8String] +
                         " holds simdgroup matrix elements in a layout the kernels do not assume; use --backend cpu");
+  std::lock_guard<std::mutex> lock(g_metal_cache_mutex);
+  g_verified_layout_devices.insert(dev_id);
 }
 
-id<MTLLibrary> compile_kernels(id<MTLDevice> device) {
+MetalCompileResult compile_kernels_cached(id<MTLDevice> device) {
+  const uint64_t dev_id = static_cast<uint64_t>([device registryID]);
+  {
+    std::lock_guard<std::mutex> lock(g_metal_cache_mutex);
+    auto it = g_decoder_libraries.find(dev_id);
+    if (it != g_decoder_libraries.end() && it->second.library != nil) {
+      MetalCompileResult hit = it->second;
+      hit.cache_hit = true;
+      return hit;
+    }
+  }
   const MetalDeviceProfile profile = query_metal_device_profile(device);
+  MetalCompileResult res;
   NSError* error = nil;
+#if defined(LOKAHI_HAS_PRECOMPILED_METALLIB)
+  auto load_metallib = [&](const unsigned char* bytes, size_t size) -> id<MTLLibrary> {
+    dispatch_data_t data = dispatch_data_create(bytes, size, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    if (!data) return nil;
+    NSError* err = nil;
+    return [device newLibraryWithData:data error:&err];
+  };
   if (profile.supports_bfloat_mma) {
+    res.library = load_metallib(kDecoderMetallib31, kDecoderMetallib31_size);
+  }
+  if (res.library == nil) {
+    res.library = load_metallib(kDecoderMetallib30, kDecoderMetallib30_size);
+  }
+  if (res.library != nil) {
+    res.metallib_hit = true;
+  }
+#endif
+  if (res.library == nil && profile.supports_bfloat_mma) {
     // Metal 3.1 ((3 << 16) | 1) unlocks native bfloat and simdgroup_bfloat8x8 on M3-M6+.
     MTLCompileOptions* msl31 = [MTLCompileOptions new];
     msl31.languageVersion = static_cast<MTLLanguageVersion>((3u << 16) | 1u);
     id<MTLLibrary> lib31 = [device newLibraryWithSource:@(kDecoderKernelSource) options:msl31 error:&error];
-    if (lib31 != nil) return lib31;
-    error = nil;
+    if (lib31 != nil) res.library = lib31;
+    else error = nil;
   }
-  MTLCompileOptions* compile = [MTLCompileOptions new];
-  compile.languageVersion = MTLLanguageVersion3_0;
-  id<MTLLibrary> library = [device newLibraryWithSource:@(kDecoderKernelSource) options:compile error:&error];
-  LK_CHECK(library != nil, "metal: kernel compilation failed: " + ns_error(error));
-  return library;
+  if (res.library == nil) {
+    MTLCompileOptions* compile = [MTLCompileOptions new];
+    compile.languageVersion = MTLLanguageVersion3_0;
+    res.library = [device newLibraryWithSource:@(kDecoderKernelSource) options:compile error:&error];
+    LK_CHECK(res.library != nil, "metal: kernel compilation failed: " + ns_error(error));
+  }
+  std::lock_guard<std::mutex> lock(g_metal_cache_mutex);
+  auto [it, inserted] = g_decoder_libraries.emplace(dev_id, res);
+  if (!inserted) {
+    MetalCompileResult hit = it->second;
+    hit.cache_hit = true;
+    return hit;
+  }
+  return res;
+}
+
+id<MTLLibrary> compile_kernels(id<MTLDevice> device) {
+  return compile_kernels_cached(device).library;
+}
+
+MetalCompileResult compile_paged_library_cached(id<MTLDevice> device, const std::string& cache_key,
+                                                NSString* source, bool safe_math) {
+  const uint64_t dev_id = static_cast<uint64_t>([device registryID]);
+  const std::string full_key = std::to_string(dev_id) + "|" + cache_key + "|" + (safe_math ? "safe" : "fast");
+  {
+    std::lock_guard<std::mutex> lock(g_metal_cache_mutex);
+    auto it = g_paged_libraries.find(full_key);
+    if (it != g_paged_libraries.end() && it->second.library != nil) {
+      MetalCompileResult hit = it->second;
+      hit.cache_hit = true;
+      return hit;
+    }
+  }
+  MetalCompileResult res;
+  NSError* error = nil;
+#if defined(LOKAHI_HAS_PRECOMPILED_METALLIB)
+  if (cache_key == "default" && !safe_math) {
+    dispatch_data_t data =
+        dispatch_data_create(kTurboQuantMetallib30, kTurboQuantMetallib30_size, nullptr, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+    if (data) {
+      NSError* err = nil;
+      res.library = [device newLibraryWithData:data error:&err];
+      if (res.library != nil) res.metallib_hit = true;
+    }
+  }
+#endif
+  if (res.library == nil) {
+    MTLCompileOptions* compile = [MTLCompileOptions new];
+    compile.languageVersion = MTLLanguageVersion3_0;
+    if (safe_math) {
+#if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
+      if (@available(macOS 15.0, *)) compile.mathMode = MTLMathModeSafe;
+      else
+#endif
+      {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        compile.fastMathEnabled = false;
+#pragma clang diagnostic pop
+      }
+    }
+    res.library = [device newLibraryWithSource:source options:compile error:&error];
+    LK_CHECK(res.library != nil,
+             std::string("metal: ") + (safe_math ? "safe-math " : "") + "paged attention compilation failed: " +
+                 ns_error(error));
+  }
+  std::lock_guard<std::mutex> lock(g_metal_cache_mutex);
+  auto [it, inserted] = g_paged_libraries.emplace(full_key, res);
+  if (!inserted) {
+    MetalCompileResult hit = it->second;
+    hit.cache_hit = true;
+    return hit;
+  }
+  return res;
+}
+
+MetalPipelineCache& MetalPipelineCache::shared() {
+  static MetalPipelineCache instance;
+  return instance;
+}
+
+bool MetalPipelineCache::attach_binary_archive(id<MTLDevice> device, const std::string& cache_dir) {
+  std::string dir = cache_dir;
+  if (dir.empty()) {
+    if (const char* env = std::getenv("LOKAHI_METAL_CACHE_DIR"); env != nullptr && *env != '\0') {
+      dir = env;
+    }
+  }
+  if (dir.empty() || device == nil) return false;
+  const uint64_t dev_id = static_cast<uint64_t>([device registryID]);
+  const std::string gpu_slug = sanitize_slug(std::string([[device name] UTF8String]));
+  const std::string file_path = dir + "/lokahi_pso_" + shader_build_digest() + "_" + gpu_slug + ".metallib";
+
+  auto& state = pipeline_cache_state();
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    auto it = state.archives.find(dev_id);
+    if (it != state.archives.end() && it->second.path == file_path && it->second.archive != nil) {
+      return it->second.loaded_from_disk;
+    }
+  }
+
+  std::error_code ec;
+  std::filesystem::create_directories(dir, ec);
+  if (ec) return false;
+
+  id<MTLBinaryArchive> archive = nil;
+  bool loaded_from_disk = false;
+  if (@available(macOS 11.0, *)) {
+    NSError* err = nil;
+    if (std::filesystem::exists(file_path, ec) && !ec) {
+      MTLBinaryArchiveDescriptor* desc = [MTLBinaryArchiveDescriptor new];
+      desc.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:file_path.c_str()]];
+      archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+      if (archive != nil) loaded_from_disk = true;
+    }
+    if (archive == nil) {
+      MTLBinaryArchiveDescriptor* desc = [MTLBinaryArchiveDescriptor new];
+      desc.url = nil;
+      archive = [device newBinaryArchiveWithDescriptor:desc error:&err];
+    }
+  }
+  if (archive == nil) return false;
+  std::lock_guard<std::mutex> lock(state.mutex);
+  bool dirty = false;
+  if (!loaded_from_disk) {
+    auto dit = state.device_descriptors.find(dev_id);
+    if (dit != state.device_descriptors.end()) {
+      for (MTLComputePipelineDescriptor* desc : dit->second) {
+        NSError* add_err = nil;
+        if ([archive addComputePipelineFunctionsWithDescriptor:desc error:&add_err]) dirty = true;
+      }
+    }
+  }
+  state.archives[dev_id] = PipelineCacheState::DeviceArchive{archive, file_path, loaded_from_disk, dirty};
+  return loaded_from_disk;
+}
+
+id<MTLComputePipelineState> MetalPipelineCache::get_or_compile(id<MTLDevice> device, id<MTLLibrary> library,
+                                                               const std::string& lib_tag, const std::string& name,
+                                                               MTLFunctionConstantValues* constants,
+                                                               const std::string& variant_key) {
+  const uint64_t dev_id = static_cast<uint64_t>([device registryID]);
+  const std::string full_key = std::to_string(dev_id) + "|" + lib_tag + "|" + name + "|" + variant_key;
+  auto& state = pipeline_cache_state();
+  id<MTLBinaryArchive> archive = nil;
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    auto it = state.pipelines.find(full_key);
+    if (it != state.pipelines.end()) return it->second;
+    auto ait = state.archives.find(dev_id);
+    if (ait != state.archives.end()) archive = ait->second.archive;
+  }
+
+  NSError* error = nil;
+  id<MTLFunction> function = nil;
+  if (constants != nil) {
+    function = [library newFunctionWithName:@(name.c_str()) constantValues:constants error:&error];
+    LK_CHECK(function != nil, "metal: kernel " + name + "/" + variant_key + ": " + ns_error(error));
+  } else {
+    function = [library newFunctionWithName:@(name.c_str())];
+    LK_CHECK(function != nil, "metal: missing kernel " + name);
+  }
+
+  id<MTLComputePipelineState> pso = nil;
+  MTLComputePipelineDescriptor* desc = [MTLComputePipelineDescriptor new];
+  desc.computeFunction = function;
+  if (archive != nil) {
+    desc.binaryArchives = [NSArray arrayWithObject:archive];
+  }
+  pso = [device newComputePipelineStateWithDescriptor:desc options:MTLPipelineOptionNone reflection:nil error:&error];
+  LK_CHECK(pso != nil, "metal: pipeline " + name + (variant_key.empty() ? "" : "/" + variant_key) + ": " + ns_error(error));
+
+  std::lock_guard<std::mutex> lock(state.mutex);
+  auto [it, inserted] = state.pipelines.emplace(full_key, pso);
+  if (inserted) {
+    // Store descriptor without binaryArchives pointer so a newly attached archive can seed from it.
+    MTLComputePipelineDescriptor* seed_desc = [MTLComputePipelineDescriptor new];
+    seed_desc.computeFunction = function;
+    state.device_descriptors[dev_id].push_back(seed_desc);
+    if (archive != nil) {
+      auto ait = state.archives.find(dev_id);
+      if (ait != state.archives.end() && ait->second.archive == archive) {
+        NSError* add_err = nil;
+        if ([archive addComputePipelineFunctionsWithDescriptor:seed_desc error:&add_err]) {
+          ait->second.dirty = true;
+        }
+      }
+    }
+  }
+  return it->second;
+}
+
+void MetalPipelineCache::flush_binary_archive(id<MTLDevice> device) {
+  if (device == nil) return;
+  const uint64_t dev_id = static_cast<uint64_t>([device registryID]);
+  auto& state = pipeline_cache_state();
+  id<MTLBinaryArchive> archive = nil;
+  std::string path;
+  {
+    std::lock_guard<std::mutex> lock(state.mutex);
+    auto it = state.archives.find(dev_id);
+    if (it == state.archives.end() || !it->second.dirty || it->second.archive == nil) return;
+    archive = it->second.archive;
+    path = it->second.path;
+    it->second.dirty = false;
+  }
+  const std::string tmp_path = path + ".tmp." + std::to_string(static_cast<long>(::getpid()));
+  NSURL* tmp_url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:tmp_path.c_str()]];
+  NSError* err = nil;
+  if ([archive serializeToURL:tmp_url error:&err]) {
+    if (::rename(tmp_path.c_str(), path.c_str()) != 0) {
+      std::error_code ec;
+      std::filesystem::remove(tmp_path, ec);
+    }
+  } else {
+    std::error_code ec;
+    std::filesystem::remove(tmp_path, ec);
+  }
 }
 
 namespace {
@@ -242,10 +562,15 @@ struct UploadedWeightRegions {
   id<MTLDevice> device = nil;
   std::vector<Region> regions;
   size_t allocation_bytes = 0;
+  size_t zero_copy_bytes = 0;
+  size_t copied_bytes = 0;
 };
 
-// Packs read-only host regions into a few large GPU buffers, or wraps 16-byte-
-// aligned MappedFile shards zero-copy in unified memory via newBufferWithBytesNoCopy:.
+// Packs read-only host regions into a few large GPU buffers, or wraps aligned
+// MappedFile tensors zero-copy in unified memory via newBufferWithBytesNoCopy:.
+// Zero-copy is decided per tensor (not all-or-nothing per shard), so a single
+// misaligned 1-D norm never forces a multi-GB shard copy, and shards up to
+// [device maxBufferLength] (or page-aligned sub-windows above it) stay zero-copy.
 class WeightArena {
  public:
   explicit WeightArena(id<MTLDevice> device) : device_(device) {}
@@ -256,8 +581,8 @@ class WeightArena {
     }
   }
 
-  size_t add(const void* data, size_t bytes) {
-    items_.push_back({data, bytes, {}});
+  size_t add(const void* data, size_t bytes, size_t required_align = 8) {
+    items_.push_back({data, bytes, std::max<size_t>(1, required_align), {}});
     return items_.size() - 1;
   }
 
@@ -269,114 +594,181 @@ class WeightArena {
         auto& item = items_[i];
         const auto& region = shared->regions[i];
         const auto* base = static_cast<const uint8_t*>([region.ref.buffer contents]);
-        LK_CHECK(item.bytes == region.bytes && std::memcmp(item.data, base + region.ref.offset, item.bytes) == 0,
+        LK_CHECK(item.bytes == region.bytes &&
+                     (item.data == base + region.ref.offset ||
+                      std::memcmp(item.data, base + region.ref.offset, item.bytes) == 0),
                  "metal: shared weight region differs from the checkpoint");
         item.ref = region.ref;
       }
       bytes_ = shared->allocation_bytes;
+      zero_copy_bytes_ = shared->zero_copy_bytes;
+      copied_bytes_ = shared->copied_bytes;
       return;
     }
-    const size_t limit = std::min<size_t>(static_cast<size_t>([device_ maxBufferLength]), size_t(1) << 32);
+    const size_t max_buf = static_cast<size_t>([device_ maxBufferLength]);
+    const size_t copy_limit = std::min<size_t>(max_buf, size_t(1) << 32);
+    const size_t page = page_aligned_bytes(1);
 
-    // Zero-copy eligibility per MappedFile: every item referencing that shard must
-    // sit on a 16-byte boundary (required by Metal uint4/float4 device loads) and
-    // the shard must fit within a single MTLBuffer.
-    std::vector<bool> file_seen(mapped_files_.size(), false);
-    std::vector<bool> file_all_aligned(mapped_files_.size(), true);
-    std::vector<int> item_file(items_.size(), -1);
+    // Map each tensor to its owning MappedFile shard and check per-tensor alignment.
+    std::vector<std::vector<size_t>> file_zc_items(mapped_files_.size());
     for (size_t idx = 0; idx < items_.size(); ++idx) {
       const auto& item = items_[idx];
-      if (item.bytes == 0) continue;
+      if (item.bytes == 0 || !allow_zero_copy) continue;
+      if ((reinterpret_cast<uintptr_t>(item.data) & (item.align - 1)) != 0) continue;
       for (size_t f = 0; f < mapped_files_.size(); ++f) {
         if (mapped_files_[f]->contains_range(item.data, item.bytes)) {
-          item_file[idx] = static_cast<int>(f);
-          file_seen[f] = true;
-          if ((reinterpret_cast<uintptr_t>(item.data) & 15u) != 0 || mapped_files_[f]->mapped_size() > limit) {
-            file_all_aligned[f] = false;
-          }
+          file_zc_items[f].push_back(idx);
           break;
         }
       }
     }
 
-    std::vector<id<MTLBuffer>> zero_copy_buffers(mapped_files_.size(), nil);
+    auto make_zc_buffer = [&](const std::shared_ptr<MappedFile>& mf, size_t start_off, size_t length) -> id<MTLBuffer> {
+      id<MTLBuffer> zbuf = [device_ newBufferWithBytesNoCopy:const_cast<uint8_t*>(mf->data() + start_off)
+                                                      length:length
+                                                     options:MTLResourceStorageModeShared |
+                                                             MTLResourceHazardTrackingModeUntracked
+                                                 deallocator:nil];
+      if (zbuf != nil) {
+        auto* owner = [LokahiMappedFileOwner new];
+        owner->file = mf;
+        static char mapped_owner_key;
+        objc_setAssociatedObject(zbuf, &mapped_owner_key, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        buffers_.push_back(zbuf);
+        bytes_ += length;
+      }
+      return zbuf;
+    };
+
     for (size_t f = 0; f < mapped_files_.size(); ++f) {
-      if (!file_seen[f]) continue;
-      if (allow_zero_copy && file_all_aligned[f]) {
-        const auto& mf = mapped_files_[f];
-        id<MTLBuffer> zbuf = [device_ newBufferWithBytesNoCopy:const_cast<uint8_t*>(mf->data())
-                                                        length:mf->mapped_size()
-                                                       options:MTLResourceStorageModeShared |
-                                                               MTLResourceHazardTrackingModeUntracked
-                                                   deallocator:nil];
-        if (zbuf != nil) {
-          auto* owner = [LokahiMappedFileOwner new];
-          owner->file = mf;
-          static char mapped_owner_key;
-          objc_setAssociatedObject(zbuf, &mapped_owner_key, owner, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-          zero_copy_buffers[f] = zbuf;
-          buffers_.push_back(zbuf);
-          bytes_ += mf->mapped_size();
-          continue;
+      auto& candidates = file_zc_items[f];
+      const auto& mf = mapped_files_[f];
+      bool bound_any = false;
+      if (!candidates.empty()) {
+        if (mf->mapped_size() <= max_buf) {
+          id<MTLBuffer> zbuf = make_zc_buffer(mf, 0, mf->mapped_size());
+          if (zbuf != nil) {
+            for (size_t idx : candidates) {
+              const auto off = static_cast<NSUInteger>(static_cast<const uint8_t*>(items_[idx].data) - mf->data());
+              items_[idx].ref = {zbuf, off};
+              zero_copy_bytes_ += items_[idx].bytes;
+            }
+            bound_any = true;
+          }
+        } else {
+          // Shard exceeds [device maxBufferLength]: partition aligned tensors into
+          // page-aligned zero-copy windows that each fit within max_buf.
+          std::sort(candidates.begin(), candidates.end(), [&](size_t a, size_t b) {
+            return static_cast<const uint8_t*>(items_[a].data) < static_cast<const uint8_t*>(items_[b].data);
+          });
+          size_t k = 0;
+          while (k < candidates.size()) {
+            const size_t first_off =
+                static_cast<size_t>(static_cast<const uint8_t*>(items_[candidates[k]].data) - mf->data());
+            const size_t win_start = (first_off / page) * page;
+            size_t win_end = std::min(mf->mapped_size(), align_up(first_off + items_[candidates[k]].bytes, page));
+            if (win_end - win_start > max_buf) {
+              ++k;  // Single tensor exceeds max_buf; fallback path will fail closed or handle.
+              continue;
+            }
+            size_t end_k = k + 1;
+            while (end_k < candidates.size()) {
+              const size_t off =
+                  static_cast<size_t>(static_cast<const uint8_t*>(items_[candidates[end_k]].data) - mf->data());
+              const size_t next_end = std::min(mf->mapped_size(), align_up(off + items_[candidates[end_k]].bytes, page));
+              if (next_end - win_start > max_buf) break;
+              win_end = std::max(win_end, next_end);
+              ++end_k;
+            }
+            id<MTLBuffer> zbuf = make_zc_buffer(mf, win_start, win_end - win_start);
+            if (zbuf != nil) {
+              for (size_t t = k; t < end_k; ++t) {
+                const size_t idx = candidates[t];
+                const auto off = static_cast<NSUInteger>(
+                    static_cast<size_t>(static_cast<const uint8_t*>(items_[idx].data) - mf->data()) - win_start);
+                items_[idx].ref = {zbuf, off};
+                zero_copy_bytes_ += items_[idx].bytes;
+              }
+              bound_any = true;
+            }
+            k = end_k;
+          }
         }
       }
-      // Shard will be copied into aligned MTLBuffers below. If this decoder
-      // exclusively owns the loaded weights, release the shard's ByteBudget lease
-      // now so inference_budget() never double-charges 2x weight bytes during load.
-      if (exclusive_owner) mapped_files_[f]->release_lease();
+      // If zero tensors from this shard stayed zero-copy and this decoder exclusively
+      // owns the weights, release the mmap ByteBudget lease before copying below.
+      if (!bound_any && exclusive_owner) mf->release_lease();
     }
 
     std::vector<size_t> to_copy;
     to_copy.reserve(items_.size());
     for (size_t idx = 0; idx < items_.size(); ++idx) {
-      const int f = item_file[idx];
-      if (f >= 0 && zero_copy_buffers[static_cast<size_t>(f)] != nil) {
-        const auto& mf = mapped_files_[static_cast<size_t>(f)];
-        const auto off = static_cast<NSUInteger>(static_cast<const uint8_t*>(items_[idx].data) - mf->data());
-        items_[idx].ref = {zero_copy_buffers[static_cast<size_t>(f)], off};
-      } else {
-        to_copy.push_back(idx);
-      }
+      if (items_[idx].ref.buffer == nil) to_copy.push_back(idx);
     }
 
     size_t i = 0;
     while (i < to_copy.size()) {
       size_t total = 0;
       size_t j = i;
-      while (j < to_copy.size() && total + align_up(items_[to_copy[j]].bytes, 256) <= limit) {
+      while (j < to_copy.size() && total + align_up(items_[to_copy[j]].bytes, 256) <= copy_limit) {
         total += align_up(items_[to_copy[j]].bytes, 256);
         ++j;
       }
       LK_CHECK(j > i, "metal: tensor exceeds maxBufferLength");
-      id<MTLBuffer> buffer =
-          allocate_metal_buffer(device_, total, MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked);
+      id<MTLBuffer> buffer = allocate_metal_buffer(
+          device_, std::max<size_t>(total, 16), MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked);
       LK_CHECK(buffer != nil, "metal: weight allocation failed");
       uint8_t* base = static_cast<uint8_t*>([buffer contents]);
+      std::vector<std::pair<size_t, size_t>> jobs;
+      jobs.reserve(j - i);
       size_t offset = 0;
       for (size_t k = i; k < j; ++k) {
         auto& item = items_[to_copy[k]];
-        if (item.bytes > 0) std::memcpy(base + offset, item.data, item.bytes);
         item.ref = {buffer, offset};
+        if (item.bytes > 0) {
+          jobs.push_back({to_copy[k], offset});
+          copied_bytes_ += item.bytes;
+        }
         offset += align_up(item.bytes, 256);
       }
+      if (total >= 4ull * 1024 * 1024 && jobs.size() > 1) {
+        const unsigned threads = std::min<unsigned>(8u, std::max<unsigned>(2u, std::thread::hardware_concurrency()));
+        ThreadPool pool(threads);
+        pool.parallel_for(jobs.size(), [&](size_t b, size_t e) {
+          for (size_t t = b; t < e; ++t) {
+            const auto& item = items_[jobs[t].first];
+            std::memcpy(base + jobs[t].second, item.data, item.bytes);
+          }
+        });
+      } else {
+        for (const auto& [idx, dst_off] : jobs) {
+          const auto& item = items_[idx];
+          std::memcpy(base + dst_off, item.data, item.bytes);
+        }
+      }
       buffers_.push_back(buffer);
-      bytes_ += total;
+      bytes_ += std::max<size_t>(total, 16);
       i = j;
     }
     if (shared) {
       shared->device = device_;
       shared->allocation_bytes = bytes_;
+      shared->zero_copy_bytes = zero_copy_bytes_;
+      shared->copied_bytes = copied_bytes_;
       for (const auto& item : items_) shared->regions.push_back({item.ref, item.bytes});
     }
   }
 
   BufRef get(size_t index) const { return items_[index].ref; }
   size_t bytes() const { return bytes_; }
+  size_t zero_copy_bytes() const { return zero_copy_bytes_; }
+  size_t copied_bytes() const { return copied_bytes_; }
 
  private:
   struct Item {
     const void* data;
     size_t bytes;
+    size_t align;
     BufRef ref;
   };
   id<MTLDevice> device_;
@@ -384,6 +776,8 @@ class WeightArena {
   std::vector<Item> items_;
   std::vector<id<MTLBuffer>> buffers_;
   size_t bytes_ = 0;
+  size_t zero_copy_bytes_ = 0;
+  size_t copied_bytes_ = 0;
 };
 
 // Parameter blocks; layouts match the structs in decoder_kernels.metal.
@@ -494,6 +888,9 @@ class DecoderMetal final : public Model {
             options.kv_page_layout == "standard" && !options.kv_orthogonal_sketch)),
         max_resident_weight_bytes_(options.max_resident_weight_bytes),
         weight_prefetch_distance_(options.weight_prefetch_distance),
+        expert_pack_path_(options.expert_pack_path),
+        build_expert_pack_(options.build_expert_pack),
+        ssd_reserve_bytes_(options.ssd_reserve_bytes),
         tuning_(options.tuning) {
     @autoreleasepool {
       device_ = shared && shared->device ? shared->device : MTLCreateSystemDefaultDevice();
@@ -501,14 +898,23 @@ class DecoderMetal final : public Model {
       queue_ = [device_ newCommandQueue];
       profile_ = query_metal_device_profile(device_);
       gpu_cores_ = profile_.gpu_cores;
-      library_ = compile_kernels(device_);
+      const double t_metal0 = now_seconds();
+      load_stats_.metal_binary_archive_hit =
+          MetalPipelineCache::shared().attach_binary_archive(device_, options.metal_cache_dir);
+      const MetalCompileResult compiled = compile_kernels_cached(device_);
+      library_ = compiled.library;
+      load_stats_.metal_metallib_hit = compiled.metallib_hit;
       has_msl_bfloat_ = profile_.supports_bfloat_mma && ([library_ newFunctionWithName:@"qmm_bf"] != nil);
       check_fragment_layout(device_, queue_, library_);
+      load_stats_.metal_compile_seconds = now_seconds() - t_metal0;
       validate();
+      const double t_upload0 = now_seconds();
       upload(shared);
       if (shared == nullptr && w_.use_count() == 1) {
         w_->release_host_backing();
       }
+      load_stats_.weight_upload_seconds = now_seconds() - t_upload0;
+      const double t_kv0 = now_seconds();
       if (uses_paged_kv(kv_mode_)) {
         if (sequences_ > 1) paged_slot_info_.resize(static_cast<size_t>(sequences_));
         retain_hybrid_prefix_ = options.reuse_paged_prefix && c_.has_linear();
@@ -520,6 +926,11 @@ class DecoderMetal final : public Model {
       }
       allocate_state();
       zero_states(/*all=*/true);
+      load_stats_.kv_alloc_seconds = now_seconds() - t_kv0;
+      const double t_warm0 = now_seconds();
+      prewarm_pipelines();
+      MetalPipelineCache::shared().flush_binary_archive(device_);
+      load_stats_.pso_warm_seconds = now_seconds() - t_warm0;
     }
   }
 
@@ -575,13 +986,85 @@ class DecoderMetal final : public Model {
     st.pinned_layers = rolling_slots_ > 0 ? pinned_layers_ : static_cast<size_t>(c_.num_layers);
     st.rolling_slots = rolling_slots_;
     st.expert_cache_slots = moe_cache_ ? moe_cache_->capacity_slots() : 0;
+    st.expert_anchor_slots = moe_cache_ ? moe_cache_->anchor_slots() : 0;
+    st.expert_row_pack_active = moe_row_pack_active_;
     st.bytes_loaded = weight_io_ ? weight_io_->bytes_loaded() : 0;
     st.rolling_layer_loads = rolling_layer_loads_;
     st.expert_hits = moe_expert_hits_;
     st.expert_misses = moe_expert_misses_;
+    st.wave_prefill_waves = moe_wave_prefill_waves_;
     st.io_seconds = weight_io_ ? weight_io_->io_seconds() : 0.0;
     st.stall_seconds = weight_io_ ? weight_io_->stall_seconds() : 0.0;
+    st.overlap_saved_seconds = weight_io_ ? weight_io_->overlap_saved_seconds() : 0.0;
     return st;
+  }
+
+  size_t expert_cache_slots() const override { return moe_cache_ ? moe_cache_->capacity_slots() : 0; }
+  size_t pinned_backbone_weight_bytes() const override {
+    return moe_streaming_ ? moe_pinned_backbone_bytes_ : resident_weight_bytes();
+  }
+  size_t expert_row_weight_bytes() const override { return moe_streaming_ ? moe_slot_bytes_est_ : 0; }
+  size_t min_expert_cache_slots() const override { return moe_streaming_ ? moe_min_slots_ : 0; }
+  size_t max_expert_cache_slots() const override { return moe_streaming_ ? moe_max_slots_ : 0; }
+
+  bool resize_expert_cache(size_t target_slots) override {
+    if (!moe_streaming_ || !moe_cache_) return false;
+    const size_t clamped = std::clamp(target_slots, moe_min_slots_, moe_max_slots_);
+    if (clamped == moe_cache_->capacity_slots()) return true;
+    drain();
+    @autoreleasepool {
+      const size_t old_bytes = moe_cache_buf_ != nil ? static_cast<size_t>([moe_cache_buf_ length]) : 0;
+      std::array<size_t, 12> new_offsets{};
+      const size_t new_bytes = compute_moe_cache_layout(clamped, new_offsets);
+      id<MTLBuffer> next_buf = nil;
+      bool preserved = false;
+      try {
+        next_buf = allocate_metal_buffer(device_, new_bytes, MTLResourceStorageModeShared);
+        preserved = (next_buf != nil);
+      } catch (const ByteBudgetExceeded&) {
+        if (new_bytes >= old_bytes) return false;
+        // Tight-budget shrink: release the old cache buffer first so its ByteBudget lease
+        // drops before allocating the smaller buffer (anchors reload cleanly on demand).
+        rebind_moe_layers(nil, new_offsets);
+        moe_cache_buf_ = nil;
+        moe_cache_->clear();
+        try {
+          next_buf = allocate_metal_buffer(device_, new_bytes, MTLResourceStorageModeShared);
+        } catch (const ByteBudgetExceeded&) {
+          // Restore minimum working slots if even the shrunk target could not fit.
+          std::array<size_t, 12> min_offsets{};
+          const size_t min_bytes = compute_moe_cache_layout(moe_min_slots_, min_offsets);
+          moe_cache_buf_ = allocate_metal_buffer(device_, min_bytes, MTLResourceStorageModeShared);
+          std::memset([moe_cache_buf_ contents], 0, min_bytes);
+          (void)moe_cache_->resize(moe_min_slots_, moe_min_slots_);
+          moe_region_offsets_ = min_offsets;
+          rebind_moe_layers(moe_cache_buf_, moe_region_offsets_);
+          device_weight_bytes_ = moe_pinned_backbone_bytes_ + min_bytes;
+          return false;
+        }
+      }
+      if (next_buf == nil) return false;
+      auto rp = moe_cache_->resize(clamped, moe_min_slots_);
+      if (!rp.has_value()) return false;
+      auto* dst = static_cast<uint8_t*>([next_buf contents]);
+      std::memset(dst, 0, new_bytes);
+      if (preserved && moe_cache_buf_ != nil) {
+        const auto* src = static_cast<const uint8_t*>([moe_cache_buf_ contents]);
+        for (const auto& cp : rp->copies) {
+          for (size_t p = 0; p < moe_part_bytes_.size(); ++p) {
+            const size_t part = moe_part_bytes_[p];
+            if (part == 0) continue;
+            std::memcpy(dst + new_offsets[p] + static_cast<size_t>(cp.new_slot) * part,
+                        src + moe_region_offsets_[p] + static_cast<size_t>(cp.old_slot) * part, part);
+          }
+        }
+      }
+      moe_cache_buf_ = next_buf;
+      moe_region_offsets_ = new_offsets;
+      rebind_moe_layers(moe_cache_buf_, moe_region_offsets_);
+      device_weight_bytes_ = moe_pinned_backbone_bytes_ + new_bytes;
+      return true;
+    }
   }
 
   int max_sequences() const override { return sequences_; }
@@ -732,7 +1215,13 @@ class DecoderMetal final : public Model {
       return position_;
     }
   }
-  const std::vector<int32_t>& eos_token_ids() const override { return c_.eos_token_ids; }
+  const std::vector<int32_t>& eos_token_ids() const override { return eos_token_ids_; }
+  void add_eos_token_id(int32_t id) override {
+    if (id >= 0 && id < c_.vocab_size &&
+        std::find(eos_token_ids_.begin(), eos_token_ids_.end(), id) == eos_token_ids_.end()) {
+      eos_token_ids_.push_back(id);
+    }
+  }
 
   // The selected sequence's; the others keep their contexts.
   void reset() override {
@@ -1125,7 +1614,7 @@ class DecoderMetal final : public Model {
         return generate_speculative(prompt, max_new, sampling, stop_at_eos, timing, on_token, first_logits);
       }
       if (inference_budget()) out.reserve(static_cast<size_t>(max_new));
-      const auto& eos = c_.eos_token_ids;
+      const auto& eos = eos_token_ids_;
       auto is_eos = [&](int32_t t) { return std::find(eos.begin(), eos.end(), t) != eos.end(); };
       const int32_t* history = static_cast<const int32_t*>([history_ contents]);
 
@@ -1356,7 +1845,7 @@ class DecoderMetal final : public Model {
       g.dense_dtype = dense_dtype_code(l.dense_dtype);
       g.bf16 = l.dense_dtype == DType::BF16;
       const size_t bytes = static_cast<size_t>(l.rows) * static_cast<size_t>(l.cols) * dtype_size(l.dense_dtype);
-      const size_t data_id = arena.add(l.dense, bytes);
+      const size_t data_id = arena.add(l.dense, bytes, 8);
       fix.push_back({target, {data_id, data_id, data_id}});
       return g;
     }
@@ -1365,12 +1854,13 @@ class DecoderMetal final : public Model {
     g.bf16 = l.scale_dtype == DType::BF16;
     const size_t words = static_cast<size_t>(l.rows * l.words_per_row()) * 4;
     const size_t scales = static_cast<size_t>(l.rows * l.groups_per_row()) * 2;
-    fix.push_back({target, {arena.add(l.words, words), arena.add(l.scales, scales), arena.add(l.biases, scales)}});
+    fix.push_back({target, {arena.add(l.words, words, 8), arena.add(l.scales, scales, 2), arena.add(l.biases, scales, 2)}});
     return g;
   }
 
-  // Copies a stack of expert matrices into contiguous host staging (MLX's
-  // stacked tensors already are; per-expert modules are not) for the arena.
+  // Binds a stack of expert matrices zero-copy when already contiguous in the
+  // mapped checkpoint (MLX stacked expert tensors); falls back to staging copy
+  // only for per-expert split tensors.
   void add_experts(WeightArena& arena, const std::vector<Linear>& experts, GpuExperts* target) {
     const Linear& first = experts[0];
     target->rows = static_cast<int>(first.rows);
@@ -1384,16 +1874,46 @@ class DecoderMetal final : public Model {
     const size_t scales = static_cast<size_t>(first.rows * first.groups_per_row()) * (target->mxfp4 ? 1 : 2);
     std::array<size_t, 3> ids{};
     const std::array<size_t, 3> sizes = {words, scales, target->mxfp4 ? 0 : scales};
+    auto part_ptr = [&](int part, size_t e) -> const void* {
+      return part == 0   ? static_cast<const void*>(experts[e].words)
+             : part == 1 ? (target->mxfp4 ? static_cast<const void*>(experts[e].exponents)
+                                          : static_cast<const void*>(experts[e].scales))
+                         : static_cast<const void*>(experts[e].biases);
+    };
     for (int part = 0; part < 3; ++part) {
-      std::vector<uint8_t>& stage = staged_.emplace_back(std::max<size_t>(4, sizes[part] * experts.size()));
-      for (size_t e = 0; e < experts.size() && sizes[part] > 0; ++e) {
-        const void* source = part == 0   ? static_cast<const void*>(experts[e].words)
-                             : part == 1 ? (target->mxfp4 ? static_cast<const void*>(experts[e].exponents)
-                                                          : static_cast<const void*>(experts[e].scales))
-                                         : static_cast<const void*>(experts[e].biases);
-        std::memcpy(stage.data() + e * sizes[part], source, sizes[part]);
+      if (sizes[part] == 0) {
+        std::vector<uint8_t>& stage = staged_.emplace_back(4, 0);
+        ids[static_cast<size_t>(part)] = arena.add(stage.data(), stage.size(), 4);
+        continue;
       }
-      ids[static_cast<size_t>(part)] = arena.add(stage.data(), stage.size());
+      const size_t req_align = (part == 0) ? 8 : (target->mxfp4 ? 1 : 2);
+      const auto* base_ptr = static_cast<const uint8_t*>(part_ptr(part, 0));
+      bool contiguous = (base_ptr != nullptr);
+      for (size_t e = 1; contiguous && e < experts.size(); ++e) {
+        if (static_cast<const uint8_t*>(part_ptr(part, e)) != base_ptr + e * sizes[part]) {
+          contiguous = false;
+        }
+      }
+      if (contiguous) {
+        ids[static_cast<size_t>(part)] = arena.add(base_ptr, sizes[part] * experts.size(), req_align);
+        continue;
+      }
+      const size_t total = sizes[part] * experts.size();
+      std::vector<uint8_t>& stage = staged_.emplace_back(total);
+      if (total >= 4ull * 1024 * 1024 && experts.size() > 1) {
+        const unsigned threads = std::min<unsigned>(8u, std::max<unsigned>(2u, std::thread::hardware_concurrency()));
+        ThreadPool pool(threads);
+        pool.parallel_for(experts.size(), [&](size_t b, size_t end_e) {
+          for (size_t e = b; e < end_e; ++e) {
+            std::memcpy(stage.data() + e * sizes[part], part_ptr(part, e), sizes[part]);
+          }
+        });
+      } else {
+        for (size_t e = 0; e < experts.size(); ++e) {
+          std::memcpy(stage.data() + e * sizes[part], part_ptr(part, e), sizes[part]);
+        }
+      }
+      ids[static_cast<size_t>(part)] = arena.add(stage.data(), stage.size(), req_align);
     }
     expert_fix_.push_back({target, ids});
   }
@@ -1505,7 +2025,7 @@ class DecoderMetal final : public Model {
     std::vector<std::pair<GpuLinear*, std::array<size_t, 3>>> linear_fix;
     std::vector<std::pair<BufRef*, size_t>> vector_fix;
     auto add_vector = [&](std::span<const float> v, BufRef* target) {
-      vector_fix.push_back({target, arena.add(v.data(), v.size() * sizeof(float))});
+      vector_fix.push_back({target, arena.add(v.data(), v.size() * sizeof(float), 4)});
     };
 
     embed_ = add_linear(arena, w_->embed, linear_fix, &embed_);
@@ -1714,6 +2234,8 @@ class DecoderMetal final : public Model {
       add_vector(w_->mtp->final_norm, &mtp_final_norm_);
     }
     arena.finalize(shared, shared == nullptr && w_.use_count() == 1, /*allow_zero_copy=*/!want_stream);
+    load_stats_.zero_copy_weight_bytes = arena.zero_copy_bytes();
+    load_stats_.copied_weight_bytes = arena.copied_bytes();
     staged_.clear();  // the arena has copied the staged expert stacks
     for (auto& [target, ids] : expert_fix_) {
       target->words = arena.get(ids[0]);
@@ -1736,11 +2258,48 @@ class DecoderMetal final : public Model {
       setup_moe_expert_streamer(arena.bytes());
       device_weight_bytes_ = arena.bytes() + [moe_cache_buf_ length];
     } else if (rolling_slots_ > 0) {
+      if (weight_io_) {
+        std::vector<std::string> backing_paths;
+        for (const auto& layer_slices : unpinned_layer_slices_) {
+          for (const auto& s : layer_slices) {
+            if (!s.path.empty() &&
+                std::find(backing_paths.begin(), backing_paths.end(), s.path) == backing_paths.end()) {
+              backing_paths.push_back(s.path);
+            }
+          }
+        }
+        weight_io_->warm_handles(backing_paths);
+      }
       device_weight_bytes_ = arena.bytes() + rolling_slots_ * [rolling_bufs_[0] length];
       LK_CHECK(device_weight_bytes_ <= *max_resident_weight_bytes_,
                "metal: rolling residency exceeded max_resident_weight_bytes");
     } else {
       device_weight_bytes_ = arena.bytes();
+    }
+  }
+
+  size_t compute_moe_cache_layout(size_t slots, std::array<size_t, 12>& out_offsets) const noexcept {
+    size_t cursor = 0;
+    for (size_t p = 0; p < moe_part_bytes_.size(); ++p) {
+      out_offsets[p] = cursor;
+      cursor += align_up(std::max<size_t>(16, slots * moe_part_bytes_[p]), 256);
+    }
+    return cursor;
+  }
+
+  void rebind_moe_layers(id<MTLBuffer> buf, const std::array<size_t, 12>& offsets) {
+    for (size_t i = 0; i < w_->layers.size(); ++i) {
+      if (!c_.is_moe(static_cast<int>(i))) continue;
+      GpuLayer& G = layers_[i];
+      auto rebind = [&](GpuExperts& target, size_t p0, size_t bias_p) {
+        target.words = {buf, offsets[p0]};
+        target.scales = {buf, offsets[p0 + 1]};
+        target.biases = {buf, offsets[p0 + 2]};
+        target.bias = c_.expert_bias ? BufRef{buf, offsets[bias_p]} : placeholder_;
+      };
+      rebind(G.expert_gate, 0, 9);
+      rebind(G.expert_up, 3, 10);
+      rebind(G.expert_down, 6, 11);
     }
   }
 
@@ -1773,12 +2332,17 @@ class DecoderMetal final : public Model {
 
     moe_part_bytes_ = {gu_words, gu_scales, gu_biases, gu_words, gu_scales, gu_biases,
                        d_words, d_scales, d_biases, gu_out_bias, gu_out_bias, d_out_bias};
+    moe_pinned_backbone_bytes_ = pinned_arena_bytes;
+    moe_slot_bytes_est_ = 0;
+    moe_slots_cacheline_disjoint_ = true;
+    for (size_t p = 0; p < 9; ++p) {
+      moe_slot_bytes_est_ += moe_part_bytes_[p];
+      if (moe_part_bytes_[p] > 0 && (moe_part_bytes_[p] % 64) != 0) moe_slots_cacheline_disjoint_ = false;
+    }
+    moe_slot_bytes_est_ += moe_part_bytes_[9] + moe_part_bytes_[10] + moe_part_bytes_[11];
     auto cache_bytes_for = [&](size_t slots) {
-      size_t total = 0;
-      for (size_t p = 0; p < moe_part_bytes_.size(); ++p) {
-        total += align_up(std::max<size_t>(16, slots * moe_part_bytes_[p]), 256);
-      }
-      return total;
+      std::array<size_t, 12> tmp{};
+      return compute_moe_cache_layout(slots, tmp);
     };
 
     const size_t headroom = budget - pinned_arena_bytes;
@@ -1788,6 +2352,8 @@ class DecoderMetal final : public Model {
                                ") cannot hold pinned MoE backbone plus top-" + std::to_string(min_slots) + " experts");
     }
     const size_t max_slots = moe_layer_count * static_cast<size_t>(c_.num_experts);
+    moe_min_slots_ = min_slots;
+    moe_max_slots_ = max_slots;
     size_t lo = min_slots, hi = max_slots;
     while (lo < hi) {
       const size_t mid = lo + (hi - lo + 1) / 2;
@@ -1795,17 +2361,19 @@ class DecoderMetal final : public Model {
       else hi = mid - 1;
     }
     const size_t slots = lo;
-    const size_t total_buf = cache_bytes_for(slots);
-    moe_cache_buf_ = allocate_metal_buffer(
-        device_, total_buf, MTLResourceStorageModeShared | MTLResourceHazardTrackingModeUntracked);
+    const size_t total_buf = compute_moe_cache_layout(slots, moe_region_offsets_);
+    moe_cache_buf_ = allocate_metal_buffer(device_, total_buf, MTLResourceStorageModeShared);
     LK_CHECK(moe_cache_buf_ != nil, "metal: ExpertCache buffer allocation failed");
     std::memset([moe_cache_buf_ contents], 0, total_buf);
 
-    size_t cursor = 0;
-    for (size_t p = 0; p < moe_part_bytes_.size(); ++p) {
-      moe_region_offsets_[p] = cursor;
-      cursor += align_up(std::max<size_t>(16, slots * moe_part_bytes_[p]), 256);
+    // Precompute contiguous packed expert-row layout (for LOKAHIPK single-read I/O).
+    size_t row_cur = 0;
+    for (size_t p = 0; p < 9; ++p) {
+      moe_row_bank_offsets_[p] = row_cur;
+      if (moe_part_bytes_[p] > 0) row_cur = align_up(row_cur + moe_part_bytes_[p], 16);
     }
+    moe_row_packed_bytes_ = row_cur;
+    moe_row_stride_ = align_up(std::max<size_t>(16, moe_row_packed_bytes_), 256);
 
     moe_expert_slices_.resize(w_->layers.size());
     if (c_.expert_bias) moe_expert_out_biases_.resize(w_->layers.size());
@@ -1861,9 +2429,114 @@ class DecoderMetal final : public Model {
         };
       }
     }
-    moe_cache_ = std::make_unique<ExpertCache>(c_.num_layers, c_.num_experts, slots);
+
+    // Optional contiguous 4 KiB-aligned LOKAHIPK expert-row pack (turns 9 scattered reads
+    // per cold expert into 1 contiguous direct NVMe I/O).
+    std::filesystem::path pack_path;
+    if (!expert_pack_path_.empty()) {
+      pack_path = expert_pack_path_;
+    } else if (w_->checkpoint && !w_->checkpoint->files().empty() && w_->checkpoint->files()[0]) {
+      pack_path = std::filesystem::path(w_->checkpoint->files()[0]->path()).parent_path() / "lokahi_experts.pack";
+    }
+    if (!pack_path.empty()) {
+      std::error_code ec;
+      const bool exists = std::filesystem::exists(pack_path, ec) && !ec;
+      if (!exists && build_expert_pack_) {
+        std::vector<std::vector<std::byte>> row_blobs;
+        std::vector<WeightPackWriteEntry> entries;
+        row_blobs.reserve(moe_layer_count * static_cast<size_t>(c_.num_experts));
+        entries.reserve(moe_layer_count * static_cast<size_t>(c_.num_experts));
+        for (size_t i = 0; i < w_->layers.size(); ++i) {
+          if (!c_.is_moe(static_cast<int>(i))) continue;
+          const DecoderLayer& L = w_->layers[i];
+          for (int e = 0; e < c_.num_experts; ++e) {
+            const auto ue = static_cast<size_t>(e);
+            std::vector<std::byte> blob(moe_row_packed_bytes_, std::byte{0});
+            auto copy_bank = [&](const Linear& m, bool mxfp4, size_t p0) {
+              if (moe_part_bytes_[p0] > 0) {
+                std::memcpy(blob.data() + moe_row_bank_offsets_[p0], m.words, moe_part_bytes_[p0]);
+              }
+              if (moe_part_bytes_[p0 + 1] > 0) {
+                const void* sp = mxfp4 ? static_cast<const void*>(m.exponents)
+                                       : static_cast<const void*>(m.scales);
+                std::memcpy(blob.data() + moe_row_bank_offsets_[p0 + 1], sp, moe_part_bytes_[p0 + 1]);
+              }
+              if (!mxfp4 && moe_part_bytes_[p0 + 2] > 0) {
+                std::memcpy(blob.data() + moe_row_bank_offsets_[p0 + 2], m.biases, moe_part_bytes_[p0 + 2]);
+              }
+            };
+            copy_bank(L.expert_gate[ue], mxfp4_gu, 0);
+            copy_bank(L.expert_up[ue], mxfp4_gu, 3);
+            copy_bank(L.expert_down[ue], mxfp4_d, 6);
+            row_blobs.push_back(std::move(blob));
+            entries.push_back(WeightPackWriteEntry{
+                "moe.L" + std::to_string(i) + ".E" + std::to_string(e),
+                std::span<const std::byte>(row_blobs.back())});
+          }
+        }
+        write_native_weight_pack(pack_path, entries, 4096, ssd_reserve_bytes_);
+      }
+      if (std::filesystem::exists(pack_path, ec) && !ec) {
+        NativeWeightPack pack(pack_path);
+        std::vector<std::vector<FileSlice>> row_slices(w_->layers.size());
+        bool all_match = true;
+        for (size_t i = 0; i < w_->layers.size() && all_match; ++i) {
+          if (!c_.is_moe(static_cast<int>(i))) continue;
+          row_slices[i].resize(static_cast<size_t>(c_.num_experts));
+          for (int e = 0; e < c_.num_experts; ++e) {
+            const std::string key = "moe.L" + std::to_string(i) + ".E" + std::to_string(e);
+            const auto* entry = pack.find(key);
+            if (!entry || entry->length != moe_row_packed_bytes_) {
+              all_match = false;
+              break;
+            }
+            row_slices[i][static_cast<size_t>(e)] = FileSlice{pack.path().string(), entry->offset, entry->length, 0};
+          }
+        }
+        if (all_match) {
+          moe_expert_row_slices_ = std::move(row_slices);
+          moe_row_pack_active_ = true;
+        }
+      }
+    }
+
+    const size_t min_dyn = std::max<size_t>(2, min_slots);
+    moe_cache_ = std::make_unique<ExpertCache>(c_.num_layers, c_.num_experts, slots,
+                                               /*anchor_slots_per_layer=*/1, min_dyn);
     weight_io_ = std::make_unique<MetalWeightIO>(device_);
-    streamed_chosen_ = shared_buffer(static_cast<size_t>(chunk_) * static_cast<size_t>(c_.experts_per_token) * sizeof(int32_t));
+    // Eagerly open MTLIOFileHandle and F_NOCACHE fds for all backing expert files so
+    // streamed cold misses stay valid even if the host unlinks temporary snapshot paths.
+    {
+      std::vector<std::string> backing_paths;
+      auto record_path = [&](const std::string& p) {
+        if (!p.empty() && std::find(backing_paths.begin(), backing_paths.end(), p) == backing_paths.end()) {
+          backing_paths.push_back(p);
+        }
+      };
+      if (moe_row_pack_active_) {
+        for (const auto& layer_rows : moe_expert_row_slices_) {
+          for (const auto& s : layer_rows) record_path(s.path);
+        }
+      } else {
+        for (const auto& layer_slices : moe_expert_slices_) {
+          for (const auto& exp_slices : layer_slices) {
+            for (const auto& s : exp_slices) record_path(s.path);
+          }
+        }
+      }
+      weight_io_->warm_handles(backing_paths);
+    }
+    const size_t max_pairs = static_cast<size_t>(chunk_) * static_cast<size_t>(c_.experts_per_token);
+    streamed_chosen_ = shared_buffer(max_pairs * sizeof(int32_t));
+    warm_chosen_ = shared_buffer(max_pairs * sizeof(int32_t));
+    miss_chosen_ = shared_buffer(max_pairs * sizeof(int32_t));
+    const size_t max_tiles = moe_tile_capacity(static_cast<size_t>(chunk_));
+    for (size_t i = 0; i < 3; ++i) {
+      wave_chosen_[i] = shared_buffer(max_pairs * sizeof(int32_t));
+      wave_order_[i] = shared_buffer(max_pairs * sizeof(int32_t));
+      wave_tiles_[i] = shared_buffer(max_tiles * 4 * sizeof(int32_t));
+      wave_tile_count_[i] = shared_buffer(sizeof(int32_t));
+    }
     moe_streaming_ = true;
   }
 
@@ -2093,18 +2766,16 @@ class DecoderMetal final : public Model {
   id<MTLComputePipelineState> pipeline(const std::string& name) {
     auto it = pipelines_.find(name);
     if (it != pipelines_.end()) return it->second;
-    NSError* error = nil;
-    id<MTLFunction> function = [library_ newFunctionWithName:@(name.c_str())];
-    LK_CHECK(function != nil, "metal: missing kernel " + name);
-    id<MTLComputePipelineState> pso = [device_ newComputePipelineStateWithFunction:function error:&error];
-    LK_CHECK(pso != nil, "metal: pipeline " + name + ": " + ns_error(error));
+    id<MTLComputePipelineState> pso =
+        MetalPipelineCache::shared().get_or_compile(device_, library_, "decoder", name);
     pipelines_[name] = pso;
     return pso;
   }
 
   id<MTLComputePipelineState> quant_pipeline(const std::string& name, const GpuLinear& l) {
-    const std::string key = name + "/" + std::to_string(l.bits) + "/" + std::to_string(l.group) + "/" +
-                            (l.bf16 ? "bf16" : "f16") + (l.mxfp4 ? "/mxfp4" : "");
+    const std::string variant = std::to_string(l.bits) + "/" + std::to_string(l.group) + "/" +
+                                (l.bf16 ? "bf16" : "f16") + (l.mxfp4 ? "/mxfp4" : "");
+    const std::string key = name + "/" + variant;
     auto it = pipelines_.find(key);
     if (it != pipelines_.end()) return it->second;
     MTLFunctionConstantValues* values = [MTLFunctionConstantValues new];
@@ -2114,13 +2785,218 @@ class DecoderMetal final : public Model {
     [values setConstantValue:&group type:MTLDataTypeInt atIndex:1];
     [values setConstantValue:&bf16 type:MTLDataTypeBool atIndex:2];
     [values setConstantValue:&mxfp4 type:MTLDataTypeBool atIndex:3];
-    NSError* error = nil;
-    id<MTLFunction> function = [library_ newFunctionWithName:@(name.c_str()) constantValues:values error:&error];
-    LK_CHECK(function != nil, "metal: kernel " + key + ": " + ns_error(error));
-    id<MTLComputePipelineState> pso = [device_ newComputePipelineStateWithFunction:function error:&error];
-    LK_CHECK(pso != nil, "metal: pipeline " + key + ": " + ns_error(error));
+    id<MTLComputePipelineState> pso =
+        MetalPipelineCache::shared().get_or_compile(device_, library_, "decoder", name, values, variant);
     pipelines_[key] = pso;
     return pso;
+  }
+
+  // Compiles the model's hot prefill and decode pipelines in parallel during load
+  // so the first prompt token (TTFT) never pays Metal JIT compilation latency.
+  void prewarm_pipelines() {
+    struct WarmJob {
+      std::string name;
+      bool quantized = false;
+      int bits = 0, group = 0;
+      bool bf16 = false, mxfp4 = false;
+    };
+    std::vector<WarmJob> jobs;
+    std::set<std::string> seen;
+    auto add_plain = [&](const std::string& name) {
+      if (name.empty() || !seen.insert("P|" + name).second) return;
+      if ([library_ newFunctionWithName:@(name.c_str())] == nil) return;
+      jobs.push_back({name, false, 0, 0, false, false});
+    };
+    auto add_quant = [&](const std::string& name, int bits, int group, bool bf16, bool mxfp4) {
+      if (bits <= 0 || group <= 0) return;
+      const std::string key = "Q|" + name + "/" + std::to_string(bits) + "/" + std::to_string(group) + "/" +
+                              (bf16 ? "bf16" : "f16") + (mxfp4 ? "/mxfp4" : "");
+      if (!seen.insert(key).second) return;
+      jobs.push_back({name, true, bits, group, bf16, mxfp4});
+    };
+
+    // Core non-quantized ops used on every prefill & decode pass.
+    add_plain(embed_.dense ? "dense_embed_rows" : "");
+    add_plain("rms_norm_rows");
+    add_plain("residual_norm_rows");
+    add_plain("argmax_vocab");
+    add_plain("floats_to_half");
+    if (c_.final_logit_softcapping > 0.0f) add_plain("softcap");
+    if (paged_) {
+      add_plain("qk_norm_rope_store_paged");
+    } else if (!c_.mla()) {
+      add_plain(kv_f16_ ? "qk_norm_rope_store_h" : "qk_norm_rope_store");
+      add_plain("attn_reduce");
+    }
+    if (c_.attn_output_gate) {
+      add_plain("split_query_gate");
+      add_plain("mul_sigmoid");
+    }
+
+    // Collect distinct quantized matrix formats and head dims in this checkpoint.
+    using QFmt = std::tuple<int, int, bool, bool>;
+    std::set<QFmt> linear_fmts;
+    std::set<QFmt> expert_fmts;
+    std::set<int> head_dims;
+    bool has_dense_linear = false;
+    auto record_linear = [&](const GpuLinear& l) {
+      if (l.rows <= 0 || l.cols <= 0) return;
+      if (l.dense) has_dense_linear = true;
+      else linear_fmts.emplace(l.bits, l.group, l.bf16, l.mxfp4);
+    };
+    record_linear(embed_);
+    if (!tied_) record_linear(lm_head_);
+    for (size_t i = 0; i < static_cast<size_t>(c_.num_layers); ++i) {
+      const GpuLayer& G = layers_[i];
+      if (G.linear) {
+        if (G.grouped) {
+          record_linear(G.in_qkvz);
+          record_linear(G.in_ba);
+        } else {
+          record_linear(G.in_qkv);
+          record_linear(G.in_z);
+          record_linear(G.in_b);
+          record_linear(G.in_a);
+        }
+        record_linear(G.out_proj);
+      } else {
+        record_linear(G.q);
+        if (G.own_kv && !c_.mla()) record_linear(G.k);
+        if (G.own_kv && !G.k_eq_v && !c_.mla()) record_linear(G.v);
+        record_linear(G.o);
+        if (G.head_dim > 0) head_dims.insert(G.head_dim);
+      }
+      if (!G.moe || c_.experts_beside_mlp) {
+        record_linear(G.gate);
+        record_linear(G.up);
+        record_linear(G.down);
+      }
+      if (G.moe) {
+        if (!G.router_dense) record_linear(G.router);
+        else add_plain("dense_rows");
+        if (c_.shared_intermediate > 0) {
+          record_linear(G.shared_gate);
+          record_linear(G.shared_up);
+          record_linear(G.shared_down);
+        }
+        if (G.expert_gate.rows > 0)
+          expert_fmts.emplace(G.expert_gate.bits, G.expert_gate.group, G.expert_gate.bf16, G.expert_gate.mxfp4);
+        if (G.expert_down.rows > 0)
+          expert_fmts.emplace(G.expert_down.bits, G.expert_down.group, G.expert_down.bf16, G.expert_down.mxfp4);
+      }
+    }
+
+    if (has_dense_linear) {
+      add_plain("dense_mv");
+      add_plain("dense_mv_n");
+      add_plain("dense_mm_f");
+    }
+    if (!embed_.dense) {
+      add_quant("embed_rows", embed_.bits, embed_.group, embed_.bf16, embed_.mxfp4);
+    }
+    for (const auto& [bits, group, bf16, mxfp4] : linear_fmts) {
+      add_quant("qmv", bits, group, bf16, mxfp4);
+      add_quant("qmv_qkv", bits, group, bf16, mxfp4);
+      add_quant("qmv_glu", bits, group, bf16, mxfp4);
+      add_quant("qmv_split_k", bits, group, bf16, mxfp4);
+      add_plain("qmv_split_reduce");
+      add_quant("qmv_n", bits, group, bf16, mxfp4);
+      if (bits == 4 && !mxfp4) {
+        add_quant("qmv_mma", bits, group, bf16, mxfp4);
+        add_quant("qmv_mma16", bits, group, bf16, mxfp4);
+      }
+      if (c_.num_experts == 0 && !prefill_f32_inputs_) {
+        add_quant("qmm_hx", bits, group, bf16, mxfp4);
+        add_quant("qmm_h", bits, group, bf16, mxfp4);
+        add_quant("qmm_pair_hx", bits, group, bf16, mxfp4);
+        add_quant("qmm_glu_hx", bits, group, bf16, mxfp4);
+        add_quant("qmm_glu_hxh", bits, group, bf16, mxfp4);
+        if (profile_.has_dynamic_caching) {
+          add_quant("qmm_32x64_hx", bits, group, bf16, mxfp4);
+          add_quant("qmm_64x64_hx", bits, group, bf16, mxfp4);
+        }
+      } else {
+        const char* mm = has_msl_bfloat_ ? "qmm_bf" : "qmm_fh";
+        add_quant(mm, bits, group, bf16, mxfp4);
+        if (profile_.has_dynamic_caching) {
+          add_quant(has_msl_bfloat_ ? "qmm_32x64_bf" : "qmm_32x64_fh", bits, group, bf16, mxfp4);
+          if (has_msl_bfloat_) add_quant("qmm_64x64_bf", bits, group, bf16, mxfp4);
+        }
+      }
+      if (c_.has_linear()) {
+        add_quant("qmv_gdn4", bits, group, bf16, mxfp4);
+        add_quant("qmv_gdn2", bits, group, bf16, mxfp4);
+      }
+    }
+    if (!expert_fmts.empty()) {
+      add_plain(c_.n_group > 1 ? "moe_route_grouped" : "moe_route");
+      add_plain("moe_sort");
+      add_plain("moe_combine");
+      for (const auto& [bits, group, bf16, mxfp4] : expert_fmts) {
+        add_quant("qmv_gather_glu", bits, group, bf16, mxfp4);
+        add_quant("qmv_gather", bits, group, bf16, mxfp4);
+        if (!mxfp4) {
+          add_quant(has_msl_bfloat_ ? "moe_qmm_bf" : "moe_qmm_h", bits, group, bf16, mxfp4);
+          add_quant(has_msl_bfloat_ ? "moe_qmm_glu_bf" : "moe_qmm_glu_h", bits, group, bf16, mxfp4);
+        }
+      }
+    }
+    for (int d : head_dims) {
+      if (paged_) {
+        add_plain("attn_flash_paged_d" + std::to_string(d));
+      } else {
+        add_plain("attn_flash_d" + std::to_string(d) + (kv_f16_ ? "_h" : ""));
+      }
+    }
+    if (c_.has_linear()) {
+      add_plain("gdn_prep_fused");
+      add_plain("gdn_conv_rows");
+      add_plain("gdn_qk_norm");
+      add_plain("gdn_gates");
+      add_plain("gated_rms_norm_simd");
+      const std::string k_suffix = "_k" + std::to_string(c_.linear_k_dim);
+      add_plain("gdn_recurrence" + k_suffix);
+      add_plain("gdn_recurrence_rows" + k_suffix);
+      add_plain("gdn_chunk" + k_suffix);
+    }
+
+    if (jobs.empty()) return;
+    std::vector<std::pair<std::string, id<MTLComputePipelineState>>> compiled(jobs.size());
+    auto run_job = [&](size_t idx) {
+      @autoreleasepool {
+        const WarmJob& job = jobs[idx];
+        if (!job.quantized) {
+          id<MTLComputePipelineState> pso =
+              MetalPipelineCache::shared().get_or_compile(device_, library_, "decoder", job.name);
+          compiled[idx] = {job.name, pso};
+        } else {
+          const std::string variant = std::to_string(job.bits) + "/" + std::to_string(job.group) + "/" +
+                                      (job.bf16 ? "bf16" : "f16") + (job.mxfp4 ? "/mxfp4" : "");
+          MTLFunctionConstantValues* values = [MTLFunctionConstantValues new];
+          int bits = job.bits, group = job.group;
+          bool bf16 = job.bf16, mxfp4 = job.mxfp4;
+          [values setConstantValue:&bits type:MTLDataTypeInt atIndex:0];
+          [values setConstantValue:&group type:MTLDataTypeInt atIndex:1];
+          [values setConstantValue:&bf16 type:MTLDataTypeBool atIndex:2];
+          [values setConstantValue:&mxfp4 type:MTLDataTypeBool atIndex:3];
+          id<MTLComputePipelineState> pso =
+              MetalPipelineCache::shared().get_or_compile(device_, library_, "decoder", job.name, values, variant);
+          compiled[idx] = {job.name + "/" + variant, pso};
+        }
+      }
+    };
+    const unsigned threads = std::min<unsigned>(4u, std::max<unsigned>(1u, std::thread::hardware_concurrency()));
+    if (threads > 1 && jobs.size() > 2) {
+      ThreadPool pool(threads);
+      pool.parallel_for(jobs.size(), [&](size_t b, size_t e) {
+        for (size_t i = b; i < e; ++i) run_job(i);
+      });
+    } else {
+      for (size_t i = 0; i < jobs.size(); ++i) run_job(i);
+    }
+    for (auto& [key, pso] : compiled) {
+      if (pso != nil) pipelines_[key] = pso;
+    }
   }
 
   // ---- encoding helpers ---------------------------------------------------
@@ -3476,7 +4352,246 @@ class DecoderMetal final : public Model {
         threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
   }
 
-  void encode_streamed_experts(__strong id<MTLComputeCommandEncoder>& enc, const GpuLayer& G, size_t layer_idx, int n,
+  void ensure_moe_row_staging(size_t idx, size_t miss_count) {
+    const size_t needed = std::max<size_t>(1, miss_count) * moe_row_stride_;
+    if (moe_row_staging_[idx] == nil || [moe_row_staging_[idx] length] < needed) {
+      moe_row_staging_[idx] = allocate_metal_buffer(device_, needed, MTLResourceStorageModeShared);
+      LK_CHECK(moe_row_staging_[idx] != nil, "metal: MoE expert-row staging allocation failed");
+    }
+  }
+
+  MetalWeightIO::PendingLoad submit_moe_misses(size_t layer_idx, std::span<const ExpertCache::Miss> misses,
+                                               size_t staging_idx) {
+    if (misses.empty()) return {};
+    if (moe_row_pack_active_) {
+      ensure_moe_row_staging(staging_idx, misses.size());
+      std::vector<FileSlice> slices;
+      slices.reserve(misses.size());
+      const auto& row_table = moe_expert_row_slices_[layer_idx];
+      for (size_t i = 0; i < misses.size(); ++i) {
+        FileSlice s = row_table[static_cast<size_t>(misses[i].expert)];
+        s.dst_offset = i * moe_row_stride_;
+        slices.push_back(std::move(s));
+      }
+      return weight_io_->submit_async(std::move(slices), moe_row_staging_[staging_idx], static_cast<int>(staging_idx));
+    }
+    std::vector<FileSlice> slices;
+    slices.reserve(misses.size() * 9);
+    const auto& layer_table = moe_expert_slices_[layer_idx];
+    for (const auto& miss : misses) {
+      const auto& es = layer_table[static_cast<size_t>(miss.expert)];
+      for (size_t p = 0; p < 9; ++p) {
+        if (es[p].length == 0) continue;
+        FileSlice s = es[p];
+        s.dst_offset = moe_region_offsets_[p] + static_cast<size_t>(miss.slot) * moe_part_bytes_[p];
+        slices.push_back(std::move(s));
+      }
+    }
+    return weight_io_->submit_async(std::move(slices), moe_cache_buf_, static_cast<int>(staging_idx));
+  }
+
+  void copy_moe_miss_biases(size_t layer_idx, std::span<const ExpertCache::Miss> misses) {
+    if (!c_.expert_bias || misses.empty()) return;
+    auto* cache_bytes = static_cast<uint8_t*>([moe_cache_buf_ contents]);
+    const auto& ob = moe_expert_out_biases_[layer_idx];
+    for (const auto& miss : misses) {
+      for (size_t b = 0; b < 3; ++b) {
+        const size_t part_idx = 9 + b;
+        const size_t row_bytes = moe_part_bytes_[part_idx];
+        std::memcpy(cache_bytes + moe_region_offsets_[part_idx] + static_cast<size_t>(miss.slot) * row_bytes,
+                    reinterpret_cast<const uint8_t*>(ob[b].data()) + static_cast<size_t>(miss.expert) * row_bytes,
+                    row_bytes);
+      }
+    }
+  }
+
+  void encode_scatter_packed_rows(id<MTLCommandBuffer> cb, std::span<const ExpertCache::Miss> misses,
+                                  size_t staging_idx) {
+    if (!moe_row_pack_active_ || misses.empty()) return;
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    id<MTLBuffer> src = moe_row_staging_[staging_idx];
+    for (size_t i = 0; i < misses.size(); ++i) {
+      const size_t src_base = i * moe_row_stride_;
+      const size_t slot = static_cast<size_t>(misses[i].slot);
+      for (size_t p = 0; p < 9; ++p) {
+        const size_t len = moe_part_bytes_[p];
+        if (len == 0) continue;
+        [blit copyFromBuffer:src
+                sourceOffset:src_base + moe_row_bank_offsets_[p]
+                    toBuffer:moe_cache_buf_
+           destinationOffset:moe_region_offsets_[p] + slot * len
+                        size:len];
+      }
+    }
+    [blit endEncoding];
+  }
+
+  void encode_shared_with_gate(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, id<MTLBuffer> input) {
+    if (c_.shared_intermediate <= 0) return;
+    encode_shared_expert(enc, G, n);
+    if (c_.shared_expert_gate) {
+      encode_qmm(enc, G.shared_expert_gate, input, n, shared_scale_);
+      encode_mul_sigmoid(enc, shared_out_, shared_scale_, c_.hidden_size, n * c_.hidden_size);
+    }
+  }
+
+  void encode_wave_compute(id<MTLComputeCommandEncoder> enc, const GpuLayer& G, int n, id<MTLBuffer> input,
+                           int act, int has_bias, const ExpertCache::Wave& wave, size_t buf_idx) {
+    if (wave.experts.empty()) return;
+    const int K = c_.experts_per_token, I = c_.moe_intermediate;
+    const size_t pairs = static_cast<size_t>(n) * static_cast<size_t>(K);
+    size_t wave_pairs = 0;
+    for (const auto& we : wave.experts) wave_pairs += we.pairs.size();
+    const bool use_grouped =
+        wave_pairs >= static_cast<size_t>(tuning_.moe_grouped_min_tokens) &&
+        groupable(G.expert_gate) && groupable(G.expert_down);
+    if (use_grouped) {
+      auto* order = static_cast<int32_t*>([wave_order_[buf_idx] contents]);
+      auto* tiles = static_cast<int32_t*>([wave_tiles_[buf_idx] contents]);
+      int32_t offset = 0, tile_count = 0;
+      for (const auto& we : wave.experts) {
+        const int32_t count = static_cast<int32_t>(we.pairs.size());
+        for (int32_t p : we.pairs) order[offset++] = p;
+        const int32_t base = offset - count;
+        for (int32_t first = 0; first < count; first += 32) {
+          const int32_t t = tile_count++;
+          tiles[4 * t + 0] = we.slot;
+          tiles[4 * t + 1] = base + first;
+          tiles[4 * t + 2] = base + std::min(first + 32, count);
+          tiles[4 * t + 3] = 0;
+        }
+      }
+      *static_cast<int32_t*>([wave_tile_count_[buf_idx] contents]) = tile_count;
+      const NSUInteger ntiles = static_cast<NSUInteger>(tile_count);
+      const bool moe_bf = has_msl_bfloat_ && G.expert_gate.bf16 && G.expert_down.bf16;
+      [enc setComputePipelineState:quant_pipeline(moe_bf ? "moe_qmm_glu_bf" : "moe_qmm_glu_h", G.expert_gate.format())];
+      bind(enc, G.expert_gate.words, 0);
+      bind(enc, G.expert_gate.scales, 1);
+      bind(enc, G.expert_gate.biases, 2);
+      bind(enc, G.expert_up.words, 3);
+      bind(enc, G.expert_up.scales, 4);
+      bind(enc, G.expert_up.biases, 5);
+      bind(enc, input, 0, 6);
+      bind(enc, expert_hidden_, 0, 7);
+      bytes(enc, GatherParams{I, c_.hidden_size, K, 1, act, has_bias, c_.swiglu_limit, 0, 0}, 8);
+      bind(enc, wave_order_[buf_idx], 0, 9);
+      bind(enc, wave_tiles_[buf_idx], 0, 10);
+      bind(enc, wave_tile_count_[buf_idx], 0, 11);
+      bind(enc, G.expert_gate.bias, 12);
+      bind(enc, G.expert_up.bias, 13);
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((I + 31) / 32), ntiles, 1)
+          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      [enc setComputePipelineState:quant_pipeline(moe_bf ? "moe_qmm_bf" : "moe_qmm_h", G.expert_down.format())];
+      bind(enc, G.expert_down.words, 0);
+      bind(enc, G.expert_down.scales, 1);
+      bind(enc, G.expert_down.biases, 2);
+      bind(enc, G.expert_down.words, 3);
+      bind(enc, G.expert_down.scales, 4);
+      bind(enc, G.expert_down.biases, 5);
+      bind(enc, expert_hidden_, 0, 6);
+      bind(enc, expert_out_, 0, 7);
+      bytes(enc, GatherParams{c_.hidden_size, I, K, 0, 0, has_bias, c_.swiglu_limit, 0, 0}, 8);
+      bind(enc, wave_order_[buf_idx], 0, 9);
+      bind(enc, wave_tiles_[buf_idx], 0, 10);
+      bind(enc, wave_tile_count_[buf_idx], 0, 11);
+      bind(enc, G.expert_down.bias, 12);
+      bind(enc, G.expert_down.bias, 13);
+      [enc dispatchThreadgroups:MTLSizeMake(static_cast<NSUInteger>((c_.hidden_size + 31) / 32), ntiles, 1)
+          threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+      return;
+    }
+    auto* masked = static_cast<int32_t*>([wave_chosen_[buf_idx] contents]);
+    std::fill(masked, masked + pairs, -1);
+    for (const auto& we : wave.experts) {
+      for (int32_t p : we.pairs) masked[p] = we.slot;
+    }
+    encode_experts_per_pair(enc, G, n, input, act, has_bias, 0, 0, wave_chosen_[buf_idx]);
+  }
+
+  // Double-buffered A/B wave prefill for streamed MoE: groups all chunk tokens by expert,
+  // runs Wave 0 (warm hits + shared expert) while prefetching Wave 1 into Pool A, and
+  // alternates Pool A/B prefetching with GPU compute across Waves 1..W.
+  void encode_streamed_experts_waves(__strong id<MTLComputeCommandEncoder>& enc, const GpuLayer& G, size_t layer_idx,
+                                     int n, id<MTLBuffer> input, int act, int has_bias,
+                                     const int32_t* chosen_host, size_t pairs) {
+    auto wp = moe_cache_->plan_waves(static_cast<int>(layer_idx), {chosen_host, pairs});
+    moe_expert_hits_ += wp.unique_hits;
+    moe_expert_misses_ += wp.unique_misses;
+    moe_wave_prefill_waves_ += wp.miss_waves.size() + (wp.warm_wave.experts.empty() ? 0 : 1);
+
+    const bool safe_concurrent_cache = moe_row_pack_active_ || moe_slots_cacheline_disjoint_;
+    const bool has_warm = !wp.warm_wave.experts.empty();
+    const bool has_shared = c_.shared_intermediate > 0;
+    const bool overlap_w1 =
+        !wp.miss_waves.empty() && wp.wave1_overlaps_warm && (safe_concurrent_cache || !has_warm);
+
+    MetalWeightIO::PendingLoad pending;
+    if (overlap_w1) {
+      pending = submit_moe_misses(layer_idx, wp.miss_waves[0].misses, static_cast<size_t>(wp.miss_waves[0].pool_id));
+    }
+
+    id<MTLCommandBuffer> warm_cb = nil;
+    if (has_warm || has_shared || wp.miss_waves.empty()) {
+      active_cb_ = [queue_ commandBuffer];
+      enc = [active_cb_ computeCommandEncoder];
+      encode_shared_with_gate(enc, G, n, input);
+      if (has_warm) encode_wave_compute(enc, G, n, input, act, has_bias, wp.warm_wave, /*buf_idx=*/2);
+      if (wp.miss_waves.empty()) return;
+      end_encoding(enc);
+      warm_cb = active_cb_;
+      [warm_cb commit];
+    }
+
+    if (!overlap_w1 && !wp.miss_waves.empty()) {
+      if (warm_cb != nil) {
+        wait(warm_cb);
+        warm_cb = nil;
+      }
+      pending = submit_moe_misses(layer_idx, wp.miss_waves[0].misses, static_cast<size_t>(wp.miss_waves[0].pool_id));
+    }
+
+    std::array<id<MTLCommandBuffer>, 2> pool_cb = {nil, nil};
+    for (size_t w = 0; w < wp.miss_waves.size(); ++w) {
+      const auto& wave = wp.miss_waves[w];
+      const size_t cur_pool = static_cast<size_t>(wave.pool_id);
+      const bool has_next = (w + 1) < wp.miss_waves.size();
+
+      active_cb_ = [queue_ commandBuffer];
+      const bool gpu_waited = weight_io_->encode_wait(pending, active_cb_);
+      if (!gpu_waited) weight_io_->wait(pending);
+      copy_moe_miss_biases(layer_idx, wave.misses);
+      encode_scatter_packed_rows(active_cb_, wave.misses, cur_pool);
+      enc = [active_cb_ computeCommandEncoder];
+      encode_wave_compute(enc, G, n, input, act, has_bias, wave, cur_pool);
+
+      if (has_next) {
+        end_encoding(enc);
+        id<MTLCommandBuffer> cur_cb = active_cb_;
+        [cur_cb commit];
+        pool_cb[cur_pool] = cur_cb;
+
+        const auto& next_wave = wp.miss_waves[w + 1];
+        const size_t next_pool = static_cast<size_t>(next_wave.pool_id);
+        // Ensure no in-flight GPU work is still reading `next_pool` before async SSD fill.
+        if (warm_cb != nil) {
+          wait(warm_cb);
+          warm_cb = nil;
+        }
+        if (next_pool == cur_pool || !safe_concurrent_cache) {
+          wait(cur_cb);
+          pool_cb[cur_pool] = nil;
+        } else if (pool_cb[next_pool] != nil) {
+          wait(pool_cb[next_pool]);
+          pool_cb[next_pool] = nil;
+        }
+        pending = submit_moe_misses(layer_idx, next_wave.misses, next_pool);
+      }
+    }
+    LK_CHECK(!weight_io_->had_async_io_error(), "metal_weight_io: asynchronous SSD load failed");
+  }
+
+  // Returns true if `shared_expert` (+ optional `shared_expert_gate`) was already encoded.
+  bool encode_streamed_experts(__strong id<MTLComputeCommandEncoder>& enc, const GpuLayer& G, size_t layer_idx, int n,
                                id<MTLBuffer> input, int act, int has_bias) {
     // Commit the router pass so `chosen_` is readable on the host.
     end_encoding(enc);
@@ -3485,57 +4600,99 @@ class DecoderMetal final : public Model {
     wait(router_cb);
 
     const int K = c_.experts_per_token;
-    const size_t hidden = static_cast<size_t>(c_.hidden_size);
-    const int max_rows = std::max(1, static_cast<int>(moe_cache_->capacity_slots() / static_cast<size_t>(K)));
+    const size_t pairs = static_cast<size_t>(n) * static_cast<size_t>(K);
     const int32_t* chosen_host = static_cast<const int32_t*>([chosen_ contents]);
-    auto* cache_bytes = static_cast<uint8_t*>([moe_cache_buf_ contents]);
 
-    for (int r0 = 0; r0 < n; r0 += max_rows) {
-      const int sub_n = std::min(max_rows, n - r0);
-      const int pairs = sub_n * K;
-      auto plan = moe_cache_->plan_batch(static_cast<int>(layer_idx),
-                                         {chosen_host + r0 * K, static_cast<size_t>(pairs)});
-      moe_expert_hits_ += plan.unique_hits;
-      moe_expert_misses_ += plan.unique_misses;
-      if (!plan.misses.empty()) {
-        std::vector<FileSlice> slices;
-        slices.reserve(plan.misses.size() * 9);
-        const auto& layer_table = moe_expert_slices_[layer_idx];
-        for (const auto& miss : plan.misses) {
-          const auto& es = layer_table[static_cast<size_t>(miss.expert)];
-          for (size_t p = 0; p < 9; ++p) {
-            if (es[p].length == 0) continue;
-            FileSlice s = es[p];
-            s.dst_offset = moe_region_offsets_[p] + static_cast<size_t>(miss.slot) * moe_part_bytes_[p];
-            slices.push_back(std::move(s));
-          }
-          if (c_.expert_bias) {
-            const auto& ob = moe_expert_out_biases_[layer_idx];
-            for (size_t b = 0; b < 3; ++b) {
-              const size_t part_idx = 9 + b;
-              const size_t row_bytes = moe_part_bytes_[part_idx];
-              std::memcpy(cache_bytes + moe_region_offsets_[part_idx] + static_cast<size_t>(miss.slot) * row_bytes,
-                          reinterpret_cast<const uint8_t*>(ob[b].data()) + static_cast<size_t>(miss.expert) * row_bytes,
-                          row_bytes);
-            }
-          }
+    // Count unique routed experts to decide between overlapped single-batch decode and A/B wave prefill.
+    size_t unique_count = 0;
+    if (n > 1) {
+      std::vector<uint8_t> seen(static_cast<size_t>(c_.num_experts), 0u);
+      for (size_t i = 0; i < pairs; ++i) {
+        const int32_t e = chosen_host[i];
+        if (e >= 0 && e < c_.num_experts && !seen[static_cast<size_t>(e)]) {
+          seen[static_cast<size_t>(e)] = 1u;
+          ++unique_count;
         }
-        weight_io_->load_sync(std::move(slices), moe_cache_buf_);
-      }
-      std::memcpy([streamed_chosen_ contents], plan.remapped_slots.data(),
-                  plan.remapped_slots.size() * sizeof(int32_t));
-      active_cb_ = [queue_ commandBuffer];
-      enc = [active_cb_ computeCommandEncoder];
-      const size_t in_off = static_cast<size_t>(r0) * hidden * sizeof(float);
-      const size_t out_off = static_cast<size_t>(r0 * K) * hidden * sizeof(float);
-      encode_experts_per_pair(enc, G, sub_n, input, act, has_bias, in_off, out_off, streamed_chosen_);
-      if (r0 + sub_n < n) {
-        end_encoding(enc);
-        id<MTLCommandBuffer> sub_cb = active_cb_;
-        [sub_cb commit];
-        wait(sub_cb);
       }
     }
+    if (n > 1 && (unique_count > moe_cache_->capacity_slots() || n >= tuning_.moe_grouped_min_tokens)) {
+      encode_streamed_experts_waves(enc, G, layer_idx, n, input, act, has_bias, chosen_host, pairs);
+      return true;
+    }
+
+    // Overlapped single-batch decode: start async SSD reads for cold misses first, then run
+    // the resident shared expert + all warm cache-hit routed experts concurrently on the GPU.
+    auto plan = moe_cache_->plan_batch(static_cast<int>(layer_idx), {chosen_host, pairs});
+    moe_expert_hits_ += plan.unique_hits;
+    moe_expert_misses_ += plan.unique_misses;
+
+    const bool has_warm = plan.unique_hits > 0;
+    const bool has_miss = !plan.misses.empty();
+    const bool has_shared = c_.shared_intermediate > 0;
+
+    if (!has_miss) {
+      std::memcpy([warm_chosen_ contents], plan.remapped_slots.data(), pairs * sizeof(int32_t));
+      active_cb_ = [queue_ commandBuffer];
+      enc = [active_cb_ computeCommandEncoder];
+      encode_shared_with_gate(enc, G, n, input);
+      encode_experts_per_pair(enc, G, n, input, act, has_bias, 0, 0, warm_chosen_);
+      return true;
+    }
+
+    if (has_warm) {
+      std::memcpy([warm_chosen_ contents], plan.warm_remapped_slots.data(), pairs * sizeof(int32_t));
+    }
+    std::memcpy([miss_chosen_ contents], plan.miss_remapped_slots.data(), pairs * sizeof(int32_t));
+
+    const bool safe_overlap_warm = moe_row_pack_active_ || moe_slots_cacheline_disjoint_;
+    if (has_warm && !safe_overlap_warm) {
+      // Tiny-tensor fallback (< 64 B per bank): finish warm reads before writing miss slots.
+      active_cb_ = [queue_ commandBuffer];
+      enc = [active_cb_ computeCommandEncoder];
+      encode_shared_with_gate(enc, G, n, input);
+      encode_experts_per_pair(enc, G, n, input, act, has_bias, 0, 0, warm_chosen_);
+      end_encoding(enc);
+      id<MTLCommandBuffer> warm_cb = active_cb_;
+      [warm_cb commit];
+      wait(warm_cb);
+      auto pending = submit_moe_misses(layer_idx, plan.misses, 0);
+      active_cb_ = [queue_ commandBuffer];
+      if (!weight_io_->encode_wait(pending, active_cb_)) weight_io_->wait(pending);
+      copy_moe_miss_biases(layer_idx, plan.misses);
+      encode_scatter_packed_rows(active_cb_, plan.misses, 0);
+      enc = [active_cb_ computeCommandEncoder];
+      encode_experts_per_pair(enc, G, n, input, act, has_bias, 0, 0, miss_chosen_);
+      LK_CHECK(!weight_io_->had_async_io_error(), "metal_weight_io: asynchronous SSD load failed");
+      return true;
+    }
+
+    // 1. Kick off async SSD reads for cold misses IMMEDIATELY.
+    auto pending = submit_moe_misses(layer_idx, plan.misses, 0);
+    copy_moe_miss_biases(layer_idx, plan.misses);
+
+    // 2. Concurrently encode resident shared_expert + warm-hit routed experts on the GPU.
+    active_cb_ = [queue_ commandBuffer];
+    if (has_shared || has_warm) {
+      enc = [active_cb_ computeCommandEncoder];
+      encode_shared_with_gate(enc, G, n, input);
+      if (has_warm) encode_experts_per_pair(enc, G, n, input, act, has_bias, 0, 0, warm_chosen_);
+      end_encoding(enc);
+    }
+
+    // 3. Synchronize I/O -> miss compute via GPU MTLSharedEvent (zero CPU stall), or commit
+    //    warm+shared work first so GPU overlaps host wait() on the pread/probe path.
+    if (!weight_io_->encode_wait(pending, active_cb_)) {
+      if (has_shared || has_warm) {
+        [active_cb_ commit];
+      }
+      weight_io_->wait(pending);
+      active_cb_ = [queue_ commandBuffer];
+    }
+    encode_scatter_packed_rows(active_cb_, plan.misses, 0);
+    enc = [active_cb_ computeCommandEncoder];
+    encode_experts_per_pair(enc, G, n, input, act, has_bias, 0, 0, miss_chosen_);
+    LK_CHECK(!weight_io_->had_async_io_error(), "metal_weight_io: asynchronous SSD load failed");
+    return true;
   }
 
   // `out` = the experts of the rows in `input`, weighted (plus the shared expert).
@@ -3544,18 +4701,17 @@ class DecoderMetal final : public Model {
     const int K = c_.experts_per_token;
     const int act = c_.activation == Activation::ClampedSwiglu ? 2 : c_.activation == Activation::Silu ? 1 : 0;
     const int has_bias = c_.expert_bias ? 1 : 0;
+    bool shared_encoded = false;
     if (moe_streaming_ && layer_idx < w_->layers.size()) {
-      encode_streamed_experts(enc, G, layer_idx, n, input, act, has_bias);
+      shared_encoded = encode_streamed_experts(enc, G, layer_idx, n, input, act, has_bias);
     } else if (n >= tuning_.moe_grouped_min_tokens && groupable(G.expert_gate) && groupable(G.expert_down)) {
       encode_experts_grouped(enc, G, n, input, act, has_bias);
     } else {
       encode_experts_per_pair(enc, G, n, input, act, has_bias);
     }
     const bool shared = c_.shared_intermediate > 0;
-    if (shared) encode_shared_expert(enc, G, n);
-    if (shared && c_.shared_expert_gate) {  // times sigmoid(shared_expert_gate(x))
-      encode_qmm(enc, G.shared_expert_gate, input, n, shared_scale_);
-      encode_mul_sigmoid(enc, shared_out_, shared_scale_, c_.hidden_size, n * c_.hidden_size);
+    if (shared && !shared_encoded) {
+      encode_shared_with_gate(enc, G, n, input);
     }
     [enc setComputePipelineState:pipeline("moe_combine")];
     bind(enc, expert_out_, 0, 0);
@@ -4443,6 +5599,7 @@ class DecoderMetal final : public Model {
 
   std::shared_ptr<DecoderWeights> w_;
   const DecoderConfig& c_;
+  std::vector<int32_t> eos_token_ids_ = c_.eos_token_ids;
   int max_context_;
   // Sequences (select_sequence): the selected one, and every one's position
   // and RoPE offset while another is selected.
@@ -4465,18 +5622,38 @@ class DecoderMetal final : public Model {
   bool prefill_f32_inputs_;
   std::optional<size_t> max_resident_weight_bytes_;
   int weight_prefetch_distance_ = 1;
+  std::string expert_pack_path_;
+  bool build_expert_pack_ = false;
+  uint64_t ssd_reserve_bytes_ = 40ull * 1024ull * 1024ull * 1024ull;
   size_t total_matrix_bytes_ = 0;
   std::unique_ptr<MetalWeightIO> weight_io_;
   // Mode 1: Sparse MoE ExpertCache streaming.
   bool moe_streaming_ = false;
+  bool moe_row_pack_active_ = false;
+  bool moe_slots_cacheline_disjoint_ = true;
+  size_t moe_pinned_backbone_bytes_ = 0;
+  size_t moe_slot_bytes_est_ = 0;
+  size_t moe_min_slots_ = 0;
+  size_t moe_max_slots_ = 0;
+  size_t moe_row_packed_bytes_ = 0;
+  size_t moe_row_stride_ = 0;
   std::unique_ptr<ExpertCache> moe_cache_;
   id<MTLBuffer> moe_cache_buf_ = nil;
   id<MTLBuffer> streamed_chosen_ = nil;
+  id<MTLBuffer> warm_chosen_ = nil;
+  id<MTLBuffer> miss_chosen_ = nil;
+  std::array<id<MTLBuffer>, 2> moe_row_staging_ = {nil, nil};
+  std::array<id<MTLBuffer>, 3> wave_chosen_ = {nil, nil, nil};
+  std::array<id<MTLBuffer>, 3> wave_order_ = {nil, nil, nil};
+  std::array<id<MTLBuffer>, 3> wave_tiles_ = {nil, nil, nil};
+  std::array<id<MTLBuffer>, 3> wave_tile_count_ = {nil, nil, nil};
   std::array<size_t, 12> moe_part_bytes_{};
   std::array<size_t, 12> moe_region_offsets_{};
+  std::array<size_t, 9> moe_row_bank_offsets_{};
   std::vector<std::vector<std::array<FileSlice, 9>>> moe_expert_slices_;
+  std::vector<std::vector<FileSlice>> moe_expert_row_slices_;
   std::vector<std::array<std::vector<float>, 3>> moe_expert_out_biases_;
-  uint64_t moe_expert_hits_ = 0, moe_expert_misses_ = 0;
+  uint64_t moe_expert_hits_ = 0, moe_expert_misses_ = 0, moe_wave_prefill_waves_ = 0;
   // Mode 2: Dense / hybrid rolling layer window.
   size_t pinned_layers_ = 0, rolling_slots_ = 0;
   std::array<id<MTLBuffer>, 2> rolling_bufs_ = {nil, nil};

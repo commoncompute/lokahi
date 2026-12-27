@@ -66,81 +66,85 @@ MetalPagedKv::MetalPagedKv(id<MTLDevice> device, id<MTLCommandQueue> queue, std:
       paired_decode_(paired_heads), paired_prefill_(paired_prefill), cache_seed_(options.seed) {
   if (isolate_lanes_) seq_.isolate();
   LK_CHECK([device hasUnifiedMemory], "metal: paged KV requires unified memory");
-  MTLCompileOptions* compile = [MTLCompileOptions new];
-  compile.languageVersion = MTLLanguageVersion3_0;
-  NSError* error = nil;
   NSString* source = @(kTurboQuantAttentionSource);
   bool wide_packed = false;
+  std::array<bool, 4> need_fp16_fast{};
   for (size_t i = 0; i < layers.size(); ++i) {
     LK_CHECK(cache_.layer_packed_offset(i) <= UINT32_MAX && cache_.layer_packed_token_stride(i) <= UINT32_MAX,
              "metal: compressed KV layer address exceeds shader layout");
     if (layers[i].width == 512 && cache_.layer_codec(i)) wide_packed = true;
+    if (layers[i].width == 64) need_fp16_fast[0] = true;
+    else if (layers[i].width == 128) need_fp16_fast[1] = true;
+    else if (layers[i].width == 256) need_fp16_fast[2] = true;
+    else if (layers[i].width == 512) need_fp16_fast[3] = true;
   }
+  std::string variant_key;
   if (channel_keys_) {
     if (options.correct_page_values) {
       source = [@"#define LOKAHI_VALUE_CORRECTION 1\n" stringByAppendingString:source];
+      variant_key += "+vc";
     }
     LK_CHECK(!matrix_attention, "experimental channel keys use scalar grouped-query attention");
     source = [@"#define LOKAHI_CHANNEL_KEYS 1\n" stringByAppendingString:source];
-    if (channel_words)
+    variant_key += "+ck";
+    if (channel_words) {
       source = [@"#define LOKAHI_CHANNEL_WORDS 1\n" stringByAppendingString:source];
+      variant_key += "+cw";
+    }
   }
-  if (wide_packed) source = [@"#define LOKAHI_PACKED_HEAD_WIDTH 512\n" stringByAppendingString:source];
-  if (matrix_attention && scalar_bits_ >= 2 && scalar_bits_ <= 3)
+  if (wide_packed) {
+    source = [@"#define LOKAHI_PACKED_HEAD_WIDTH 512\n" stringByAppendingString:source];
+    variant_key += "+w512";
+  }
+  if (matrix_attention && scalar_bits_ >= 2 && scalar_bits_ <= 3) {
     source = [@"#define LOKAHI_PAGED_MATRIX 1\n" stringByAppendingString:source];
-  if ((paired_heads || paired_prefill) && (scalar_bits_ == 2 || scalar_bits_ == 3))
+    variant_key += "+mat";
+  }
+  if ((paired_heads || paired_prefill) && (scalar_bits_ == 2 || scalar_bits_ == 3)) {
     source = [@"#define LOKAHI_PAIRED_HEADS 1\n" stringByAppendingString:source];
-  library_ = [device newLibraryWithSource:source options:compile error:&error];
-  LK_CHECK(library_ != nil, "metal: paged attention compilation failed: " + ns_error(error));
+    variant_key += "+pair";
+  }
+  if (variant_key.empty()) variant_key = "default";
+  lib_tag_ = "paged:" + variant_key;
+  library_ = compile_paged_library_cached(device, variant_key, source, /*safe_math=*/false).library;
   id<MTLLibrary> pack_library = library_;
+  std::string pack_tag = lib_tag_;
   if (channel_keys_ && options.correct_page_values) {
     // Page sealing needs precise FP16 rounding. Compile the scalar and
     // word-read split kernels with the same math mode for bitwise parity.
-    MTLCompileOptions* safe_compile = [MTLCompileOptions new];
-    safe_compile.languageVersion = MTLLanguageVersion3_0;
-#if defined(__MAC_15_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_15_0
-    if (@available(macOS 15.0, *)) safe_compile.mathMode = MTLMathModeSafe;
-    else
-#endif
-    {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-      safe_compile.fastMathEnabled = false;
-#pragma clang diagnostic pop
-    }
-    pack_library = [device newLibraryWithSource:source options:safe_compile error:&error];
-    LK_CHECK(pack_library != nil, "metal: safe-math paged pack compilation failed: " + ns_error(error));
+    pack_library = compile_paged_library_cached(device, variant_key, source, /*safe_math=*/true).library;
+    pack_tag = lib_tag_ + ":safe";
   }
   id<MTLLibrary> fp16_library = library_;
+  std::string fp16_tag = lib_tag_;
   if (channel_keys_) {
     // Hot pages still carry plain FP16. Use exactly the paged-FP16 shader
     // and compile options, including for the first queries before any seal.
-    MTLCompileOptions* fp16_options = [MTLCompileOptions new];
-    fp16_options.languageVersion = MTLLanguageVersion3_0;
-    fp16_library = [device newLibraryWithSource:@(kTurboQuantAttentionSource) options:fp16_options error:&error];
-    LK_CHECK(fp16_library != nil, "metal: FP16 attention compilation failed: " + ns_error(error));
+    fp16_library =
+        compile_paged_library_cached(device, "default", @(kTurboQuantAttentionSource), /*safe_math=*/false).library;
+    fp16_tag = "paged:default";
   }
-  raw_ = pipeline(@"paged_fp16_attention", fp16_library);
-  finish_ = pipeline(@"paged_attention_finish", fp16_library);
+  raw_ = pipeline(@"paged_fp16_attention", fp16_library, fp16_tag);
+  finish_ = pipeline(@"paged_attention_finish", fp16_library, fp16_tag);
   if (@available(macOS 13.0, *)) {
     if ([device argumentBuffersSupport] == MTLArgumentBuffersTier2) {
-      split_ = pipeline(@"paged_attention_split", pack_library);
+      split_ = pipeline(@"paged_attention_split", pack_library, pack_tag);
       if (channel_keys_ && channel_words && (scalar_bits_ == 2 || scalar_bits_ == 3))
         channel_word_split_ = pipeline(scalar_bits_ == 2 ? @"paged_channel_words_2" : @"paged_channel_words_3",
-                                       pack_library);
+                                       pack_library, pack_tag);
       combine_ = pipeline(@"paged_attention_combine");
-      fp16_split_ = channel_keys_ ? pipeline(@"paged_attention_split", fp16_library) : split_;
-      fp16_combine_ = channel_keys_ ? pipeline(@"paged_attention_combine", fp16_library) : combine_;
-      fp16_fast_[0] = pipeline(@"paged_fp16_fast_d2", fp16_library);
-      fp16_fast_[1] = pipeline(@"paged_fp16_fast_d4", fp16_library);
-      fp16_fast_[2] = pipeline(@"paged_fp16_fast_d8", fp16_library);
-      fp16_fast_[3] = pipeline(@"paged_fp16_fast_d16", fp16_library);
+      fp16_split_ = channel_keys_ ? pipeline(@"paged_attention_split", fp16_library, fp16_tag) : split_;
+      fp16_combine_ = channel_keys_ ? pipeline(@"paged_attention_combine", fp16_library, fp16_tag) : combine_;
+      if (need_fp16_fast[0]) fp16_fast_[0] = pipeline(@"paged_fp16_fast_d2", fp16_library, fp16_tag);
+      if (need_fp16_fast[1]) fp16_fast_[1] = pipeline(@"paged_fp16_fast_d4", fp16_library, fp16_tag);
+      if (need_fp16_fast[2]) fp16_fast_[2] = pipeline(@"paged_fp16_fast_d8", fp16_library, fp16_tag);
+      if (need_fp16_fast[3]) fp16_fast_[3] = pipeline(@"paged_fp16_fast_d16", fp16_library, fp16_tag);
     }
   }
   if (scalar_bits_) {
-    if (options.center_keys) page_mean_ = pipeline(@"paged_key_mean", pack_library);
-    pack_ = pipeline(@"paged_turboquant_pack", pack_library);
-    if (options.correct_page_values) page_value_mean_ = pipeline(@"paged_value_mean", pack_library);
+    if (options.center_keys) page_mean_ = pipeline(@"paged_key_mean", pack_library, pack_tag);
+    pack_ = pipeline(@"paged_turboquant_pack", pack_library, pack_tag);
+    if (options.correct_page_values) page_value_mean_ = pipeline(@"paged_value_mean", pack_library, pack_tag);
     pack_error_ = reserve(nil, sizeof(uint32_t), MTLResourceStorageModeShared);
     packed_ = pipeline(@"paged_turboquant_attention");
     prepare_query_ = pipeline(@"paged_turboquant_query");
@@ -177,7 +181,7 @@ MetalPagedKv::MetalPagedKv(id<MTLDevice> device, id<MTLCommandQueue> queue, std:
         paired_splits_[width / 128] = pipeline(@(name.c_str()));
         if (paired_prefill) {
           paired_prefill_splits_[width / 128] = (pack_library == library_) ? paired_splits_[width / 128]
-                                                                           : pipeline(@(name.c_str()), pack_library);
+                                                                           : pipeline(@(name.c_str()), pack_library, pack_tag);
         }
         if (channel_keys_ && width <= 256 && quad_splits_[width / 128] == nil) {
           const auto quad_name = "paged_cold_quad_" + std::to_string(width) + "_" + std::to_string(scalar_bits_);
@@ -221,13 +225,11 @@ MetalPagedKv::MetalPagedKv(id<MTLDevice> device, id<MTLCommandQueue> queue, std:
   }
 }
 
-id<MTLComputePipelineState> MetalPagedKv::pipeline(NSString* name, id<MTLLibrary> library) const {
-  NSError* error = nil;
-  id<MTLFunction> function = [(library != nil ? library : library_) newFunctionWithName:name];
-  LK_CHECK(function != nil, std::string("metal: missing paged kernel ") + [name UTF8String]);
-  id<MTLComputePipelineState> state = [device_ newComputePipelineStateWithFunction:function error:&error];
-  LK_CHECK(state != nil, "metal: paged pipeline failed: " + ns_error(error));
-  return state;
+id<MTLComputePipelineState> MetalPagedKv::pipeline(NSString* name, id<MTLLibrary> library,
+                                                   const std::string& lib_tag) const {
+  id<MTLLibrary> target_lib = (library != nil ? library : library_);
+  const std::string& tag = !lib_tag.empty() ? lib_tag : lib_tag_;
+  return MetalPipelineCache::shared().get_or_compile(device_, target_lib, tag, std::string([name UTF8String]));
 }
 
 id<MTLBuffer> MetalPagedKv::reserve(id<MTLBuffer> buffer, size_t length, MTLResourceOptions options) const {

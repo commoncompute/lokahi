@@ -110,8 +110,30 @@ struct LoadOptions {
   // Optional Plane B warm weight residency cap (enables MoE ExpertCache or dense rolling-layer SSD streaming).
   std::optional<size_t> max_resident_weight_bytes;
   int weight_prefetch_distance = 1;
+  // Optional contiguous 4 KiB-aligned `LOKAHIPK` MoE expert-row pack path.
+  // When empty, auto-detects `<model_dir>/lokahi_experts.pack` if present.
+  std::string expert_pack_path;
+  bool build_expert_pack = false;
+  uint64_t ssd_reserve_bytes = 40ull * 1024ull * 1024ull * 1024ull;
+  // Optional directory for persistent Metal binary archive caching across cold processes.
+  std::string metal_cache_dir;
+  // Skip scanning tokenizer.json for EOS when the caller loads Tokenizer directly.
+  bool skip_tokenizer_eos_lookup = false;
   // Dispatch thresholds (Metal); the CPU reference backend ignores them.
   Tuning tuning;
+};
+
+struct ModelLoadStats {
+  double total_seconds = 0.0;
+  double checkpoint_open_seconds = 0.0;
+  double metal_compile_seconds = 0.0;
+  double weight_upload_seconds = 0.0;
+  double kv_alloc_seconds = 0.0;
+  double pso_warm_seconds = 0.0;
+  size_t zero_copy_weight_bytes = 0;
+  size_t copied_weight_bytes = 0;
+  bool metal_binary_archive_hit = false;
+  bool metal_metallib_hit = false;
 };
 
 // One sequence's step of a batched decode: feed `token` at that sequence's
@@ -244,7 +266,19 @@ class Model {
   size_t last_prefill_packed_pages() const { return last_prefill_packed_pages_; }
   virtual size_t weight_bytes() const = 0;
   virtual size_t resident_weight_bytes() const { return weight_bytes(); }
+  virtual ModelLoadStats load_stats() const { return load_stats_; }
+  void set_load_timing(double checkpoint_open_seconds, double total_seconds) {
+    load_stats_.checkpoint_open_seconds = checkpoint_open_seconds;
+    load_stats_.total_seconds = total_seconds;
+  }
   virtual std::optional<WeightStreamStats> weight_stream_stats() const { return std::nullopt; }
+  // Dynamic between-step MoE ExpertCache resizing (returns true if resized cleanly).
+  virtual bool resize_expert_cache(size_t /*target_slots*/) { return false; }
+  virtual size_t expert_cache_slots() const { return 0; }
+  virtual size_t pinned_backbone_weight_bytes() const { return resident_weight_bytes(); }
+  virtual size_t expert_row_weight_bytes() const { return 0; }
+  virtual size_t min_expert_cache_slots() const { return 0; }
+  virtual size_t max_expert_cache_slots() const { return 0; }
   // The KV cache's storage mode.
   virtual const char* kv_cache() const { return "f32"; }
   // Single-row and multi-row packed matrix dispatches over this model instance.
@@ -261,6 +295,7 @@ class Model {
   // so results from different Macs carry their hardware.
   virtual std::string device() const { return "cpu"; }
   virtual const std::vector<int32_t>& eos_token_ids() const = 0;
+  virtual void add_eos_token_id(int32_t) {}
 
   virtual void reset() = 0;
 
@@ -377,6 +412,7 @@ class Model {
   PromptInjection injection_;  // pending for the next prefill
   SpeculationOptions speculation_;
   SpeculationStats speculation_stats_;
+  ModelLoadStats load_stats_;
 };
 
 int32_t argmax(const float* values, int count);

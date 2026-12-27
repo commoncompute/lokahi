@@ -15,6 +15,8 @@ typedef NSUInteger MTLResourceUsage;
 enum { MTLResourceUsageRead = 1 };
 typedef NSUInteger MTLArgumentBuffersTier;
 enum { MTLArgumentBuffersTier2 = 1 };
+typedef NSUInteger MTLPipelineOption;
+enum { MTLPipelineOptionNone = 0 };
 typedef NSInteger MTLGPUFamily;
 enum {
   MTLGPUFamilyApple7 = 1007,
@@ -52,6 +54,7 @@ enum {
 - (id<MTLComputeCommandEncoder>)computeCommandEncoder;
 - (id<MTLBlitCommandEncoder>)blitCommandEncoder;
 - (void)encodeWaitForEvent:(id)event value:(unsigned long long)value;
+- (void)encodeSignalEvent:(id)event value:(unsigned long long)value;
 - (void)commit;
 - (void)waitUntilCompleted;
 - (MTLCommandBufferStatus)status;
@@ -69,6 +72,8 @@ enum { MTLIOStatusComplete = 3 };
 - (void)loadBuffer:(id<MTLBuffer>)buffer offset:(NSUInteger)offset size:(NSUInteger)size
       sourceHandle:(id<MTLIOFileHandle>)sourceHandle sourceHandleOffset:(NSUInteger)sourceHandleOffset;
 - (void)signalEvent:(id<MTLSharedEvent>)event value:(unsigned long long)value;
+- (void)waitForEvent:(id<MTLSharedEvent>)event value:(unsigned long long)value;
+- (void)addCompletedHandler:(void (^)(id<MTLIOCommandBuffer>))block;
 - (void)commit;
 - (void)waitUntilCompleted;
 - (MTLIOStatus)status;
@@ -96,14 +101,31 @@ enum MTLMathMode { MTLMathModeSafe };
 @property MTLMathMode mathMode;
 @property BOOL fastMathEnabled;
 @end
+@interface MTLBinaryArchiveDescriptor : NSObject
+@property(retain) NSURL* url;
+@end
+@protocol MTLBinaryArchive
+- (BOOL)addComputePipelineFunctionsWithDescriptor:(id)descriptor error:(NSError**)error;
+- (BOOL)serializeToURL:(NSURL*)url error:(NSError**)error;
+@end
+@interface MTLComputePipelineDescriptor : NSObject
+@property(retain) id<MTLFunction> computeFunction;
+@property(copy) NSArray* binaryArchives;
+@end
 @protocol MTLLibrary
 - (id<MTLFunction>)newFunctionWithName:(NSString*)name;
 - (id<MTLFunction>)newFunctionWithName:(NSString*)name constantValues:(MTLFunctionConstantValues*)values error:(NSError**)error;
 @end
 @protocol MTLDevice
+- (unsigned long long)registryID;
 - (id<MTLCommandQueue>)newCommandQueue;
 - (id<MTLLibrary>)newLibraryWithSource:(NSString*)source options:(MTLCompileOptions*)options error:(NSError**)error;
 - (id<MTLComputePipelineState>)newComputePipelineStateWithFunction:(id<MTLFunction>)function error:(NSError**)error;
+- (id<MTLComputePipelineState>)newComputePipelineStateWithDescriptor:(MTLComputePipelineDescriptor*)descriptor
+                                                             options:(MTLPipelineOption)options
+                                                          reflection:(id*)reflection
+                                                               error:(NSError**)error;
+- (id<MTLBinaryArchive>)newBinaryArchiveWithDescriptor:(MTLBinaryArchiveDescriptor*)descriptor error:(NSError**)error;
 - (id<MTLBuffer>)newBufferWithLength:(NSUInteger)length options:(MTLResourceOptions)options;
 - (id<MTLBuffer>)newBufferWithBytes:(const void*)pointer length:(NSUInteger)length options:(MTLResourceOptions)options;
 - (id<MTLBuffer>)newBufferWithBytesNoCopy:(void*)pointer length:(NSUInteger)length

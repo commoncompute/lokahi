@@ -207,9 +207,20 @@ struct CapacitySnapshot {
   uint64_t incoming_max_output_tokens = 0;
   uint64_t internal_ssd_free_bytes = std::numeric_limits<uint64_t>::max();
   uint64_t internal_ssd_reserve_bytes = 40ull * 1024ull * 1024ull * 1024ull;
+  // Elastic MoE weight streaming fields (all 0 when full-resident or dense).
+  uint64_t pinned_backbone_bytes = 0;
+  uint64_t total_expert_bytes = 0;
+  uint64_t expert_row_bytes = 0;
+  uint32_t current_expert_slots = 0;
+  uint32_t min_expert_slots = 0;
+  uint32_t max_expert_slots = 0;
+  double expert_hit_rate = 1.0;
+  double avg_io_stall_ms = 0.0;
+  bool is_prefill_phase = false;
+  bool supports_mtp = false;
 };
 
-// Dynamic 3-tier capacity plan (N_active / Warm RAM / Cold NVMe) computed between steps.
+// Dynamic 3-tier capacity plan (N_active / Warm RAM / Cold NVMe / Elastic Experts) computed between steps.
 struct CapacityPlan {
   uint32_t max_active_chats = 1;
   bool admit_now = true;
@@ -220,6 +231,8 @@ struct CapacityPlan {
   uint64_t evict_cold_ssd_bytes = 0;
   KvTier target_kv_tier = KvTier::fp16;
   uint32_t fp16_tail_tokens = 64;
+  uint32_t target_expert_slots = 0;
+  bool enable_mtp = false;
 };
 
 // Samples live OS memory availability, footprint, memory pressure, and thermal state.

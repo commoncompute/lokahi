@@ -337,7 +337,8 @@ struct DecoderWeights {
   std::optional<Mtp> mtp;
 
   // `draft_model`: a qwen3_5_mtp drafter directory whose head to load.
-  static std::shared_ptr<DecoderWeights> load(const std::string& directory, const std::string& draft_model = "");
+  static std::shared_ptr<DecoderWeights> load(const std::string& directory, const std::string& draft_model = "",
+                                              bool skip_tokenizer_eos_lookup = false);
   size_t matrix_bytes() const;
   // Drops mapped checkpoint handles and host norm vectors after a GPU backend
   // has uploaded or zero-copy-aliased all weights, keeping shape/quant metadata.

@@ -1,7 +1,9 @@
 #include "json.h"
 
+#include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <span>
 
 #include "common.h"
@@ -72,13 +74,20 @@ class JsonParser {
       }
       while (true) {
         skip_ws();
-        std::string key = parse_string();
-        skip_ws();
-        expect(':');
-        if (retain && (static_cast<size_t>(depth) >= path_.size() || key == path_[depth])) {
-          out.object_[key] = parse_value(depth + 1);
-        } else {
+        if (!retain) {
+          skip_string();
+          skip_ws();
+          expect(':');
           parse_value(depth + 1, false);
+        } else {
+          std::string key = parse_string();
+          skip_ws();
+          expect(':');
+          if (static_cast<size_t>(depth) >= path_.size() || key == path_[depth]) {
+            out.object_[std::move(key)] = parse_value(depth + 1);
+          } else {
+            parse_value(depth + 1, false);
+          }
         }
         skip_ws();
         if (peek() == ',') {
@@ -110,6 +119,10 @@ class JsonParser {
       }
     }
     if (c == '"') {
+      if (!retain) {
+        skip_string();
+        return out;
+      }
       out.type_ = Json::Type::String;
       out.string_ = parse_string();
       return out;
@@ -136,18 +149,30 @@ class JsonParser {
 
   double parse_number() {
     size_t start = pos_;
+    bool is_float = false;
     if (pos_ < text_.size() && (text_[pos_] == '-' || text_[pos_] == '+')) ++pos_;
     if (consume_literal("Infinity")) return text_[start] == '-' ? -INFINITY : INFINITY;
     while (pos_ < text_.size()) {
       char c = text_[pos_];
-      if ((c >= '0' && c <= '9') || c == '.' || c == 'e' || c == 'E' || c == '-' || c == '+') {
+      if (c >= '0' && c <= '9') {
+        ++pos_;
+      } else if (c == '.' || c == 'e' || c == 'E' || c == '-' || c == '+') {
+        is_float = true;
         ++pos_;
       } else {
         break;
       }
     }
     LK_CHECK(pos_ > start, "json: invalid value");
-    std::string token(text_.substr(start, pos_ - start));
+    const std::string_view sv = text_.substr(start, pos_ - start);
+    if (!is_float && !sv.empty() && sv[0] != '+') {
+      int64_t ival = 0;
+      const auto [ptr, ec] = std::from_chars(sv.data(), sv.data() + sv.size(), ival);
+      if (ec == std::errc{} && ptr == sv.data() + sv.size()) {
+        return static_cast<double>(ival);
+      }
+    }
+    std::string token(sv);
     char* end = nullptr;
     double value = std::strtod(token.c_str(), &end);
     LK_CHECK(end == token.c_str() + token.size(), "json: invalid number '" + token + "'");
@@ -186,19 +211,46 @@ class JsonParser {
     return value;
   }
 
+  void skip_string() {
+    expect('"');
+    const char* data = text_.data();
+    const size_t n = text_.size();
+    while (pos_ < n) {
+      char c = data[pos_++];
+      if (c == '"') return;
+      if (c == '\\') {
+        LK_CHECK(pos_ < n, "json: unterminated escape");
+        char e = data[pos_++];
+        if (e == 'u') {
+          LK_CHECK(pos_ + 4 <= n, "json: truncated \\u escape");
+          pos_ += 4;
+        }
+      }
+    }
+    fail("json: unterminated string");
+  }
+
   std::string parse_string() {
     expect('"');
     std::string out;
+    const char* data = text_.data();
+    const size_t n = text_.size();
     while (true) {
-      LK_CHECK(pos_ < text_.size(), "json: unterminated string");
-      char c = text_[pos_++];
-      if (c == '"') return out;
-      if (c != '\\') {
-        out.push_back(c);
-        continue;
+      const size_t run = pos_;
+      while (pos_ < n && data[pos_] != '"' && data[pos_] != '\\') ++pos_;
+      LK_CHECK(pos_ < n, "json: unterminated string");
+      if (pos_ > run) {
+        if (out.empty() && data[pos_] == '"') {
+          std::string fast(data + run, pos_ - run);
+          ++pos_;
+          return fast;
+        }
+        out.append(data + run, pos_ - run);
       }
-      LK_CHECK(pos_ < text_.size(), "json: unterminated escape");
-      char e = text_[pos_++];
+      char c = data[pos_++];
+      if (c == '"') return out;
+      LK_CHECK(pos_ < n, "json: unterminated escape");
+      char e = data[pos_++];
       switch (e) {
         case '"': out.push_back('"'); break;
         case '\\': out.push_back('\\'); break;

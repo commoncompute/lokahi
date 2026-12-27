@@ -96,7 +96,8 @@ class MetalPagedKv {
   InferenceVector<std::optional<ParkedSequence>> parked_;
   size_t current_ = 0;
   id<MTLBuffer> reserve(id<MTLBuffer> buffer, size_t length, MTLResourceOptions options) const;
-  id<MTLComputePipelineState> pipeline(NSString* name, id<MTLLibrary> library = nil) const;
+  id<MTLComputePipelineState> pipeline(NSString* name, id<MTLLibrary> library = nil,
+                                       const std::string& lib_tag = "") const;
   void map_sealed_pages(size_t first_changed);
   size_t first_visible_page(size_t position) const;
   void declare_pages(id<MTLComputeCommandEncoder> enc, size_t first_page);
@@ -107,6 +108,7 @@ class MetalPagedKv {
   id<MTLDevice> device_;
   id<MTLCommandQueue> queue_;
   id<MTLLibrary> library_;
+  std::string lib_tag_;
   id<MTLComputePipelineState> raw_, finish_;
   id<MTLComputePipelineState> packed_ = nil, prepare_query_ = nil, finish_mixed_ = nil;
   id<MTLComputePipelineState> pack_ = nil, page_mean_ = nil, page_value_mean_ = nil;

@@ -5,7 +5,9 @@
 #include <cstring>
 #include <fcntl.h>
 #include <limits>
+#include <sstream>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #if defined(__APPLE__)
@@ -42,6 +44,41 @@ uint32_t read_le32(const uint8_t* p) noexcept {
   uint32_t v = 0;
   for (int i = 0; i < 4; ++i) v |= static_cast<uint32_t>(p[i]) << (8 * i);
   return v;
+}
+
+void write_le64(uint8_t* p, uint64_t v) noexcept {
+  for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>((v >> (8 * i)) & 0xffu);
+}
+
+void write_le32(uint8_t* p, uint32_t v) noexcept {
+  for (int i = 0; i < 4; ++i) p[i] = static_cast<uint8_t>((v >> (8 * i)) & 0xffu);
+}
+
+void pwrite_exact(int fd, const void* src, size_t len, uint64_t offset, const std::string& label) {
+  const auto* in = static_cast<const uint8_t*>(src);
+  size_t done = 0;
+  while (done < len) {
+    const ssize_t n = ::pwrite(fd, in + done, len - done, static_cast<off_t>(offset + done));
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      throw Error("weight_pack: pwrite failed on " + label + ": " + std::string(std::strerror(errno)));
+    }
+    done += static_cast<size_t>(n);
+  }
+}
+
+std::string json_escape(std::string_view s) {
+  std::string out;
+  out.reserve(s.size() + 8);
+  for (char c : s) {
+    if (c == '\\' || c == '"') {
+      out.push_back('\\');
+      out.push_back(c);
+    } else {
+      out.push_back(c);
+    }
+  }
+  return out;
 }
 
 void pread_exact(int fd, void* dst, size_t len, uint64_t offset, const std::string& label) {
@@ -370,6 +407,10 @@ int PreadRangeLoader::open_cached_fd(const std::string& path) {
   return fd;
 }
 
+void PreadRangeLoader::warm_file(const std::string& path) {
+  if (!path.empty()) (void)open_cached_fd(path);
+}
+
 double PreadRangeLoader::read_slices_sync(std::span<const FileSlice> slices, void* dst_base, size_t dst_capacity) {
   const double t0 = now_seconds();
   auto* base = static_cast<uint8_t*>(dst_base);
@@ -401,15 +442,179 @@ std::future<double> PreadRangeLoader::submit_async(std::vector<FileSlice> slices
   return fut;
 }
 
-ExpertCache::ExpertCache(int num_layers, int num_experts, size_t capacity_slots)
-    : num_layers_(num_layers), num_experts_(num_experts), slots_(capacity_slots) {
+void write_native_weight_pack(const std::filesystem::path& path,
+                              std::span<const WeightPackWriteEntry> entries,
+                              size_t alignment,
+                              uint64_t min_free_reserve_bytes) {
+  const std::string raw = path.string();
+  LK_CHECK(!raw.empty(), "weight_pack: empty output path");
+  LK_CHECK(!is_forbidden_hdd_path(raw), "weight_pack: refusing forbidden/HDD output path '" + raw + "'");
+  LK_CHECK(valid_pack_alignment(alignment), "weight_pack: invalid alignment");
+  LK_CHECK(!entries.empty(), "weight_pack: cannot write an empty pack");
+
+  const std::filesystem::path parent = path.has_parent_path() ? path.parent_path() : std::filesystem::path(".");
+  std::error_code ec;
+  if (!std::filesystem::exists(parent, ec)) {
+    std::filesystem::create_directories(parent, ec);
+    LK_CHECK(!ec, "weight_pack: failed to create parent directory " + parent.string());
+  }
+  const auto canonical_parent = std::filesystem::weakly_canonical(parent, ec);
+  if (!ec) {
+    LK_CHECK(!is_forbidden_hdd_path(canonical_parent.string()),
+             "weight_pack: refusing canonical output directory on forbidden/HDD volume");
+  }
+
+  // Compute payload size and SHA-256 digests first so we can verify free-space reserve
+  // and build the canonical manifest before writing payload bytes.
+  struct PlannedEntry {
+    std::string name;
+    uint64_t offset = 0;
+    size_t length = 0;
+    std::string sha256;
+    std::span<const std::byte> data;
+  };
+  std::vector<PlannedEntry> planned;
+  planned.reserve(entries.size());
+  uint64_t approx_payload = 0;
+  for (const auto& e : entries) {
+    LK_CHECK(!e.name.empty() && !e.data.empty(), "weight_pack: empty entry name or payload");
+    approx_payload += align_up_u64(e.data.size(), alignment);
+  }
+  struct statvfs vfs{};
+  if (::statvfs(parent.c_str(), &vfs) == 0) {
+    const uint64_t free_bytes = static_cast<uint64_t>(vfs.f_bavail) * static_cast<uint64_t>(vfs.f_frsize);
+    const uint64_t needed = approx_payload + 16ull * 1024ull * 1024ull;
+    LK_CHECK(free_bytes > min_free_reserve_bytes && (free_bytes - min_free_reserve_bytes) >= needed,
+             "weight_pack: insufficient SSD free space above reserve (" + std::to_string(free_bytes) +
+                 " free, " + std::to_string(min_free_reserve_bytes) + " reserve, " + std::to_string(needed) +
+                 " needed)");
+  }
+
+  // Two-pass manifest sizing so data_offset and file_size inside the manifest match exact bytes.
+  std::vector<std::string> digests;
+  digests.reserve(entries.size());
+  for (const auto& e : entries) digests.push_back(sha256_hex(e.data));
+
+  auto build_manifest = [&](uint64_t data_offset, uint64_t& out_file_size) -> std::string {
+    planned.clear();
+    uint64_t cursor = data_offset;
+    for (size_t i = 0; i < entries.size(); ++i) {
+      const uint64_t off = align_up_u64(cursor, alignment);
+      planned.push_back(PlannedEntry{entries[i].name, off, entries[i].data.size(), digests[i], entries[i].data});
+      cursor = off + entries[i].data.size();
+    }
+    out_file_size = cursor;
+    std::ostringstream oss;
+    oss << "{\"format\":\"lokahi-weight-pack\",\"version\":1,\"alignment\":" << alignment
+        << ",\"data_offset\":" << data_offset << ",\"file_size\":" << out_file_size << ",\"tensors\":[";
+    for (size_t i = 0; i < planned.size(); ++i) {
+      if (i > 0) oss << ',';
+      oss << "{\"name\":\"" << json_escape(planned[i].name) << "\",\"offset\":" << planned[i].offset
+          << ",\"length\":" << planned[i].length << ",\"sha256\":\"" << planned[i].sha256 << "\"}";
+    }
+    oss << "]}";
+    return oss.str();
+  };
+
+  uint64_t data_offset = align_up_u64(kPackHeaderBytes + entries.size() * 160 + 512, alignment);
+  uint64_t file_size = 0;
+  std::string manifest_str;
+  for (int iter = 0; iter < 4; ++iter) {
+    manifest_str = build_manifest(data_offset, file_size);
+    const uint64_t needed_offset = align_up_u64(kPackHeaderBytes + manifest_str.size(), alignment);
+    if (needed_offset == data_offset) break;
+    data_offset = needed_offset;
+  }
+  LK_CHECK(kPackHeaderBytes + manifest_str.size() <= data_offset, "weight_pack: manifest sizing failed");
+
+  const std::filesystem::path tmp_path = path.string() + ".tmp." + std::to_string(static_cast<long>(::getpid()));
+  const int fd = ::open(tmp_path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  LK_CHECK(fd >= 0, "weight_pack: cannot create temp file " + tmp_path.string());
+#if defined(F_NOCACHE)
+  (void)::fcntl(fd, F_NOCACHE, 1);
+#endif
+  try {
+    const std::span<const std::byte> manifest_span(
+        reinterpret_cast<const std::byte*>(manifest_str.data()), manifest_str.size());
+    const auto manifest_digest = sha256_digest(manifest_span);
+
+    std::array<uint8_t, kPackHeaderBytes> hdr{};
+    std::memcpy(hdr.data(), "LOKAHIPK", 8);
+    write_le32(hdr.data() + 8, 1u);
+    write_le32(hdr.data() + 12, static_cast<uint32_t>(kPackHeaderBytes));
+    write_le64(hdr.data() + 16, static_cast<uint64_t>(manifest_str.size()));
+    write_le64(hdr.data() + 24, data_offset);
+    write_le64(hdr.data() + 32, file_size);
+    std::memcpy(hdr.data() + 40, manifest_digest.data(), 32);
+
+    pwrite_exact(fd, hdr.data(), hdr.size(), 0, tmp_path.string());
+    pwrite_exact(fd, manifest_str.data(), manifest_str.size(), kPackHeaderBytes, tmp_path.string());
+    const uint64_t pad_after_manifest = data_offset - (kPackHeaderBytes + manifest_str.size());
+    if (pad_after_manifest > 0) {
+      std::vector<uint8_t> zeros(static_cast<size_t>(pad_after_manifest), 0);
+      pwrite_exact(fd, zeros.data(), zeros.size(), kPackHeaderBytes + manifest_str.size(), tmp_path.string());
+    }
+    uint64_t prev_end = data_offset;
+    std::vector<uint8_t> pad_buf;
+    for (const auto& pe : planned) {
+      if (pe.offset > prev_end) {
+        pad_buf.assign(static_cast<size_t>(pe.offset - prev_end), 0);
+        pwrite_exact(fd, pad_buf.data(), pad_buf.size(), prev_end, tmp_path.string());
+      }
+      pwrite_exact(fd, pe.data.data(), pe.data.size(), pe.offset, tmp_path.string());
+      prev_end = pe.offset + pe.data.size();
+    }
+    LK_CHECK(prev_end == file_size, "weight_pack: final write size mismatch");
+    (void)::fsync(fd);
+    ::close(fd);
+    LK_CHECK(::rename(tmp_path.c_str(), path.c_str()) == 0,
+             "weight_pack: failed to atomically publish " + path.string());
+  } catch (...) {
+    ::close(fd);
+    std::error_code rm_ec;
+    std::filesystem::remove(tmp_path, rm_ec);
+    throw;
+  }
+}
+
+ExpertCache::ExpertCache(int num_layers, int num_experts, size_t capacity_slots,
+                         int anchor_slots_per_layer, size_t min_dynamic_slots)
+    : num_layers_(num_layers),
+      num_experts_(num_experts),
+      anchor_slots_per_layer_(std::max(0, anchor_slots_per_layer)),
+      min_dynamic_slots_(std::max<size_t>(1, min_dynamic_slots)),
+      slots_(capacity_slots),
+      freq_(static_cast<size_t>(std::max(0, num_layers)) * static_cast<size_t>(std::max(0, num_experts)), 0u) {
   LK_CHECK(num_layers_ > 0 && num_experts_ > 0 && capacity_slots > 0,
            "expert_cache: invalid dimensions or zero slot capacity");
+  anchor_total_ = compute_anchor_total(capacity_slots);
+}
+
+size_t ExpertCache::compute_anchor_total(size_t capacity) const noexcept {
+  if (anchor_slots_per_layer_ <= 0 || num_layers_ <= 0) return 0;
+  const size_t desired = static_cast<size_t>(num_layers_) * static_cast<size_t>(anchor_slots_per_layer_);
+  if (capacity >= desired + min_dynamic_slots_) return desired;
+  return 0;
+}
+
+int ExpertCache::find_slot(int layer, int expert) const noexcept {
+  if (anchor_total_ > 0) {
+    const size_t a0 = static_cast<size_t>(layer) * static_cast<size_t>(anchor_slots_per_layer_);
+    const size_t a1 = a0 + static_cast<size_t>(anchor_slots_per_layer_);
+    for (size_t s = a0; s < a1; ++s) {
+      if (slots_[s].layer == layer && slots_[s].expert == expert) return static_cast<int>(s);
+    }
+  }
+  for (size_t s = anchor_total_; s < slots_.size(); ++s) {
+    if (slots_[s].layer == layer && slots_[s].expert == expert) return static_cast<int>(s);
+  }
+  return -1;
 }
 
 void ExpertCache::clear() noexcept {
   step_ = 0;
   for (auto& s : slots_) s = SlotEntry{};
+  std::fill(freq_.begin(), freq_.end(), 0u);
 }
 
 ExpertCache::BatchPlan ExpertCache::plan_batch(int layer, std::span<const int32_t> chosen_experts) {
@@ -417,6 +622,8 @@ ExpertCache::BatchPlan ExpertCache::plan_batch(int layer, std::span<const int32_
   ++step_;
   BatchPlan plan;
   plan.remapped_slots.resize(chosen_experts.size(), 0);
+  plan.warm_remapped_slots.resize(chosen_experts.size(), -1);
+  plan.miss_remapped_slots.resize(chosen_experts.size(), -1);
 
   // Deduplicate unique valid experts in this batch.
   std::vector<int32_t> unique;
@@ -429,52 +636,291 @@ ExpertCache::BatchPlan ExpertCache::plan_batch(int layer, std::span<const int32_
            "expert_cache: batch unique routed experts exceed warm cache slot capacity");
 
   std::vector<int> expert_to_slot(static_cast<size_t>(num_experts_), -1);
+  std::vector<uint8_t> expert_is_miss(static_cast<size_t>(num_experts_), 0u);
 
   // Pass 1: pin all warm hits for `step_` so none can be evicted by misses in Pass 2.
   for (int32_t e : unique) {
-    for (size_t s = 0; s < slots_.size(); ++s) {
-      if (slots_[s].layer == layer && slots_[s].expert == e) {
-        slots_[s].last_step = step_;
-        if (slots_[s].hits < 1024u) ++slots_[s].hits;
-        expert_to_slot[static_cast<size_t>(e)] = static_cast<int>(s);
-        ++plan.unique_hits;
-        break;
-      }
+    uint32_t& f = freq_at(layer, e);
+    if (f < std::numeric_limits<uint32_t>::max()) ++f;
+    const int s = find_slot(layer, e);
+    if (s >= 0) {
+      slots_[static_cast<size_t>(s)].last_step = step_;
+      if (slots_[static_cast<size_t>(s)].hits < 1000000u) ++slots_[static_cast<size_t>(s)].hits;
+      expert_to_slot[static_cast<size_t>(e)] = s;
+      ++plan.unique_hits;
     }
   }
 
-  // Pass 2: assign cold misses using empty slots first, then frequency-boosted LRU.
+  // Pass 2: assign cold misses to this layer's anchor slot when empty or strictly hotter
+  // than the current anchor, otherwise to the shared LRU pool (empty slots first, pure LRU).
+  // Matches ESPA Appendix H: per-layer anchor + simple LRU avoids LFU's +78% slowdown.
+  const size_t a0 = anchor_total_ > 0 ? static_cast<size_t>(layer) * static_cast<size_t>(anchor_slots_per_layer_) : 0;
+  const size_t a1 = a0 + (anchor_total_ > 0 ? static_cast<size_t>(anchor_slots_per_layer_) : 0);
+
   for (int32_t e : unique) {
     if (expert_to_slot[static_cast<size_t>(e)] >= 0) continue;
     int victim = -1;
-    uint64_t best_score = std::numeric_limits<uint64_t>::max();
-    for (size_t s = 0; s < slots_.size(); ++s) {
-      const SlotEntry& entry = slots_[s];
-      if (entry.last_step == step_) continue;  // pinned by this batch
-      if (entry.layer < 0) {
-        victim = static_cast<int>(s);
-        break;
-      }
-      // Frequency-aware aging: frequently hit hub experts receive a bounded recency bonus
-      // so one-off cyclic scans do not flush high-reuse experts.
-      const uint64_t freq_bonus = static_cast<uint64_t>(std::min<uint32_t>(entry.hits, 16u) - 1u) * 2ull;
-      const uint64_t score = entry.last_step + freq_bonus;
-      if (score < best_score) {
-        best_score = score;
-        victim = static_cast<int>(s);
+    const uint32_t e_freq = freq_at(layer, e);
+
+    // Try this layer's anchor slot(s) first if empty or strictly less frequent and unpinned.
+    if (anchor_total_ > 0) {
+      uint32_t worst_anchor_freq = std::numeric_limits<uint32_t>::max();
+      for (size_t s = a0; s < a1; ++s) {
+        const SlotEntry& entry = slots_[s];
+        if (entry.last_step == step_) continue;
+        if (entry.layer < 0) {
+          victim = static_cast<int>(s);
+          break;
+        }
+        const uint32_t cur_freq = freq_at(entry.layer, entry.expert);
+        if (e_freq > cur_freq && cur_freq < worst_anchor_freq) {
+          worst_anchor_freq = cur_freq;
+          victim = static_cast<int>(s);
+        }
       }
     }
+
+    // Otherwise select pure LRU victim from the shared dynamic pool.
+    if (victim < 0) {
+      uint64_t best_step = std::numeric_limits<uint64_t>::max();
+      for (size_t s = anchor_total_; s < slots_.size(); ++s) {
+        const SlotEntry& entry = slots_[s];
+        if (entry.last_step == step_) continue;
+        if (entry.layer < 0) {
+          victim = static_cast<int>(s);
+          break;
+        }
+        if (entry.last_step < best_step) {
+          best_step = entry.last_step;
+          victim = static_cast<int>(s);
+        }
+      }
+    }
+
+    // Fallback when a giant batch has more unique misses than shared dynamic slots:
+    // allow borrowing unpinned anchor slots from other layers rather than crashing.
+    if (victim < 0 && anchor_total_ > 0) {
+      uint64_t best_step = std::numeric_limits<uint64_t>::max();
+      for (size_t s = 0; s < anchor_total_; ++s) {
+        const SlotEntry& entry = slots_[s];
+        if (entry.last_step == step_) continue;
+        if (entry.layer < 0) {
+          victim = static_cast<int>(s);
+          break;
+        }
+        if (entry.last_step < best_step) {
+          best_step = entry.last_step;
+          victim = static_cast<int>(s);
+        }
+      }
+    }
+
     LK_CHECK(victim >= 0, "expert_cache: no evictable slot available");
     slots_[static_cast<size_t>(victim)] = SlotEntry{layer, e, step_, 1u};
     expert_to_slot[static_cast<size_t>(e)] = victim;
+    expert_is_miss[static_cast<size_t>(e)] = 1u;
     plan.misses.push_back(Miss{e, victim});
     ++plan.unique_misses;
   }
 
   for (size_t i = 0; i < chosen_experts.size(); ++i) {
-    plan.remapped_slots[i] = expert_to_slot[static_cast<size_t>(chosen_experts[i])];
+    const int32_t e = chosen_experts[i];
+    const int slot = expert_to_slot[static_cast<size_t>(e)];
+    plan.remapped_slots[i] = slot;
+    if (expert_is_miss[static_cast<size_t>(e)]) {
+      plan.miss_remapped_slots[i] = slot;
+    } else {
+      plan.warm_remapped_slots[i] = slot;
+    }
   }
   return plan;
+}
+
+ExpertCache::WavePlan ExpertCache::plan_waves(int layer, std::span<const int32_t> chosen_experts) {
+  LK_CHECK(layer >= 0 && layer < num_layers_, "expert_cache: layer out of range");
+  ++step_;
+  WavePlan wp;
+  wp.warm_wave.pool_id = -1;
+
+  // Group pair indices by expert in first-seen order.
+  std::vector<int32_t> unique;
+  std::vector<std::vector<int32_t>> pairs_by_expert(static_cast<size_t>(num_experts_));
+  for (size_t i = 0; i < chosen_experts.size(); ++i) {
+    const int32_t e = chosen_experts[i];
+    LK_CHECK(e >= 0 && e < num_experts_, "expert_cache: routed expert id out of range");
+    if (pairs_by_expert[static_cast<size_t>(e)].empty()) unique.push_back(e);
+    pairs_by_expert[static_cast<size_t>(e)].push_back(static_cast<int32_t>(i));
+  }
+
+  // Separate warm hits from cold misses and update frequency counters.
+  std::vector<int32_t> cold;
+  std::vector<uint8_t> warm_slot_used(slots_.size(), 0u);
+  for (int32_t e : unique) {
+    uint32_t& f = freq_at(layer, e);
+    if (f < std::numeric_limits<uint32_t>::max()) ++f;
+    const int s = find_slot(layer, e);
+    if (s >= 0) {
+      slots_[static_cast<size_t>(s)].last_step = step_;
+      if (slots_[static_cast<size_t>(s)].hits < 1000000u) ++slots_[static_cast<size_t>(s)].hits;
+      warm_slot_used[static_cast<size_t>(s)] = 1u;
+      wp.warm_wave.experts.push_back(WaveExpert{e, s, std::move(pairs_by_expert[static_cast<size_t>(e)])});
+      ++wp.unique_hits;
+    } else {
+      cold.push_back(e);
+      ++wp.unique_misses;
+    }
+  }
+  if (cold.empty()) return wp;
+
+  // Partition dynamic slots into alternating Pool A (0) and Pool B (1) so Wave k+1
+  // can stream via MTLIOCommandQueue concurrently while GPU executes Wave k.
+  const size_t dyn_begin = anchor_total_;
+  const size_t dyn_count = slots_.size() - dyn_begin;
+  std::vector<int> pool_a, pool_b;
+  if (dyn_count >= 2) {
+    const size_t mid = dyn_begin + dyn_count / 2;
+    for (size_t s = dyn_begin; s < mid; ++s) pool_a.push_back(static_cast<int>(s));
+    for (size_t s = mid; s < slots_.size(); ++s) pool_b.push_back(static_cast<int>(s));
+  } else if (slots_.size() >= 2) {
+    const size_t mid = slots_.size() / 2;
+    for (size_t s = 0; s < mid; ++s) pool_a.push_back(static_cast<int>(s));
+    for (size_t s = mid; s < slots_.size(); ++s) pool_b.push_back(static_cast<int>(s));
+  } else {
+    pool_a.push_back(0);
+  }
+
+  // Order slots within each pool so empty / oldest / non-warm slots are used first.
+  auto sort_pool = [&](std::vector<int>& pool) {
+    std::stable_sort(pool.begin(), pool.end(), [&](int sa, int sb) {
+      const bool wa = warm_slot_used[static_cast<size_t>(sa)] != 0;
+      const bool wb = warm_slot_used[static_cast<size_t>(sb)] != 0;
+      if (wa != wb) return !wa;  // prefer slots not touched by Wave 0
+      const auto& ea = slots_[static_cast<size_t>(sa)];
+      const auto& eb = slots_[static_cast<size_t>(sb)];
+      if ((ea.layer < 0) != (eb.layer < 0)) return ea.layer < 0;
+      return ea.last_step < eb.last_step;
+    });
+  };
+  sort_pool(pool_a);
+  sort_pool(pool_b);
+
+  // Pick the emptier / older pool to start Wave 1 so consecutive layers don't
+  // repeatedly collide on Pool A while Pool B still has unused or older slots.
+  auto pool_freshness = [&](const std::vector<int>& pool) -> std::pair<size_t, uint64_t> {
+    size_t empty_free = 0;
+    uint64_t oldest = std::numeric_limits<uint64_t>::max();
+    for (int s : pool) {
+      if (warm_slot_used[static_cast<size_t>(s)]) continue;
+      if (slots_[static_cast<size_t>(s)].layer < 0) ++empty_free;
+      oldest = std::min(oldest, slots_[static_cast<size_t>(s)].last_step);
+    }
+    return {empty_free, oldest};
+  };
+  size_t start_pool = 0;
+  if (!pool_b.empty()) {
+    const auto fa = pool_freshness(pool_a);
+    const auto fb = pool_freshness(pool_b);
+    if (fb.first > fa.first || (fb.first == fa.first && fb.second < fa.second)) start_pool = 1;
+  }
+
+  size_t cold_idx = 0;
+  size_t wave_num = 0;
+  while (cold_idx < cold.size()) {
+    const bool use_b = !pool_b.empty() && (((wave_num + start_pool) & 1u) == 1u);
+    const auto& pool = use_b ? pool_b : pool_a;
+    Wave w;
+    w.pool_id = use_b ? 1 : 0;
+
+    // For Wave 1 (wave_num == 0), if some slots in pool_a are free of warm hits and some are not,
+    // use only the warm-free slots for Wave 1 so Wave 1 I/O overlaps Wave 0 GPU compute!
+    size_t wave_limit = pool.size();
+    if (wave_num == 0 && !wp.warm_wave.experts.empty()) {
+      size_t free_in_a = 0;
+      for (int s : pool) {
+        if (!warm_slot_used[static_cast<size_t>(s)]) ++free_in_a;
+      }
+      if (free_in_a > 0) wave_limit = free_in_a;
+    }
+
+    const size_t take = std::min(wave_limit, cold.size() - cold_idx);
+    ++step_;
+    bool touches_warm = false;
+    for (size_t j = 0; j < take; ++j) {
+      const int32_t e = cold[cold_idx++];
+      const int slot = pool[j];
+      if (warm_slot_used[static_cast<size_t>(slot)]) touches_warm = true;
+      slots_[static_cast<size_t>(slot)] = SlotEntry{layer, e, step_, 1u};
+      w.misses.push_back(Miss{e, slot});
+      w.experts.push_back(WaveExpert{e, slot, std::move(pairs_by_expert[static_cast<size_t>(e)])});
+    }
+    if (wave_num == 0) wp.wave1_overlaps_warm = !touches_warm;
+    wp.miss_waves.push_back(std::move(w));
+    ++wave_num;
+  }
+  return wp;
+}
+
+std::optional<ExpertCache::ResizePlan> ExpertCache::resize(size_t new_capacity_slots, size_t min_slots) {
+  if (new_capacity_slots < std::max<size_t>(1, min_slots)) return std::nullopt;
+  ResizePlan rp;
+  rp.old_slots = slots_.size();
+  rp.new_slots = new_capacity_slots;
+  if (new_capacity_slots == slots_.size()) {
+    rp.new_anchor_slots = anchor_total_;
+    return rp;
+  }
+
+  const size_t new_anchor_total = compute_anchor_total(new_capacity_slots);
+  rp.new_anchor_slots = new_anchor_total;
+  std::vector<SlotEntry> next_slots(new_capacity_slots);
+  std::vector<uint8_t> old_taken(slots_.size(), 0u);
+
+  // 1. Preserve per-layer anchor slots whenever the resized cache still supports anchors.
+  if (new_anchor_total > 0) {
+    for (int l = 0; l < num_layers_; ++l) {
+      // Collect all currently resident experts belonging to layer `l`, ranked by frequency then recency.
+      std::vector<size_t> layer_old;
+      for (size_t s = 0; s < slots_.size(); ++s) {
+        if (slots_[s].layer == l && slots_[s].expert >= 0) layer_old.push_back(s);
+      }
+      std::sort(layer_old.begin(), layer_old.end(), [&](size_t a, size_t b) {
+        const uint32_t fa = freq_at(slots_[a].layer, slots_[a].expert);
+        const uint32_t fb = freq_at(slots_[b].layer, slots_[b].expert);
+        if (fa != fb) return fa > fb;
+        return slots_[a].last_step > slots_[b].last_step;
+      });
+      const size_t dst_a0 = static_cast<size_t>(l) * static_cast<size_t>(anchor_slots_per_layer_);
+      const size_t keep = std::min(layer_old.size(), static_cast<size_t>(anchor_slots_per_layer_));
+      for (size_t k = 0; k < keep; ++k) {
+        const size_t old_s = layer_old[k];
+        next_slots[dst_a0 + k] = slots_[old_s];
+        old_taken[old_s] = 1u;
+        rp.copies.push_back(ResizeCopy{static_cast<int>(old_s), static_cast<int>(dst_a0 + k)});
+      }
+    }
+  }
+
+  // 2. Fill the shared dynamic pool with the most recently used remaining live entries.
+  std::vector<size_t> remaining;
+  remaining.reserve(slots_.size());
+  for (size_t s = 0; s < slots_.size(); ++s) {
+    if (!old_taken[s] && slots_[s].layer >= 0 && slots_[s].expert >= 0) remaining.push_back(s);
+  }
+  std::sort(remaining.begin(), remaining.end(), [&](size_t a, size_t b) {
+    return slots_[a].last_step > slots_[b].last_step;
+  });
+  const size_t dyn_cap = new_capacity_slots - new_anchor_total;
+  const size_t keep_dyn = std::min(remaining.size(), dyn_cap);
+  for (size_t i = 0; i < keep_dyn; ++i) {
+    const size_t old_s = remaining[i];
+    const size_t new_s = new_anchor_total + i;
+    next_slots[new_s] = slots_[old_s];
+    rp.copies.push_back(ResizeCopy{static_cast<int>(old_s), static_cast<int>(new_s)});
+  }
+
+  slots_ = std::move(next_slots);
+  anchor_total_ = new_anchor_total;
+  return rp;
 }
 
 RollingLayerPlan plan_rolling_layers(size_t pinned_backbone_bytes,

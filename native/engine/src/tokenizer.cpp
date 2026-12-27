@@ -1,6 +1,7 @@
 #include "tokenizer.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <queue>
 
@@ -169,10 +170,363 @@ struct Candidate {
   }
 };
 
+// Streaming JSON scanner for Tokenizer::load: avoids materializing a ~300k-node
+// std::map<std::string, Json> DOM for BPE vocab and merges while preserving exact
+// validation and escaping semantics.
+class FastJsonScanner {
+ public:
+  explicit FastJsonScanner(std::string_view text) : text_(text) {}
+
+  void skip_ws() {
+    const char* d = text_.data();
+    const size_t n = text_.size();
+    while (pos_ < n) {
+      char c = d[pos_];
+      if (c != ' ' && c != '\t' && c != '\n' && c != '\r') break;
+      ++pos_;
+    }
+  }
+
+  char peek() const {
+    LK_CHECK(pos_ < text_.size(), "json: unexpected end of input");
+    return text_[pos_];
+  }
+
+  void expect(char c) {
+    LK_CHECK(peek() == c, std::string("json: expected '") + c + "'");
+    ++pos_;
+  }
+
+  size_t pos() const { return pos_; }
+  bool at_end() const { return pos_ == text_.size(); }
+
+  void parse_string_into(std::string& out) {
+    out.clear();
+    expect('"');
+    const char* d = text_.data();
+    const size_t n = text_.size();
+    while (true) {
+      const size_t run = pos_;
+      while (pos_ < n && d[pos_] != '"' && d[pos_] != '\\') ++pos_;
+      LK_CHECK(pos_ < n, "json: unterminated string");
+      if (pos_ > run) out.append(d + run, pos_ - run);
+      char c = d[pos_++];
+      if (c == '"') return;
+      LK_CHECK(pos_ < n, "json: unterminated escape");
+      char e = d[pos_++];
+      switch (e) {
+        case '"': out.push_back('"'); break;
+        case '\\': out.push_back('\\'); break;
+        case '/': out.push_back('/'); break;
+        case 'b': out.push_back('\b'); break;
+        case 'f': out.push_back('\f'); break;
+        case 'n': out.push_back('\n'); break;
+        case 'r': out.push_back('\r'); break;
+        case 't': out.push_back('\t'); break;
+        case 'u': {
+          uint32_t cp = parse_hex4();
+          if (cp >= 0xD800 && cp <= 0xDBFF && pos_ + 6 <= n && d[pos_] == '\\' && d[pos_ + 1] == 'u') {
+            pos_ += 2;
+            uint32_t low = parse_hex4();
+            LK_CHECK(low >= 0xDC00 && low <= 0xDFFF, "json: invalid surrogate pair");
+            cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+          }
+          unicode::append_utf8(out, static_cast<char32_t>(cp));
+          break;
+        }
+        default:
+          fail("json: invalid escape");
+      }
+    }
+  }
+
+  int64_t parse_int() {
+    skip_ws();
+    const size_t start = pos_;
+    const char* d = text_.data();
+    const size_t n = text_.size();
+    if (pos_ < n && d[pos_] == '-') ++pos_;
+    while (pos_ < n && d[pos_] >= '0' && d[pos_] <= '9') ++pos_;
+    LK_CHECK(pos_ > start, "json: expected integer");
+    int64_t val = 0;
+    const auto [ptr, ec] = std::from_chars(d + start, d + pos_, val);
+    LK_CHECK(ec == std::errc{} && ptr == d + pos_, "json: invalid integer");
+    return val;
+  }
+
+  std::string_view skip_value_slice() {
+    skip_ws();
+    const size_t start = pos_;
+    skip_value(0);
+    return text_.substr(start, pos_ - start);
+  }
+
+ private:
+  uint32_t parse_hex4() {
+    LK_CHECK(pos_ + 4 <= text_.size(), "json: truncated \\u escape");
+    uint32_t v = 0;
+    for (int i = 0; i < 4; ++i) {
+      int h = hex_digit(text_[pos_++]);
+      LK_CHECK(h >= 0, "json: invalid \\u escape");
+      v = (v << 4) | static_cast<uint32_t>(h);
+    }
+    return v;
+  }
+
+  void skip_string() {
+    expect('"');
+    const char* d = text_.data();
+    const size_t n = text_.size();
+    while (pos_ < n) {
+      char c = d[pos_++];
+      if (c == '"') return;
+      if (c == '\\') {
+        LK_CHECK(pos_ < n, "json: unterminated escape");
+        char e = d[pos_++];
+        if (e == 'u') {
+          LK_CHECK(pos_ + 4 <= n, "json: truncated \\u escape");
+          pos_ += 4;
+        }
+      }
+    }
+    fail("json: unterminated string");
+  }
+
+  void skip_value(int depth) {
+    LK_CHECK(depth < 256, "json: nesting too deep");
+    skip_ws();
+    char c = peek();
+    if (c == '{') {
+      ++pos_;
+      skip_ws();
+      if (peek() == '}') { ++pos_; return; }
+      while (true) {
+        skip_ws();
+        skip_string();
+        skip_ws();
+        expect(':');
+        skip_value(depth + 1);
+        skip_ws();
+        if (peek() == ',') { ++pos_; continue; }
+        expect('}');
+        return;
+      }
+    }
+    if (c == '[') {
+      ++pos_;
+      skip_ws();
+      if (peek() == ']') { ++pos_; return; }
+      while (true) {
+        skip_value(depth + 1);
+        skip_ws();
+        if (peek() == ',') { ++pos_; continue; }
+        expect(']');
+        return;
+      }
+    }
+    if (c == '"') { skip_string(); return; }
+    while (pos_ < text_.size()) {
+      char ch = text_[pos_];
+      if (ch == ',' || ch == '}' || ch == ']' || ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') break;
+      ++pos_;
+    }
+  }
+
+  std::string_view text_;
+  size_t pos_ = 0;
+};
+
 }  // namespace
 
 Tokenizer Tokenizer::load(const std::string& tokenizer_json_path) {
-  return from_json(Json::parse(read_text_file(tokenizer_json_path)));
+  const MappedFile file(tokenizer_json_path);
+  const std::string_view source(reinterpret_cast<const char*>(file.data()), file.size());
+  FastJsonScanner root(source);
+  root.skip_ws();
+  if (root.peek() != '{') return from_json(Json::parse(source));
+
+  std::string_view model_slice, normalizer_slice, pre_tok_slice, added_slice, post_slice, decoder_slice;
+  root.expect('{');
+  root.skip_ws();
+  std::string key;
+  if (root.peek() != '}') {
+    while (true) {
+      root.skip_ws();
+      root.parse_string_into(key);
+      root.skip_ws();
+      root.expect(':');
+      std::string_view val = root.skip_value_slice();
+      if (key == "model") model_slice = val;
+      else if (key == "normalizer") normalizer_slice = val;
+      else if (key == "pre_tokenizer") pre_tok_slice = val;
+      else if (key == "added_tokens") added_slice = val;
+      else if (key == "post_processor") post_slice = val;
+      else if (key == "decoder") decoder_slice = val;
+      root.skip_ws();
+      if (root.peek() == ',') { root.expect(','); continue; }
+      break;
+    }
+  }
+  root.expect('}');
+  root.skip_ws();
+  LK_CHECK(root.at_end(), "json: trailing characters");
+  if (model_slice.empty() || model_slice.front() != '{') {
+    return from_json(Json::parse(source));
+  }
+
+  // Scan the model object: parse small fields via Json and record raw slices for vocab & merges.
+  std::string_view vocab_slice, merges_slice;
+  std::string model_type = "BPE";
+  std::string unk_token;
+  bool has_unk = false;
+  bool byte_fallback = false, fuse_unk = false, ignore_merges = false;
+  {
+    FastJsonScanner ms(model_slice);
+    ms.expect('{');
+    ms.skip_ws();
+    if (ms.peek() != '}') {
+      while (true) {
+        ms.skip_ws();
+        ms.parse_string_into(key);
+        ms.skip_ws();
+        ms.expect(':');
+        std::string_view val = ms.skip_value_slice();
+        if (key == "vocab") {
+          vocab_slice = val;
+        } else if (key == "merges") {
+          merges_slice = val;
+        } else if (key == "type") {
+          model_type = Json::parse(val).as_string();
+        } else if (key == "continuing_subword_prefix" || key == "end_of_word_suffix") {
+          Json j = Json::parse(val);
+          LK_CHECK(j.is_null() || j.as_string().empty(), "tokenizer: BPE " + key + " is not supported");
+        } else if (key == "dropout") {
+          Json j = Json::parse(val);
+          LK_CHECK(j.is_null(), "tokenizer: BPE dropout is not supported");
+        } else if (key == "byte_fallback") {
+          byte_fallback = Json::parse(val).as_bool();
+        } else if (key == "fuse_unk") {
+          fuse_unk = Json::parse(val).as_bool();
+        } else if (key == "ignore_merges") {
+          ignore_merges = Json::parse(val).as_bool();
+        } else if (key == "unk_token") {
+          Json j = Json::parse(val);
+          if (j.is_string()) { unk_token = j.as_string(); has_unk = true; }
+        }
+        ms.skip_ws();
+        if (ms.peek() == ',') { ms.expect(','); continue; }
+        break;
+      }
+    }
+    ms.expect('}');
+  }
+
+  LK_CHECK(model_type == "BPE", "tokenizer: unsupported model '" + model_type + "'");
+  if (vocab_slice.empty() || vocab_slice.front() != '{' || merges_slice.empty() || merges_slice.front() != '[') {
+    return from_json(Json::parse(source));
+  }
+
+  Tokenizer t;
+  t.byte_ids_.fill(-1);
+  t.byte_fallback_ = byte_fallback;
+  t.fuse_unk_ = fuse_unk;
+  t.ignore_merges_ = ignore_merges;
+
+  // Stream vocab entries directly into vocab_ and id_to_token_.
+  int32_t max_id = -1;
+  {
+    const size_t approx = std::max<size_t>(1024, vocab_slice.size() / 16);
+    t.vocab_.reserve(approx);
+    FastJsonScanner vs(vocab_slice);
+    vs.expect('{');
+    vs.skip_ws();
+    std::string tok;
+    if (vs.peek() != '}') {
+      while (true) {
+        vs.skip_ws();
+        vs.parse_string_into(tok);
+        vs.skip_ws();
+        vs.expect(':');
+        const auto id = static_cast<int32_t>(vs.parse_int());
+        t.vocab_[tok] = id;
+        max_id = std::max(max_id, id);
+        vs.skip_ws();
+        if (vs.peek() == ',') { vs.expect(','); continue; }
+        break;
+      }
+    }
+    vs.expect('}');
+  }
+  t.id_to_token_.assign(static_cast<size_t>(max_id + 1), std::string());
+  for (const auto& [token, id] : t.vocab_) t.id_to_token_[static_cast<size_t>(id)] = token;
+
+  if (has_unk) {
+    auto it = t.vocab_.find(unk_token);
+    LK_CHECK(it != t.vocab_.end(), "tokenizer: unk_token is not in the vocabulary");
+    t.unk_id_ = it->second;
+  }
+  for (int b = 0; b < 256; ++b) {
+    char name[8];
+    std::snprintf(name, sizeof(name), "<0x%02X>", b);
+    auto it = t.vocab_.find(name);
+    if (it != t.vocab_.end()) t.byte_ids_[static_cast<size_t>(b)] = it->second;
+  }
+
+  // Stream merges directly into merges_ with reusable buffers (zero per-merge heap allocs).
+  {
+    const size_t approx_merges = std::max<size_t>(1024, merges_slice.size() / 16);
+    t.merges_.reserve(approx_merges);
+    FastJsonScanner mg(merges_slice);
+    mg.expect('[');
+    mg.skip_ws();
+    std::string raw, a, b, joined;
+    int32_t rank = 0;
+    if (mg.peek() != ']') {
+      while (true) {
+        mg.skip_ws();
+        if (mg.peek() == '[') {
+          mg.expect('[');
+          mg.skip_ws();
+          mg.parse_string_into(a);
+          mg.skip_ws();
+          mg.expect(',');
+          mg.skip_ws();
+          mg.parse_string_into(b);
+          mg.skip_ws();
+          mg.expect(']');
+        } else {
+          mg.parse_string_into(raw);
+          const size_t space = raw.find(' ');
+          LK_CHECK(space != std::string::npos, "tokenizer: malformed merge '" + raw + "'");
+          a.assign(raw.data(), space);
+          b.assign(raw.data() + space + 1, raw.size() - space - 1);
+        }
+        joined.clear();
+        joined.append(a);
+        joined.append(b);
+        auto ia = t.vocab_.find(a), ib = t.vocab_.find(b), im = t.vocab_.find(joined);
+        LK_CHECK(ia != t.vocab_.end() && ib != t.vocab_.end() && im != t.vocab_.end(),
+                 "tokenizer: merge '" + a + " " + b + "' refers to tokens outside the vocabulary");
+        t.merges_[pair_key(ia->second, ib->second)] = std::make_pair(rank, im->second);
+        ++rank;
+        mg.skip_ws();
+        if (mg.peek() == ',') { mg.expect(','); continue; }
+        break;
+      }
+    }
+    mg.expect(']');
+  }
+
+  auto parse_opt = [](std::string_view sv) -> std::optional<Json> {
+    if (sv.empty()) return std::nullopt;
+    return Json::parse(sv);
+  };
+  if (auto j = parse_opt(normalizer_slice)) t.load_normalizer(&*j);
+  if (auto j = parse_opt(pre_tok_slice)) t.load_pre_tokenizer(&*j);
+  if (auto j = parse_opt(added_slice)) t.load_added_tokens(&*j);
+  if (auto j = parse_opt(post_slice)) t.load_post_processor(&*j);
+  if (auto j = parse_opt(decoder_slice)) t.load_decoder(&*j);
+  return t;
 }
 
 Tokenizer Tokenizer::from_json(const Json& root) {

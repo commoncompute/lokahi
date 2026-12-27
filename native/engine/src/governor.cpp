@@ -467,24 +467,112 @@ CapacityPlan RuntimeGovernor::plan_capacity(const LokahiPolicy& raw_policy, cons
   const uint64_t effective_ram = d.effective_ram_budget_bytes;
   const bool ram_limited = effective_ram != std::numeric_limits<uint64_t>::max();
 
-  // If the user's RAM slider drops below the loaded model's resident weights,
-  // signal unload_required, stop new admissions, and reclaim all Warm KV.
-  if (ram_limited && effective_ram < snap.weight_bytes) {
+  const bool moe_elastic = snap.expert_row_bytes > 0 && snap.min_expert_slots > 0 &&
+                           snap.max_expert_slots >= snap.min_expert_slots;
+  const uint64_t min_expert_bytes =
+      moe_elastic ? (static_cast<uint64_t>(snap.min_expert_slots) * snap.expert_row_bytes) : 0ull;
+  const uint64_t min_required_weights =
+      moe_elastic
+          ? ((snap.pinned_backbone_bytes > std::numeric_limits<uint64_t>::max() - min_expert_bytes)
+                 ? std::numeric_limits<uint64_t>::max()
+                 : (snap.pinned_backbone_bytes + min_expert_bytes))
+          : snap.weight_bytes;
+
+  // If the user's RAM slider drops below the minimum un-shrinkable weights
+  // (full weights for dense models, or pinned backbone + minimum expert working
+  // set for elastic MoE models), signal unload_required and reclaim Warm KV.
+  if (ram_limited && effective_ram < min_required_weights) {
     plan.max_active_chats = 0;
     plan.admit_now = false;
     plan.unload_required = true;
     plan.warm_budget_bytes = 0;
     plan.evict_warm_to_ssd_bytes = std::min(snap.warm_kv_bytes, ssd_headroom);
     plan.drop_warm_bytes = snap.warm_kv_bytes - plan.evict_warm_to_ssd_bytes;
+    if (moe_elastic) plan.target_expert_slots = snap.min_expert_slots;
     return plan;
   }
 
-  // Compute usable KV RAM ceiling (85% of effective RAM minus model weights when bounded).
+  const double stall_ratio =
+      (snap.measured_step_ms > 0.0 && snap.avg_io_stall_ms > 0.0)
+          ? std::clamp(snap.avg_io_stall_ms / snap.measured_step_ms, 0.0, 1.0)
+          : 0.0;
+
+  // Dynamic elastic MoE ExpertCache sizing across (w_ram, w_ssd, w_speed),
+  // phase-aware prefill workspace reservation, pressure response, and stall feedback.
+  uint64_t planned_weight_bytes = snap.weight_bytes;
+  if (moe_elastic) {
+    if (telemetry.memory_pressure == MemoryPressure::critical) {
+      plan.target_expert_slots = snap.min_expert_slots;
+    } else if (!ram_limited) {
+      if (p.objective == PolicyObjective::min_ram || p.w_ram >= 0.65f) {
+        const uint64_t span = snap.max_expert_slots - snap.min_expert_slots;
+        plan.target_expert_slots = static_cast<uint32_t>(snap.min_expert_slots + span / 5ull);
+      } else if (telemetry.memory_pressure == MemoryPressure::warn) {
+        const uint64_t span = snap.max_expert_slots - snap.min_expert_slots;
+        plan.target_expert_slots = static_cast<uint32_t>(snap.min_expert_slots + (span * 2ull) / 5ull);
+      } else {
+        plan.target_expert_slots = snap.max_expert_slots;
+      }
+    } else {
+      const uint64_t soft_total =
+          (effective_ram / 100ull) * 85ull + ((effective_ram % 100ull) * 85ull) / 100ull;
+      const uint64_t ram_pool =
+          soft_total > snap.pinned_backbone_bytes ? (soft_total - snap.pinned_backbone_bytes) : 0ull;
+      const uint64_t hard_pool =
+          effective_ram > snap.pinned_backbone_bytes ? (effective_ram - snap.pinned_backbone_bytes) : 0ull;
+      const uint64_t prefill_workspace =
+          snap.is_prefill_phase
+              ? ((effective_ram / 100ull) * 12ull + ((effective_ram % 100ull) * 12ull) / 100ull)
+              : 0ull;
+      const uint64_t reserved_active = snap.active_kv_bytes + prefill_workspace;
+      const uint64_t pool_after_active =
+          ram_pool > reserved_active ? (ram_pool - reserved_active) : 0ull;
+      const uint64_t hard_after_active =
+          hard_pool > snap.active_kv_bytes ? (hard_pool - snap.active_kv_bytes) : 0ull;
+      const uint64_t max_affordable_bytes = std::max(min_expert_bytes, hard_after_active);
+
+      double expert_share = std::clamp(
+          0.15 + 0.80 * static_cast<double>(p.w_speed) + 0.65 * static_cast<double>(p.w_ssd) -
+              0.10 * static_cast<double>(p.w_ram),
+          0.15, 0.92);
+      if (telemetry.memory_pressure == MemoryPressure::warn) {
+        expert_share *= 0.65;
+      } else if (stall_ratio > 0.30 && p.objective != PolicyObjective::min_ram && p.w_ram < 0.65f) {
+        // SSD expert-miss stalls dominate step time: prioritize ExpertCache ahead of Warm KV.
+        expert_share = std::min(0.95, expert_share + 0.25);
+      }
+
+      const uint64_t desired_expert_bytes =
+          static_cast<uint64_t>(static_cast<double>(pool_after_active) * expert_share);
+      const uint64_t clamped_bytes = std::clamp(desired_expert_bytes, min_expert_bytes, max_affordable_bytes);
+      const uint64_t raw_slots = clamped_bytes / snap.expert_row_bytes;
+      plan.target_expert_slots = static_cast<uint32_t>(
+          std::clamp<uint64_t>(raw_slots, snap.min_expert_slots, snap.max_expert_slots));
+    }
+    const uint64_t target_expert_bytes =
+        static_cast<uint64_t>(plan.target_expert_slots) * snap.expert_row_bytes;
+    planned_weight_bytes =
+        (snap.pinned_backbone_bytes > std::numeric_limits<uint64_t>::max() - target_expert_bytes)
+            ? std::numeric_limits<uint64_t>::max()
+            : (snap.pinned_backbone_bytes + target_expert_bytes);
+  }
+
+  // Enable MTP drafting when supported, cool/normal pressure, and either MAX_SPEED
+  // or SSD-bound MoE decode where drafting amortizes cold expert fetches.
+  if (snap.supports_mtp && telemetry.memory_pressure == MemoryPressure::normal &&
+      (telemetry.thermal_state == ThermalState::nominal || telemetry.thermal_state == ThermalState::fair)) {
+    plan.enable_mtp = (d.draft_mode == DraftMode::mtp) ||
+                      (moe_elastic && stall_ratio > 0.30 && p.w_speed >= 0.30f);
+  }
+
+  // Compute usable KV RAM ceiling (85% of effective RAM minus planned resident weights when bounded).
   uint64_t usable_kv_ram = std::numeric_limits<uint64_t>::max();
   if (ram_limited) {
     const uint64_t soft_cap = (effective_ram / 100ull) * 85ull + ((effective_ram % 100ull) * 85ull) / 100ull;
-    const uint64_t hard_kv_ram = effective_ram - snap.weight_bytes;
-    usable_kv_ram = soft_cap > snap.weight_bytes ? (soft_cap - snap.weight_bytes) : (hard_kv_ram / 2ull);
+    const uint64_t hard_kv_ram =
+        effective_ram > planned_weight_bytes ? (effective_ram - planned_weight_bytes) : 0ull;
+    usable_kv_ram =
+        soft_cap > planned_weight_bytes ? (soft_cap - planned_weight_bytes) : (hard_kv_ram / 2ull);
   }
 
   // Estimate incoming request KV footprint.
@@ -517,9 +605,9 @@ CapacityPlan RuntimeGovernor::plan_capacity(const LokahiPolicy& raw_policy, cons
   if (snap.min_decode_tok_s > 0.0 && snap.measured_step_ms > 0.0 && snap.active_chats >= 1) {
     const double kv_per_chat =
         static_cast<double>(snap.avg_active_context_tokens) * static_cast<double>(snap.kv_bytes_per_token);
-    const double cur_bytes = std::max(1.0, static_cast<double>(snap.weight_bytes) +
+    const double cur_bytes = std::max(1.0, static_cast<double>(planned_weight_bytes) +
                                                static_cast<double>(snap.active_chats) * kv_per_chat);
-    const double next_bytes = static_cast<double>(snap.weight_bytes) +
+    const double next_bytes = static_cast<double>(planned_weight_bytes) +
                               static_cast<double>(snap.active_chats + 1) * kv_per_chat;
     const double est_next_ms = snap.measured_step_ms * (next_bytes / cur_bytes);
     if (est_next_ms > 0.0 && (1000.0 / est_next_ms) < snap.min_decode_tok_s) {
@@ -532,9 +620,11 @@ CapacityPlan RuntimeGovernor::plan_capacity(const LokahiPolicy& raw_policy, cons
 
   // Admission decision for the next queued chat.
   const bool under_slot_limit = snap.active_chats < target_active;
+  const uint64_t hard_kv_headroom =
+      (ram_limited && effective_ram > planned_weight_bytes) ? (effective_ram - planned_weight_bytes) : 0ull;
   const bool fits_kv = !ram_limited ||
                        (snap.active_kv_bytes <= usable_kv_ram && req_kv <= usable_kv_ram - snap.active_kv_bytes) ||
-                       (snap.active_chats == 0 && req_kv <= (effective_ram - snap.weight_bytes));
+                       (snap.active_chats == 0 && req_kv <= hard_kv_headroom);
   plan.admit_now = d.admit_new_request && under_slot_limit && fits_kv;
 
   // Warm pool budget = remaining usable KV RAM after active + admitted request.

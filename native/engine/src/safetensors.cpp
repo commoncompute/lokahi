@@ -107,7 +107,10 @@ MappedFile::MappedFile(const std::string& path) : path_(path) {
       ::close(fd);
       fail("cannot mmap " + path + ": " + std::strerror(errno));
     }
-    ::madvise(mapped, mapped_size_, MADV_SEQUENTIAL);
+    // Keep normal VM read-ahead policy: zero-copy Metal mappings fault lazily
+    // during compute, while MADV_SEQUENTIAL forces speculative SSD reads and
+    // early page eviction when reading scattered 1-D norms during model load.
+    ::madvise(mapped, mapped_size_, MADV_NORMAL);
     data_ = static_cast<uint8_t*>(mapped);
   }
   ::close(fd);

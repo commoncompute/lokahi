@@ -99,7 +99,8 @@ inline float dot16(const device uint* row, int k0, thread const float* x) {
     for (int j = 0; j < 8; ++j) acc += float((ww.x >> (4 * j)) & 0xFu) * x[j];
     for (int j = 0; j < 8; ++j) acc += float((ww.y >> (4 * j)) & 0xFu) * x[8 + j];
   } else if (QBITS == 8) {
-    uint4 ww = *reinterpret_cast<const device uint4*>(w);
+    const device uint2* w2 = reinterpret_cast<const device uint2*>(w);
+    const uint4 ww(w2[0], w2[1]);
     for (int j = 0; j < 4; ++j) acc += float((ww.x >> (8 * j)) & 0xFFu) * x[j];
     for (int j = 0; j < 4; ++j) acc += float((ww.y >> (8 * j)) & 0xFFu) * x[4 + j];
     for (int j = 0; j < 4; ++j) acc += float((ww.z >> (8 * j)) & 0xFFu) * x[8 + j];
@@ -597,7 +598,8 @@ inline void unpack16(const device uint* row, int k0, thread float* out) {
     for (int j = 0; j < 8; ++j) out[j] = float((ww.x >> (4 * j)) & 0xFu);
     for (int j = 0; j < 8; ++j) out[8 + j] = float((ww.y >> (4 * j)) & 0xFu);
   } else if (QBITS == 8) {
-    const uint4 ww = *reinterpret_cast<const device uint4*>(row + k0 / 4);
+    const device uint2* w2 = reinterpret_cast<const device uint2*>(row + k0 / 4);
+    const uint4 ww(w2[0], w2[1]);
     for (int j = 0; j < 4; ++j) out[j] = float((ww.x >> (8 * j)) & 0xFFu);
     for (int j = 0; j < 4; ++j) out[4 + j] = float((ww.y >> (8 * j)) & 0xFFu);
     for (int j = 0; j < 4; ++j) out[8 + j] = float((ww.z >> (8 * j)) & 0xFFu);
@@ -1167,6 +1169,7 @@ kernel void qmv_gather_glu(const device uint* wg [[buffer(0)]],
   const int pair = int(tg.y);
   if (row0 >= p.rows) return;
   const int e = chosen[pair];
+  if (e < 0) return;
   const int words = p.rows * (p.cols * QBITS / 32), groups = p.rows * (p.cols / QGROUP);
   const device float* xr = x + (p.input_rows != 0 ? pair / p.k : pair) * (p.x_stride != 0 ? p.x_stride : p.cols);
   device float* yr = y + pair * (p.y_stride != 0 ? p.y_stride : p.rows);
@@ -1228,6 +1231,7 @@ kernel void qmv_gather(const device uint* w [[buffer(0)]],
   const int pair = int(tg.y);
   if (row0 >= p.rows) return;
   const int e = chosen[pair];
+  if (e < 0) return;
   const int words = p.rows * (p.cols * QBITS / 32), groups = p.rows * (p.cols / QGROUP);
   const device float* xr = x + (p.input_rows != 0 ? pair / p.k : pair) * (p.x_stride != 0 ? p.x_stride : p.cols);
   device float* yr = y + pair * (p.y_stride != 0 ? p.y_stride : p.rows);
@@ -1450,8 +1454,11 @@ kernel void dense_mv(const device uchar* w [[buffer(0)]],
       const device half4* w4 = reinterpret_cast<const device half4*>(w) + (base >> 2);
       for (int i = int(lane); i < n4; i += 32) acc += dot(float4(w4[i]), x4[i]);
     } else {
-      const device float4* w4 = reinterpret_cast<const device float4*>(w) + (base >> 2);
-      for (int i = int(lane); i < n4; i += 32) acc += dot(w4[i], x4[i]);
+      const device float2* w2 = reinterpret_cast<const device float2*>(w) + (base >> 1);
+      for (int i = int(lane); i < n4; i += 32) {
+        const float4 wf(w2[2 * i], w2[2 * i + 1]);
+        acc += dot(wf, x4[i]);
+      }
     }
   } else {
     for (int c = int(lane); c < p.cols; c += 32) acc += dense_at(w, base + size_t(c), p.dtype) * x[c];
@@ -1618,7 +1625,8 @@ inline void dequant16(const device uint* row, int k0, float s, float b, thread f
     for (int j = 0; j < 8; ++j) out[j] = s * float((ww.x >> (4 * j)) & 0xFu) + b;
     for (int j = 0; j < 8; ++j) out[8 + j] = s * float((ww.y >> (4 * j)) & 0xFu) + b;
   } else if (QBITS == 8) {
-    const uint4 ww = *reinterpret_cast<const device uint4*>(row + k0 / 4);
+    const device uint2* w2 = reinterpret_cast<const device uint2*>(row + k0 / 4);
+    const uint4 ww(w2[0], w2[1]);
     for (int j = 0; j < 4; ++j) out[j] = s * float((ww.x >> (8 * j)) & 0xFFu) + b;
     for (int j = 0; j < 4; ++j) out[4 + j] = s * float((ww.y >> (8 * j)) & 0xFFu) + b;
     for (int j = 0; j < 4; ++j) out[8 + j] = s * float((ww.z >> (8 * j)) & 0xFFu) + b;

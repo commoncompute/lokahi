@@ -20,15 +20,21 @@
 #include "governor.h"
 #include "half.h"
 #include "json.h"
+#include "lokahi/lokahi.h"
+#include "model.h"
 #include "quant.h"
 #include "qwen3_5_vision.h"
 #include "regex.h"
 #include "safetensors.h"
 #include "sampling.h"
+#include "service.h"
 #include "speculation.h"
 #include "thread_pool.h"
 #include "tokenizer.h"
 #include "unicode.h"
+#if defined(LOKAHI_WITH_METAL)
+#include "metal/metal_decoder.h"
+#endif
 
 using namespace lokahi;
 
@@ -1964,6 +1970,936 @@ void test_weight_streamer_and_expert_cache() {
   EXPECT(throws([&] { (void)plan_rolling_layers(50, layers, 140, 1); }));
 }
 
+void test_streaming_tokenizer_parity() {
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("lokahi_stream_tok_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+
+  // Test 1: string merges + escapes + surrogate pair + merges before vocab in JSON.
+  const std::string tok1 = R"({
+    "version": "1.0",
+    "added_tokens": [
+      {"id": 15, "content": "<|im_end|>", "special": true, "normalized": false, "lstrip": false, "rstrip": false, "single_word": false}
+    ],
+    "normalizer": {"type": "NFC"},
+    "pre_tokenizer": {"type": "ByteLevel", "add_prefix_space": false, "use_regex": true},
+    "decoder": {"type": "ByteLevel"},
+    "model": {
+      "type": "BPE",
+      "dropout": null,
+      "unk_token": null,
+      "continuing_subword_prefix": "",
+      "end_of_word_suffix": "",
+      "byte_fallback": false,
+      "fuse_unk": false,
+      "ignore_merges": false,
+      "merges": ["h e", "he l", "l o", "hel lo", "\" b", "\"b \"", "a \"b\""],
+      "vocab": {
+        "h": 0, "e": 1, "l": 2, "o": 3, "a": 4, "\"": 5, "b": 6, "\"b": 7, "\"b\"": 8,
+        "he": 9, "hel": 10, "lo": 11, "hello": 12, "a\"b\"": 13, "\u00e9\uD83D\uDE00": 14
+      }
+    }
+  })";
+  const std::filesystem::path p1 = dir / "tok1.json";
+  {
+    std::ofstream out(p1, std::ios::binary);
+    out.write(tok1.data(), static_cast<std::streamsize>(tok1.size()));
+  }
+  const Tokenizer streamed1 = Tokenizer::load(p1.string());
+  const Tokenizer dom1 = Tokenizer::from_json(Json::parse(tok1));
+  const std::string sample = "helloa\"b\"<|im_end|>";
+  EXPECT(streamed1.encode(sample, true) == dom1.encode(sample, true));
+  EXPECT(streamed1.decode(streamed1.encode(sample, true), false) == dom1.decode(dom1.encode(sample, true), false));
+  EXPECT(streamed1.token_to_id("<|im_end|>") == 15);
+  EXPECT(streamed1.token_to_id("\xC3\xA9\xF0\x9F\x98\x80") == 14);
+
+  // Test 2: array-pair merges [["h","e"], ...].
+  const std::string tok2 = R"({
+    "model": {
+      "type": "BPE",
+      "vocab": {"h": 0, "e": 1, "he": 2, "l": 3, "o": 4, "lo": 5, "helo": 6},
+      "merges": [["h", "e"], ["l", "o"], ["he", "lo"]]
+    }
+  })";
+  const std::filesystem::path p2 = dir / "tok2.json";
+  {
+    std::ofstream out(p2, std::ios::binary);
+    out.write(tok2.data(), static_cast<std::streamsize>(tok2.size()));
+  }
+  const Tokenizer streamed2 = Tokenizer::load(p2.string());
+  const Tokenizer dom2 = Tokenizer::from_json(Json::parse(tok2));
+  EXPECT(streamed2.encode("helo", false) == dom2.encode("helo", false));
+  EXPECT(streamed2.encode("helo", false) == std::vector<int32_t>({6}));
+
+  std::filesystem::remove_all(dir);
+}
+
+struct TestSafetensorSpec {
+  std::string name;
+  std::string dtype;
+  std::vector<int64_t> shape;
+  std::vector<uint8_t> bytes;
+};
+
+void write_safetensors_with_mod16(const std::filesystem::path& path, const std::vector<TestSafetensorSpec>& specs,
+                                  size_t want_payload_mod16) {
+  std::string header = "{";
+  size_t offset = 0;
+  for (size_t i = 0; i < specs.size(); ++i) {
+    const auto& s = specs[i];
+    if (i) header += ",";
+    header += "\"" + s.name + "\":{\"dtype\":\"" + s.dtype + "\",\"shape\":[";
+    for (size_t d = 0; d < s.shape.size(); ++d) {
+      if (d) header += ",";
+      header += std::to_string(s.shape[d]);
+    }
+    header += "],\"data_offsets\":[" + std::to_string(offset) + "," + std::to_string(offset + s.bytes.size()) + "]}";
+    offset += s.bytes.size();
+  }
+  header += "}";
+  // Pad header with trailing spaces so (8 + header.size()) % 16 == want_payload_mod16.
+  while ((8 + header.size()) % 16 != want_payload_mod16) header.push_back(' ');
+  const uint64_t hlen = static_cast<uint64_t>(header.size());
+  std::ofstream out(path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(&hlen), 8);
+  out.write(header.data(), static_cast<std::streamsize>(header.size()));
+  for (const auto& s : specs) {
+    out.write(reinterpret_cast<const char*>(s.bytes.data()), static_cast<std::streamsize>(s.bytes.size()));
+  }
+}
+
+void append_quant_linear(std::vector<TestSafetensorSpec>& specs, const std::string& prefix, int rows, int cols,
+                         int bits, int group, std::mt19937& rng, int experts = 0) {
+  const int count = experts > 0 ? experts : 1;
+  const int words_per_row = cols * bits / 32;
+  const int groups_per_row = cols / group;
+  std::uniform_int_distribution<uint32_t> udist(0, 0xFFFFFFFFu);
+  std::uniform_real_distribution<float> sdist(0.005f, 0.02f);
+  std::uniform_real_distribution<float> bdist(-0.05f, 0.05f);
+
+  std::vector<uint8_t> wbytes(static_cast<size_t>(count) * rows * words_per_row * 4);
+  std::vector<uint8_t> sbytes(static_cast<size_t>(count) * rows * groups_per_row * 2);
+  std::vector<uint8_t> bbytes(static_cast<size_t>(count) * rows * groups_per_row * 2);
+  auto* wp = reinterpret_cast<uint32_t*>(wbytes.data());
+  auto* sp = reinterpret_cast<uint16_t*>(sbytes.data());
+  auto* bp = reinterpret_cast<uint16_t*>(bbytes.data());
+  for (size_t i = 0; i < wbytes.size() / 4; ++i) wp[i] = udist(rng);
+  for (size_t i = 0; i < sbytes.size() / 2; ++i) {
+    sp[i] = f32_to_bf16(sdist(rng));
+    bp[i] = f32_to_bf16(bdist(rng));
+  }
+  std::vector<int64_t> wshape = experts > 0 ? std::vector<int64_t>{experts, rows, words_per_row}
+                                            : std::vector<int64_t>{rows, words_per_row};
+  std::vector<int64_t> sshape = experts > 0 ? std::vector<int64_t>{experts, rows, groups_per_row}
+                                            : std::vector<int64_t>{rows, groups_per_row};
+  specs.push_back({prefix + ".weight", "U32", wshape, std::move(wbytes)});
+  specs.push_back({prefix + ".scales", "BF16", sshape, std::move(sbytes)});
+  specs.push_back({prefix + ".biases", "BF16", sshape, std::move(bbytes)});
+}
+
+void append_norm_bf16(std::vector<TestSafetensorSpec>& specs, const std::string& name, int size, std::mt19937& rng) {
+  std::uniform_real_distribution<float> dist(0.8f, 1.2f);
+  std::vector<uint8_t> bytes(static_cast<size_t>(size) * 2);
+  auto* p = reinterpret_cast<uint16_t*>(bytes.data());
+  for (int i = 0; i < size; ++i) p[i] = f32_to_bf16(dist(rng));
+  specs.push_back({name, "BF16", {size}, std::move(bytes)});
+}
+
+void append_dense_f32(std::vector<TestSafetensorSpec>& specs, const std::string& name, int rows, int cols,
+                      std::mt19937& rng) {
+  std::uniform_real_distribution<float> dist(-0.08f, 0.08f);
+  std::vector<uint8_t> bytes(static_cast<size_t>(rows) * cols * 4);
+  auto* p = reinterpret_cast<float*>(bytes.data());
+  for (size_t i = 0; i < static_cast<size_t>(rows) * cols; ++i) p[i] = dist(rng);
+  specs.push_back({name, "F32", {rows, cols}, std::move(bytes)});
+}
+
+double max_rel_error(const std::vector<float>& got, const std::vector<float>& want) {
+  double num = 0.0, den = 0.0;
+  for (size_t i = 0; i < got.size(); ++i) {
+    const double d = static_cast<double>(got[i]) - static_cast<double>(want[i]);
+    num += d * d;
+    den += static_cast<double>(want[i]) * static_cast<double>(want[i]);
+  }
+  return std::sqrt(num) / std::max(std::sqrt(den), 1e-12);
+}
+
+void write_minimal_tokenizer_and_template(const std::filesystem::path& dir, int vocab) {
+  std::string t = "{\"version\":\"1.0\",\"model\":{\"type\":\"BPE\",\"vocab\":{";
+  for (int i = 0; i < vocab; ++i) {
+    if (i) t += ",";
+    t += "\"t" + std::to_string(i) + "\":" + std::to_string(i);
+  }
+  t += "},\"merges\":[]}}";
+  {
+    std::ofstream out(dir / "tokenizer.json", std::ios::binary);
+    out.write(t.data(), static_cast<std::streamsize>(t.size()));
+  }
+  const std::string tc = R"({"eos_token":"t2","bos_token":"t1","chat_template":"{% for m in messages %}{{ m.content }}{% endfor %}"})";
+  {
+    std::ofstream out(dir / "tokenizer_config.json", std::ios::binary);
+    out.write(tc.data(), static_cast<std::streamsize>(tc.size()));
+  }
+}
+
+void test_metal_zero_copy_alignment_and_moe_parity() {
+#if defined(LOKAHI_WITH_METAL)
+  if (!metal_available()) return;
+  const std::filesystem::path base =
+      std::filesystem::temp_directory_path() / ("lokahi_zc_test_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(base);
+  const std::vector<int32_t> prompt = {1, 5, 11, 23, 37, 41};
+
+  // Case 1 & 2: 4-bit and 8-bit quantized Llama with safetensors payload at 8 mod 16
+  // (plus an intentionally misaligned 2-byte-shifted extra tensor) — old WeightArena
+  // aborted zero-copy for the entire file; new WeightArena must zero-copy all matrices.
+  for (int bits : {4, 8}) {
+    const std::filesystem::path dir = base / ("llama_q" + std::to_string(bits));
+    std::filesystem::create_directories(dir);
+    std::mt19937 rng(1000u + static_cast<uint32_t>(bits));
+    const int vocab = 128, hidden = 128, inter = 256, heads = 2, kv_heads = 2, head_dim = 64, group = 64;
+    const std::string cfg =
+        "{\"model_type\":\"llama\",\"vocab_size\":128,\"hidden_size\":128,\"intermediate_size\":256,"
+        "\"num_hidden_layers\":1,\"num_attention_heads\":2,\"num_key_value_heads\":2,\"head_dim\":64,"
+        "\"rms_norm_eps\":1e-5,\"rope_theta\":10000.0,\"tie_word_embeddings\":true,"
+        "\"quantization\":{\"bits\":" + std::to_string(bits) + ",\"group_size\":64,\"mode\":\"affine\"}}";
+    { std::ofstream out(dir / "config.json"); out << cfg; }
+    write_minimal_tokenizer_and_template(dir, vocab);
+    std::vector<TestSafetensorSpec> specs;
+    append_quant_linear(specs, "model.embed_tokens", vocab, hidden, bits, group, rng);
+    append_norm_bf16(specs, "model.norm.weight", hidden, rng);
+    append_norm_bf16(specs, "model.layers.0.input_layernorm.weight", hidden, rng);
+    append_norm_bf16(specs, "model.layers.0.post_attention_layernorm.weight", hidden, rng);
+    append_quant_linear(specs, "model.layers.0.self_attn.q_proj", heads * head_dim, hidden, bits, group, rng);
+    append_quant_linear(specs, "model.layers.0.self_attn.k_proj", kv_heads * head_dim, hidden, bits, group, rng);
+    append_quant_linear(specs, "model.layers.0.self_attn.v_proj", kv_heads * head_dim, hidden, bits, group, rng);
+    append_quant_linear(specs, "model.layers.0.self_attn.o_proj", hidden, heads * head_dim, bits, group, rng);
+    append_quant_linear(specs, "model.layers.0.mlp.gate_proj", inter, hidden, bits, group, rng);
+    append_quant_linear(specs, "model.layers.0.mlp.up_proj", inter, hidden, bits, group, rng);
+    append_quant_linear(specs, "model.layers.0.mlp.down_proj", hidden, inter, bits, group, rng);
+    write_safetensors_with_mod16(dir / "model.safetensors", specs, /*want_payload_mod16=*/8);
+
+    LoadOptions cpu_opts;
+    cpu_opts.backend = "cpu";
+    auto cpu = load_model(dir.string(), cpu_opts);
+    const float* cpu_p = cpu->prefill(prompt.data(), static_cast<int>(prompt.size()));
+    std::vector<float> want_prefill(cpu_p, cpu_p + vocab);
+    const int32_t next_tok = argmax(want_prefill.data(), vocab);
+    const float* cpu_d = cpu->decode(next_tok);
+    std::vector<float> want_decode(cpu_d, cpu_d + vocab);
+
+    for (const std::string& kv : {std::string("auto"), std::string("paged-f16")}) {
+      LoadOptions metal_opts;
+      metal_opts.backend = "metal";
+      metal_opts.kv_cache = kv;
+      auto gpu = load_model(dir.string(), metal_opts);
+      const ModelLoadStats ls = gpu->load_stats();
+      // Every quantized matrix must map zero-copy even with 8-mod-16 safetensors header!
+      EXPECT(ls.zero_copy_weight_bytes >= gpu->weight_bytes());
+      EXPECT(ls.copied_weight_bytes < gpu->weight_bytes() / 4);
+      const float* gp = gpu->prefill(prompt.data(), static_cast<int>(prompt.size()));
+      std::vector<float> got_prefill(gp, gp + vocab);
+      EXPECT(max_rel_error(got_prefill, want_prefill) <= 2e-2);
+      EXPECT(argmax(got_prefill.data(), vocab) == next_tok);
+      const float* gd = gpu->decode(next_tok);
+      std::vector<float> got_decode(gd, gd + vocab);
+      EXPECT(max_rel_error(got_decode, want_decode) <= 2e-2);
+      EXPECT(argmax(got_decode.data(), vocab) == argmax(want_decode.data(), vocab));
+    }
+  }
+
+  // Case 3: Dense F32 Llama with 8-mod-16 safetensors payload (verifies float2-pair dense_mv).
+  {
+    const std::filesystem::path dir = base / "llama_dense_f32";
+    std::filesystem::create_directories(dir);
+    std::mt19937 rng(2026u);
+    const int vocab = 64, hidden = 128, inter = 192;
+    const std::string cfg =
+        R"({"model_type":"llama","vocab_size":64,"hidden_size":128,"intermediate_size":192,
+            "num_hidden_layers":1,"num_attention_heads":2,"num_key_value_heads":2,"head_dim":64,
+            "rms_norm_eps":1e-5,"rope_theta":10000.0,"tie_word_embeddings":true})";
+    { std::ofstream out(dir / "config.json"); out << cfg; }
+    std::vector<TestSafetensorSpec> specs;
+    append_dense_f32(specs, "model.embed_tokens.weight", vocab, hidden, rng);
+    append_norm_bf16(specs, "model.norm.weight", hidden, rng);
+    append_norm_bf16(specs, "model.layers.0.input_layernorm.weight", hidden, rng);
+    append_norm_bf16(specs, "model.layers.0.post_attention_layernorm.weight", hidden, rng);
+    append_dense_f32(specs, "model.layers.0.self_attn.q_proj.weight", hidden, hidden, rng);
+    append_dense_f32(specs, "model.layers.0.self_attn.k_proj.weight", hidden, hidden, rng);
+    append_dense_f32(specs, "model.layers.0.self_attn.v_proj.weight", hidden, hidden, rng);
+    append_dense_f32(specs, "model.layers.0.self_attn.o_proj.weight", hidden, hidden, rng);
+    append_dense_f32(specs, "model.layers.0.mlp.gate_proj.weight", inter, hidden, rng);
+    append_dense_f32(specs, "model.layers.0.mlp.up_proj.weight", inter, hidden, rng);
+    append_dense_f32(specs, "model.layers.0.mlp.down_proj.weight", hidden, inter, rng);
+    write_safetensors_with_mod16(dir / "model.safetensors", specs, /*want_payload_mod16=*/8);
+
+    LoadOptions cpu_opts; cpu_opts.backend = "cpu";
+    auto cpu = load_model(dir.string(), cpu_opts);
+    const float* cp = cpu->prefill(prompt.data(), static_cast<int>(prompt.size()));
+    std::vector<float> wp(cp, cp + vocab);
+    const int32_t tok = argmax(wp.data(), vocab);
+    const float* cd = cpu->decode(tok);
+    std::vector<float> wd(cd, cd + vocab);
+
+    LoadOptions gpu_opts; gpu_opts.backend = "metal"; gpu_opts.kv_cache = "paged-f16";
+    auto gpu = load_model(dir.string(), gpu_opts);
+    EXPECT(gpu->load_stats().zero_copy_weight_bytes >= gpu->weight_bytes());
+    const float* gp = gpu->prefill(prompt.data(), static_cast<int>(prompt.size()));
+    std::vector<float> got_p(gp, gp + vocab);
+    EXPECT(max_rel_error(got_p, wp) <= 1e-3);
+    EXPECT(argmax(got_p.data(), vocab) == tok);
+    const float* gd = gpu->decode(tok);
+    std::vector<float> got_d(gd, gd + vocab);
+    EXPECT(max_rel_error(got_d, wd) <= 1e-3);
+    EXPECT(argmax(got_d.data(), vocab) == argmax(wd.data(), vocab));
+  }
+
+  // Case 4: Contiguous stacked MoE (qwen3_moe) at 8-mod-16: add_experts must zero-copy!
+  {
+    const std::filesystem::path dir = base / "qwen3_moe_stacked";
+    std::filesystem::create_directories(dir);
+    std::mt19937 rng(3030u);
+    const int vocab = 128, hidden = 128, moe_inter = 128, experts = 4, group = 64;
+    const std::string cfg =
+        R"({"model_type":"qwen3_moe","vocab_size":128,"hidden_size":128,"intermediate_size":128,
+            "moe_intermediate_size":128,"num_experts":4,"num_experts_per_tok":2,"norm_topk_prob":true,
+            "num_hidden_layers":1,"num_attention_heads":2,"num_key_value_heads":2,"head_dim":64,
+            "rms_norm_eps":1e-6,"rope_theta":10000.0,"tie_word_embeddings":true,
+            "quantization":{"bits":4,"group_size":64,"mode":"affine"}})";
+    { std::ofstream out(dir / "config.json"); out << cfg; }
+    std::vector<TestSafetensorSpec> specs;
+    append_quant_linear(specs, "model.embed_tokens", vocab, hidden, 4, group, rng);
+    append_norm_bf16(specs, "model.norm.weight", hidden, rng);
+    append_norm_bf16(specs, "model.layers.0.input_layernorm.weight", hidden, rng);
+    append_norm_bf16(specs, "model.layers.0.post_attention_layernorm.weight", hidden, rng);
+    append_norm_bf16(specs, "model.layers.0.self_attn.q_norm.weight", 64, rng);
+    append_norm_bf16(specs, "model.layers.0.self_attn.k_norm.weight", 64, rng);
+    append_quant_linear(specs, "model.layers.0.self_attn.q_proj", 128, hidden, 4, group, rng);
+    append_quant_linear(specs, "model.layers.0.self_attn.k_proj", 128, hidden, 4, group, rng);
+    append_quant_linear(specs, "model.layers.0.self_attn.v_proj", 128, hidden, 4, group, rng);
+    append_quant_linear(specs, "model.layers.0.self_attn.o_proj", hidden, 128, 4, group, rng);
+    append_dense_f32(specs, "model.layers.0.mlp.gate.weight", experts, hidden, rng);
+    append_quant_linear(specs, "model.layers.0.mlp.switch_mlp.gate_proj", moe_inter, hidden, 4, group, rng, experts);
+    append_quant_linear(specs, "model.layers.0.mlp.switch_mlp.up_proj", moe_inter, hidden, 4, group, rng, experts);
+    append_quant_linear(specs, "model.layers.0.mlp.switch_mlp.down_proj", hidden, moe_inter, 4, group, rng, experts);
+    write_safetensors_with_mod16(dir / "model.safetensors", specs, /*want_payload_mod16=*/8);
+
+    LoadOptions cpu_opts; cpu_opts.backend = "cpu";
+    auto cpu = load_model(dir.string(), cpu_opts);
+    const float* cp = cpu->prefill(prompt.data(), static_cast<int>(prompt.size()));
+    std::vector<float> wp(cp, cp + vocab);
+    const int32_t tok = argmax(wp.data(), vocab);
+    const float* cd = cpu->decode(tok);
+    std::vector<float> wd(cd, cd + vocab);
+
+    LoadOptions gpu_opts; gpu_opts.backend = "metal"; gpu_opts.kv_cache = "paged-f16";
+    auto gpu = load_model(dir.string(), gpu_opts);
+    const ModelLoadStats ls = gpu->load_stats();
+    // Stacked experts + attention + router all bind zero-copy with zero staging memcpy!
+    EXPECT(ls.zero_copy_weight_bytes >= gpu->weight_bytes());
+    const float* gp = gpu->prefill(prompt.data(), static_cast<int>(prompt.size()));
+    std::vector<float> got_p(gp, gp + vocab);
+    EXPECT(max_rel_error(got_p, wp) <= 2e-2);
+    EXPECT(argmax(got_p.data(), vocab) == tok);
+    const float* gd = gpu->decode(tok);
+    std::vector<float> got_d(gd, gd + vocab);
+    EXPECT(max_rel_error(got_d, wd) <= 2e-2);
+    EXPECT(argmax(got_d.data(), vocab) == argmax(wd.data(), vocab));
+  }
+
+  // Case 5: Service parallel init + MTLBinaryArchive persistence + lokahi_service_get_load_stats_v1 C ABI.
+  {
+    const std::filesystem::path model_dir = base / "llama_q4";
+    const std::filesystem::path cache_dir = base / "metal_cache";
+    const std::string cfg =
+        "{\"models\":[{\"id\":\"test-q4\",\"revision\":\"0000000000000000000000000000000000000000\","
+        "\"artifact_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\","
+        "\"directory\":\"" + model_dir.string() + "\"}],"
+        "\"backend\":\"metal\",\"kv_cache\":\"paged-f16\",\"max_context\":128,\"max_sequences\":1,"
+        "\"metal_cache_dir\":\"" + cache_dir.string() + "\"}";
+    lokahi_service* svc = nullptr;
+    EXPECT(lokahi_service_create(cfg.data(), cfg.size(), &svc) == 0 && svc != nullptr);
+    lokahi_service_load_stats_v1 st{};
+    EXPECT(lokahi_service_get_load_stats_v1(svc, &st) == 0);
+    EXPECT(st.total_seconds > 0.0);
+    EXPECT(st.tokenizer_seconds >= 0.0);
+    EXPECT(st.zero_copy_weight_bytes > 0);
+    lokahi_service_free(svc);
+    // Verify binary archive file was written into cache_dir.
+    bool found_archive = false;
+    for (const auto& entry : std::filesystem::directory_iterator(cache_dir)) {
+      if (entry.path().extension() == ".metallib" && entry.file_size() > 0) found_archive = true;
+    }
+    EXPECT(found_archive);
+  }
+
+  std::filesystem::remove_all(base);
+#endif
+}
+
+void test_expert_cache_anchors_waves_pack_and_resize() {
+  // 1. Per-layer anchor slots protect each layer's hot expert from cross-layer LRU sweep.
+  ExpertCache ec(/*num_layers=*/4, /*num_experts=*/16, /*capacity_slots=*/8, /*anchor_slots_per_layer=*/1);
+  EXPECT(ec.anchor_slots() == 4);
+
+  // Warm layer 0 with expert 3 -> lands in layer 0's protected anchor slot.
+  const auto p0 = ec.plan_batch(0, std::array<int32_t, 2>{3, 7});
+  EXPECT(p0.unique_misses == 2 && p0.unique_hits == 0);
+  EXPECT(p0.warm_remapped_slots[0] == -1 && p0.warm_remapped_slots[1] == -1);
+  EXPECT(p0.miss_remapped_slots[0] == p0.remapped_slots[0] && p0.miss_remapped_slots[1] == p0.remapped_slots[1]);
+
+  // Sweep layers 1, 2, 3 with 18 distinct experts (> dynamic pool of 4 slots).
+  for (int layer = 1; layer < 4; ++layer) {
+    for (int e = 0; e < 6; ++e) {
+      (void)ec.plan_batch(layer, std::array<int32_t, 1>{e});
+    }
+  }
+  // Layer 0's anchor expert (3) must STILL be resident (1 hit, 0 misses), while cold expert 11 misses.
+  const auto p_after = ec.plan_batch(0, std::array<int32_t, 2>{3, 11});
+  EXPECT(p_after.unique_hits == 1 && p_after.unique_misses == 1);
+  EXPECT(p_after.warm_remapped_slots[0] == p_after.remapped_slots[0] && p_after.warm_remapped_slots[1] == -1);
+  EXPECT(p_after.miss_remapped_slots[0] == -1 && p_after.miss_remapped_slots[1] == p_after.remapped_slots[1]);
+
+  // 2. Double-buffered A/B wave prefill: every pair covered once, adjacent waves use disjoint cache slots.
+  ExpertCache wave_ec(/*num_layers=*/2, /*num_experts=*/12, /*capacity_slots=*/6, /*anchor_slots_per_layer=*/1);
+  (void)wave_ec.plan_batch(0, std::array<int32_t, 1>{0});  // warm anchor expert 0
+  std::vector<int32_t> chunk_experts;
+  for (int t = 0; t < 16; ++t) {
+    chunk_experts.push_back(t % 10);
+    chunk_experts.push_back((t + 3) % 10);
+  }
+  const auto wp = wave_ec.plan_waves(/*layer=*/0, chunk_experts);
+  EXPECT(!wp.warm_wave.experts.empty() && wp.miss_waves.size() >= 2);
+  std::vector<int> pair_visits(chunk_experts.size(), 0);
+  auto visit_wave = [&](const ExpertCache::Wave& w) {
+    for (const auto& we : w.experts) {
+      for (int32_t pair : we.pairs) {
+        EXPECT(pair >= 0 && static_cast<size_t>(pair) < chunk_experts.size());
+        ++pair_visits[static_cast<size_t>(pair)];
+      }
+    }
+  };
+  visit_wave(wp.warm_wave);
+  for (const auto& w : wp.miss_waves) visit_wave(w);
+  for (int v : pair_visits) EXPECT(v == 1);
+
+  auto collect_slots = [](const ExpertCache::Wave& w) {
+    std::vector<int32_t> s;
+    for (const auto& we : w.experts) s.push_back(we.slot);
+    for (const auto& m : w.misses) s.push_back(m.slot);
+    return s;
+  };
+  if (wp.wave1_overlaps_warm && !wp.miss_waves.empty()) {
+    const auto sw = collect_slots(wp.warm_wave);
+    const auto s1 = collect_slots(wp.miss_waves.front());
+    for (int32_t a : sw) {
+      for (int32_t b : s1) EXPECT(a != b);
+    }
+  }
+  for (size_t wi = 0; wi + 1 < wp.miss_waves.size(); ++wi) {
+    const auto s_a = collect_slots(wp.miss_waves[wi]);
+    const auto s_b = collect_slots(wp.miss_waves[wi + 1]);
+    for (int32_t a : s_a) {
+      for (int32_t b : s_b) EXPECT(a != b);
+    }
+  }
+
+  // 3. Live ExpertCache::resize() preserves anchors & MRU entries on shrink and grow, fails closed below min_slots.
+  ExpertCache rs_ec(/*num_layers=*/2, /*num_experts=*/8, /*capacity_slots=*/8, /*anchor_slots_per_layer=*/1);
+  (void)rs_ec.plan_batch(0, std::array<int32_t, 2>{1, 2});
+  (void)rs_ec.plan_batch(1, std::array<int32_t, 2>{4, 5});
+  const auto bad_shrink = rs_ec.resize(/*new_capacity_slots=*/2, /*min_slots=*/4);
+  EXPECT(!bad_shrink.has_value() && rs_ec.capacity_slots() == 8);
+  const auto shrink = rs_ec.resize(/*new_capacity_slots=*/5, /*min_slots=*/4);
+  EXPECT(shrink.has_value() && rs_ec.capacity_slots() == 5 && rs_ec.anchor_slots() == 2);
+  // Both layer anchors (0,1) and (1,4) must remain hits after shrink!
+  EXPECT(rs_ec.plan_batch(0, std::array<int32_t, 1>{1}).unique_hits == 1);
+  EXPECT(rs_ec.plan_batch(1, std::array<int32_t, 1>{4}).unique_hits == 1);
+  const auto grow = rs_ec.resize(/*new_capacity_slots=*/10, /*min_slots=*/4);
+  EXPECT(grow.has_value() && rs_ec.capacity_slots() == 10);
+  EXPECT(rs_ec.plan_batch(0, std::array<int32_t, 1>{1}).unique_hits == 1);
+  EXPECT(rs_ec.plan_batch(1, std::array<int32_t, 1>{4}).unique_hits == 1);
+
+  // 4. Canonical LOKAHIPK v1 writer (write_native_weight_pack): 4 KiB alignment, atomic write, guards.
+  const std::filesystem::path dir =
+      std::filesystem::temp_directory_path() / ("lokahi_pack_writer_test_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir);
+  const std::filesystem::path pack_path = dir / "experts.pack";
+  std::vector<std::byte> row0(5000), row1(4096);
+  for (size_t i = 0; i < row0.size(); ++i) row0[i] = static_cast<std::byte>((i * 29 + 5) & 0xff);
+  for (size_t i = 0; i < row1.size(); ++i) row1[i] = static_cast<std::byte>((i * 43 + 9) & 0xff);
+  const std::vector<WeightPackWriteEntry> entries = {
+      {"layer.0.expert.0", row0},
+      {"layer.0.expert.1", row1},
+  };
+  write_native_weight_pack(pack_path, entries, /*alignment=*/4096, /*min_free_reserve_bytes=*/0);
+  {
+    NativeWeightPack pack(pack_path);
+    EXPECT(pack.alignment() == 4096 && pack.tensors().size() == 2);
+    const auto s0 = pack.tensor_slice("layer.0.expert.0", 0);
+    const auto s1 = pack.tensor_slice("layer.0.expert.1", 0);
+    EXPECT((s0.file_offset % 4096) == 0 && (s1.file_offset % 4096) == 0);
+    EXPECT(pack.read_tensor("layer.0.expert.0") == row0);
+    EXPECT(pack.read_tensor("layer.0.expert.1") == row1);
+  }
+  const std::vector<WeightPackWriteEntry> one_entry = {{"a", row0}};
+  // Free-space reserve guard fails closed when reserve exceeds disk free space.
+  EXPECT(throws([&] {
+    write_native_weight_pack(dir / "blocked.pack", one_entry, 4096,
+                             std::numeric_limits<uint64_t>::max());
+  }));
+  // Forbidden HDD paths fail closed.
+  EXPECT(throws([&] {
+    write_native_weight_pack("/Volumes/Tyler HDD 6TB/blocked.pack", one_entry, 4096, 0);
+  }));
+  std::filesystem::remove_all(dir);
+}
+
+void test_dynamic_governor_elastic_moe() {
+  constexpr uint64_t kMiB = 1024ull * 1024ull;
+  constexpr uint64_t kGiB = 1024ull * kMiB;
+  SystemTelemetry norm;
+  norm.memory_pressure = MemoryPressure::normal;
+  norm.thermal_state = ThermalState::nominal;
+
+  CapacitySnapshot snap;
+  snap.pinned_backbone_bytes = 6 * kGiB;
+  snap.expert_row_bytes = 256 * kMiB;
+  snap.min_expert_slots = 16;   // 4 GiB minimum expert cache -> 10 GiB minimum total
+  snap.max_expert_slots = 128;  // 32 GiB full experts -> 38 GiB total
+  snap.current_expert_slots = 48;
+  snap.weight_bytes = 6 * kGiB + 48 * 256 * kMiB;
+  snap.total_expert_bytes = 32 * kGiB;
+  snap.kv_bytes_per_token = 64 * 1024;
+  snap.max_slots = 4;
+  snap.active_chats = 1;
+  snap.active_kv_bytes = 512 * kMiB;
+  snap.warm_kv_bytes = 1 * kGiB;
+  snap.measured_step_ms = 80.0;
+  snap.avg_io_stall_ms = 4.0;  // 5% stall
+  snap.supports_mtp = true;
+
+  // 1. 24 GiB RAM budget (< 38 GiB full weights, > 10 GiB backbone+min): NO unload cliff!
+  const auto p_speed = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::max_speed, 24 * kGiB, 10 * kGiB), snap, norm);
+  const auto p_stor = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::min_storage, 24 * kGiB, 10 * kGiB), snap, norm);
+  const auto p_bal = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::balanced, 24 * kGiB, 10 * kGiB), snap, norm);
+  const auto p_ram = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::min_ram, 24 * kGiB, 10 * kGiB), snap, norm);
+  EXPECT(!p_speed.unload_required && !p_bal.unload_required && !p_ram.unload_required);
+  EXPECT(p_speed.target_expert_slots > p_stor.target_expert_slots);
+  EXPECT(p_stor.target_expert_slots > p_bal.target_expert_slots);
+  EXPECT(p_bal.target_expert_slots > p_ram.target_expert_slots);
+  EXPECT(p_ram.target_expert_slots >= snap.min_expert_slots);
+  EXPECT(p_speed.enable_mtp && !p_ram.enable_mtp);
+
+  // 2. Phase-aware prefill workspace reserve: prefill uses fewer expert slots than decode on tight RAM.
+  CapacitySnapshot prefill_snap = snap;
+  prefill_snap.is_prefill_phase = true;
+  const auto p_prefill = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::balanced, 20 * kGiB, 10 * kGiB), prefill_snap, norm);
+  const auto p_decode = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::balanced, 20 * kGiB, 10 * kGiB), snap, norm);
+  EXPECT(p_prefill.target_expert_slots < p_decode.target_expert_slots);
+
+  // 3. High SSD stall ratio (> 30%) boosts ExpertCache priority and enables MTP when cool.
+  CapacitySnapshot stalled = snap;
+  stalled.measured_step_ms = 100.0;
+  stalled.avg_io_stall_ms = 55.0;  // 55% SSD stall
+  const auto p_stalled = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::balanced, 24 * kGiB, 10 * kGiB), stalled, norm);
+  EXPECT(p_stalled.target_expert_slots > p_bal.target_expert_slots);
+  EXPECT(p_stalled.enable_mtp);
+
+  // Serious thermal disables MTP even under SSD stalls.
+  SystemTelemetry hot = norm;
+  hot.thermal_state = ThermalState::serious;
+  const auto p_hot = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::balanced, 24 * kGiB, 10 * kGiB), stalled, hot);
+  EXPECT(!p_hot.enable_mtp);
+
+  // 4. Critical memory pressure shrinks to min_expert_slots and disables MTP.
+  SystemTelemetry crit = norm;
+  crit.memory_pressure = MemoryPressure::critical;
+  const auto p_crit = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::max_speed, 24 * kGiB, 10 * kGiB), snap, crit);
+  EXPECT(p_crit.target_expert_slots == snap.min_expert_slots && !p_crit.enable_mtp);
+
+  // 5. RAM budget below pinned backbone + min_expert_slots triggers unload_required.
+  const auto p_tiny = RuntimeGovernor::plan_capacity(
+      LokahiPolicy::from_objective(PolicyObjective::balanced, 8 * kGiB, 10 * kGiB), snap, norm);
+  EXPECT(p_tiny.unload_required && !p_tiny.admit_now && p_tiny.target_expert_slots == snap.min_expert_slots);
+}
+
+void test_metal_streamed_moe_overlap_pack_waves_and_resize() {
+#if defined(LOKAHI_WITH_METAL)
+  if (!metal_available()) return;
+  const std::filesystem::path base =
+      std::filesystem::temp_directory_path() / ("lokahi_moe_tiered_test_" + std::to_string(::getpid()));
+  std::filesystem::remove_all(base);
+  const std::filesystem::path dir = base / "glm4_moe_2l_8e";
+  std::filesystem::create_directories(dir);
+
+  // Build a realistic 3-layer 8-expert K=2 glm4_moe checkpoint with resident shared_experts,
+  // zero-centered embeddings (so 24 tokens route across all 8 experts!), and >= 2 KiB banks.
+  std::mt19937 rng(4242u);
+  const int vocab = 128, hidden = 256, moe_inter = 256, experts = 8, num_layers = 3, group = 64;
+  const std::string cfg =
+      R"({"model_type":"glm4_moe","vocab_size":128,"hidden_size":256,"intermediate_size":256,
+          "moe_intermediate_size":256,"n_routed_experts":8,"num_experts_per_tok":2,
+          "n_shared_experts":1,"norm_topk_prob":true,"n_group":1,"topk_group":1,
+          "routed_scaling_factor":1.0,"scoring_func":"sigmoid","topk_method":"noaux_tc",
+          "first_k_dense_replace":0,"num_hidden_layers":3,"num_attention_heads":4,
+          "num_key_value_heads":2,"head_dim":64,"rms_norm_eps":1e-5,"rope_theta":10000.0,
+          "tie_word_embeddings":true,"quantization":{"bits":4,"group_size":64,"mode":"affine"}})";
+  { std::ofstream out(dir / "config.json"); out << cfg; }
+  {
+    // Single-char tokens 'a'..'z' at ids 10..35 so BPE with empty merges tokenizes "abcde" cleanly.
+    std::string tok = "{\"version\":\"1.0\",\"model\":{\"type\":\"BPE\",\"vocab\":{";
+    for (int i = 0; i < vocab; ++i) {
+      if (i) tok += ",";
+      if (i >= 10 && i < 36) {
+        tok += std::string("\"") + static_cast<char>('a' + (i - 10)) + "\":" + std::to_string(i);
+      } else {
+        tok += "\"t" + std::to_string(i) + "\":" + std::to_string(i);
+      }
+    }
+    tok += "},\"merges\":[]}}";
+    std::ofstream out(dir / "tokenizer.json", std::ios::binary);
+    out.write(tok.data(), static_cast<std::streamsize>(tok.size()));
+    const std::string tc = R"({"eos_token":"t2","bos_token":"t1","chat_template":"{% for m in messages %}{{ m.content }}{% endfor %}"})";
+    std::ofstream out2(dir / "tokenizer_config.json", std::ios::binary);
+    out2.write(tc.data(), static_cast<std::streamsize>(tc.size()));
+  }
+
+  std::vector<TestSafetensorSpec> specs;
+  // Zero-centered affine quantized embeddings (bias = -7.5 * scale) so tokens span all orthants.
+  {
+    const int words_per_row = hidden * 4 / 32;
+    const int groups_per_row = hidden / group;
+    std::uniform_int_distribution<uint32_t> udist(0, 0xFFFFFFFFu);
+    std::uniform_real_distribution<float> sdist(0.01f, 0.03f);
+    std::vector<uint8_t> wbytes(static_cast<size_t>(vocab) * words_per_row * 4);
+    std::vector<uint8_t> sbytes(static_cast<size_t>(vocab) * groups_per_row * 2);
+    std::vector<uint8_t> bbytes(static_cast<size_t>(vocab) * groups_per_row * 2);
+    auto* wp = reinterpret_cast<uint32_t*>(wbytes.data());
+    auto* sp = reinterpret_cast<uint16_t*>(sbytes.data());
+    auto* bp = reinterpret_cast<uint16_t*>(bbytes.data());
+    for (size_t i = 0; i < wbytes.size() / 4; ++i) wp[i] = udist(rng);
+    for (size_t i = 0; i < sbytes.size() / 2; ++i) {
+      const float s = sdist(rng);
+      sp[i] = f32_to_bf16(s);
+      bp[i] = f32_to_bf16(-7.5f * s);
+    }
+    specs.push_back({"model.embed_tokens.weight", "U32", {vocab, words_per_row}, std::move(wbytes)});
+    specs.push_back({"model.embed_tokens.scales", "BF16", {vocab, groups_per_row}, std::move(sbytes)});
+    specs.push_back({"model.embed_tokens.biases", "BF16", {vocab, groups_per_row}, std::move(bbytes)});
+  }
+  append_norm_bf16(specs, "model.norm.weight", hidden, rng);
+  for (int l = 0; l < num_layers; ++l) {
+    const std::string lp = "model.layers." + std::to_string(l);
+    append_norm_bf16(specs, lp + ".input_layernorm.weight", hidden, rng);
+    append_norm_bf16(specs, lp + ".post_attention_layernorm.weight", hidden, rng);
+    append_quant_linear(specs, lp + ".self_attn.q_proj", 4 * 64, hidden, 4, group, rng);
+    append_quant_linear(specs, lp + ".self_attn.k_proj", 2 * 64, hidden, 4, group, rng);
+    append_quant_linear(specs, lp + ".self_attn.v_proj", 2 * 64, hidden, 4, group, rng);
+    append_quant_linear(specs, lp + ".self_attn.o_proj", hidden, 4 * 64, 4, group, rng);
+    {
+      // Strong varied router weights + zero correction bias so 24 tokens spread across all 8 experts!
+      std::uniform_real_distribution<float> rdist(-1.0f, 1.0f);
+      std::vector<uint8_t> rbytes(static_cast<size_t>(experts) * hidden * 4);
+      auto* rp = reinterpret_cast<float*>(rbytes.data());
+      for (size_t i = 0; i < static_cast<size_t>(experts) * hidden; ++i) rp[i] = rdist(rng);
+      specs.push_back({lp + ".mlp.gate.weight", "F32", {experts, hidden}, std::move(rbytes)});
+      std::vector<uint8_t> corr(static_cast<size_t>(experts) * 4, 0u);
+      specs.push_back({lp + ".mlp.gate.e_score_correction_bias", "F32", {experts}, std::move(corr)});
+    }
+    append_quant_linear(specs, lp + ".mlp.shared_experts.gate_proj", moe_inter, hidden, 4, group, rng);
+    append_quant_linear(specs, lp + ".mlp.shared_experts.up_proj", moe_inter, hidden, 4, group, rng);
+    append_quant_linear(specs, lp + ".mlp.shared_experts.down_proj", hidden, moe_inter, 4, group, rng);
+    append_quant_linear(specs, lp + ".mlp.switch_mlp.gate_proj", moe_inter, hidden, 4, group, rng, experts);
+    append_quant_linear(specs, lp + ".mlp.switch_mlp.up_proj", moe_inter, hidden, 4, group, rng, experts);
+    append_quant_linear(specs, lp + ".mlp.switch_mlp.down_proj", hidden, moe_inter, 4, group, rng, experts);
+  }
+  write_safetensors_with_mod16(dir / "model.safetensors", specs, /*want_payload_mod16=*/8);
+
+  // Long prompt (>= 24 tokens) forces grouped prefill AND activates > cache slots per layer for wave prefill!
+  const std::vector<int32_t> long_prompt = {
+      1, 5, 11, 23, 37, 41, 13, 17, 29, 31, 43, 47,
+      53, 59, 61, 67, 71, 73, 79, 83, 89, 97, 101, 103
+  };
+  const int decode_steps = 8;
+
+  // Oracles: CPU float32 + full-resident Metal.
+  LoadOptions cpu_opts;
+  cpu_opts.backend = "cpu";
+  auto cpu = load_model(dir.string(), cpu_opts);
+  const float* cpu_pl = cpu->prefill(long_prompt.data(), static_cast<int>(long_prompt.size()));
+  std::vector<float> cpu_prefill_logits(cpu_pl, cpu_pl + vocab);
+  std::vector<int32_t> cpu_tokens = {argmax(cpu_prefill_logits.data(), vocab)};
+  std::vector<float> cpu_last_logits = cpu_prefill_logits;
+  for (int s = 1; s < decode_steps; ++s) {
+    const float* dl = cpu->decode(cpu_tokens.back());
+    cpu_last_logits.assign(dl, dl + vocab);
+    cpu_tokens.push_back(argmax(dl, vocab));
+  }
+
+  LoadOptions full_opts;
+  full_opts.backend = "metal";
+  full_opts.kv_cache = "paged-f16";
+  auto full_gpu = load_model(dir.string(), full_opts);
+  const float* full_pl = full_gpu->prefill(long_prompt.data(), static_cast<int>(long_prompt.size()));
+  std::vector<float> full_prefill_logits(full_pl, full_pl + vocab);
+  std::vector<int32_t> full_tokens = {argmax(full_prefill_logits.data(), vocab)};
+  std::vector<float> full_last_logits = full_prefill_logits;
+  for (int s = 1; s < decode_steps; ++s) {
+    const float* dl = full_gpu->decode(full_tokens.back());
+    full_last_logits.assign(dl, dl + vocab);
+    full_tokens.push_back(argmax(dl, vocab));
+  }
+  EXPECT(full_tokens == cpu_tokens);
+  EXPECT(max_rel_error(full_prefill_logits, cpu_prefill_logits) <= 2e-2);
+
+  // Pick a weight budget that forces ExpertCache streaming (~7 slots out of 24 experts, 3 anchors + 4 dynamic
+  // -> Pool A = 2, Pool B = 2 -> 8 routed experts per layer splits into 4 double-buffered A/B waves!).
+  const size_t full_bytes = full_gpu->weight_bytes();
+  const size_t tight_budget = (full_bytes * 48) / 100;
+
+  // Scenario A & C: Raw safetensors overlapped decode + per-layer anchors + double-buffered A/B wave prefill.
+  {
+    LoadOptions stream_opts;
+    stream_opts.backend = "metal";
+    stream_opts.kv_cache = "paged-f16";
+    stream_opts.max_resident_weight_bytes = tight_budget;
+    auto streamed = load_model(dir.string(), stream_opts);
+    const auto ws0 = streamed->weight_stream_stats();
+    EXPECT(ws0.has_value() && ws0->moe_expert_streaming);
+    EXPECT(!ws0->expert_row_pack_active);
+    EXPECT(ws0->expert_cache_slots < static_cast<size_t>(num_layers * experts));
+    EXPECT(ws0->expert_anchor_slots == static_cast<size_t>(num_layers));
+
+    const float* sp = streamed->prefill(long_prompt.data(), static_cast<int>(long_prompt.size()));
+    std::vector<float> got_prefill(sp, sp + vocab);
+    EXPECT(max_rel_error(got_prefill, full_prefill_logits) <= 2e-3);
+    EXPECT(max_rel_error(got_prefill, cpu_prefill_logits) <= 2e-2);
+    std::vector<int32_t> got_tokens = {argmax(got_prefill.data(), vocab)};
+    std::vector<float> got_last = got_prefill;
+    for (int s = 1; s < decode_steps; ++s) {
+      const float* dl = streamed->decode(got_tokens.back());
+      got_last.assign(dl, dl + vocab);
+      got_tokens.push_back(argmax(dl, vocab));
+    }
+    EXPECT(got_tokens == full_tokens);
+    EXPECT(max_rel_error(got_last, full_last_logits) <= 2e-3);
+    const auto ws1 = streamed->weight_stream_stats();
+    if (!ws1.has_value() || ws1->expert_misses == 0 || ws1->wave_prefill_waves < 2) {
+      std::fprintf(stderr, "Scenario A diag: has=%d slots=%zu anchors=%zu hits=%llu misses=%llu waves=%llu\n",
+                   ws1.has_value() ? 1 : 0, ws1 ? ws1->expert_cache_slots : 0, ws1 ? ws1->expert_anchor_slots : 0,
+                   ws1 ? static_cast<unsigned long long>(ws1->expert_hits) : 0ull,
+                   ws1 ? static_cast<unsigned long long>(ws1->expert_misses) : 0ull,
+                   ws1 ? static_cast<unsigned long long>(ws1->wave_prefill_waves) : 0ull);
+    }
+    EXPECT(ws1.has_value() && ws1->expert_misses > 0 && ws1->wave_prefill_waves >= 2);
+  }
+
+  // Scenario B: Build 4 KiB-aligned LOKAHIPK expert-row pack, run parity, then reload verifying auto-detection!
+  for (int pass = 0; pass < 2; ++pass) {
+    LoadOptions pack_opts;
+    pack_opts.backend = "metal";
+    pack_opts.kv_cache = "paged-f16";
+    pack_opts.max_resident_weight_bytes = tight_budget;
+    pack_opts.build_expert_pack = (pass == 0);
+    pack_opts.ssd_reserve_bytes = 0;
+    auto packed = load_model(dir.string(), pack_opts);
+    const auto ws0 = packed->weight_stream_stats();
+    EXPECT(ws0.has_value() && ws0->moe_expert_streaming && ws0->expert_row_pack_active);
+    EXPECT(std::filesystem::exists(dir / "lokahi_experts.pack"));
+
+    const float* sp = packed->prefill(long_prompt.data(), static_cast<int>(long_prompt.size()));
+    std::vector<float> got_prefill(sp, sp + vocab);
+    EXPECT(max_rel_error(got_prefill, full_prefill_logits) <= 2e-3);
+    std::vector<int32_t> got_tokens = {argmax(got_prefill.data(), vocab)};
+    std::vector<float> got_last = got_prefill;
+    for (int s = 1; s < decode_steps; ++s) {
+      const float* dl = packed->decode(got_tokens.back());
+      got_last.assign(dl, dl + vocab);
+      got_tokens.push_back(argmax(dl, vocab));
+    }
+    EXPECT(got_tokens == full_tokens);
+    EXPECT(max_rel_error(got_last, full_last_logits) <= 2e-3);
+    const auto ws1 = packed->weight_stream_stats();
+    if (!ws1.has_value() || ws1->expert_misses == 0 || ws1->wave_prefill_waves < 2) {
+      std::fprintf(stderr, "Scenario B(pass=%d) diag: has=%d slots=%zu anchors=%zu hits=%llu misses=%llu waves=%llu\n",
+                   pass, ws1.has_value() ? 1 : 0, ws1 ? ws1->expert_cache_slots : 0,
+                   ws1 ? ws1->expert_anchor_slots : 0,
+                   ws1 ? static_cast<unsigned long long>(ws1->expert_hits) : 0ull,
+                   ws1 ? static_cast<unsigned long long>(ws1->expert_misses) : 0ull,
+                   ws1 ? static_cast<unsigned long long>(ws1->wave_prefill_waves) : 0ull);
+    }
+    EXPECT(ws1.has_value() && ws1->expert_misses > 0 && ws1->wave_prefill_waves >= 2);
+  }
+
+  // Scenario D: Live resize_expert_cache shrink & grow mid-generation preserves exact token parity!
+  {
+    LoadOptions rs_opts;
+    rs_opts.backend = "metal";
+    rs_opts.kv_cache = "paged-f16";
+    rs_opts.max_resident_weight_bytes = tight_budget;
+    auto model = load_model(dir.string(), rs_opts);
+    const size_t min_s = model->min_expert_cache_slots();
+    const size_t max_s = model->max_expert_cache_slots();
+    EXPECT(min_s > 0 && max_s > min_s);
+
+    const float* sp = model->prefill(long_prompt.data(), static_cast<int>(long_prompt.size()));
+    std::vector<int32_t> got_tokens = {argmax(sp, vocab)};
+    std::vector<float> got_last(sp, sp + vocab);
+    for (int s = 1; s < decode_steps; ++s) {
+      if (s == 2) {
+        EXPECT(model->resize_expert_cache(min_s));
+        EXPECT(model->expert_cache_slots() == min_s);
+      } else if (s == 5) {
+        EXPECT(model->resize_expert_cache(max_s));
+        EXPECT(model->expert_cache_slots() == max_s);
+      }
+      const float* dl = model->decode(got_tokens.back());
+      got_last.assign(dl, dl + vocab);
+      got_tokens.push_back(argmax(dl, vocab));
+    }
+    EXPECT(got_tokens == full_tokens);
+    EXPECT(max_rel_error(got_last, full_last_logits) <= 2e-3);
+  }
+
+  // Scenario E: Service + live lokahi_service_set_policy_v1 + lokahi_service_get_stream_stats_v1 C ABI.
+  {
+    const std::string svc_cfg =
+        "{\"models\":[{\"id\":\"test-moe\",\"revision\":\"0000000000000000000000000000000000000000\","
+        "\"artifact_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\","
+        "\"directory\":\"" + dir.string() + "\"}],"
+        "\"backend\":\"metal\",\"kv_cache\":\"paged-f16\",\"max_context\":128,\"max_sequences\":1,"
+        "\"max_resident_weight_bytes\":" + std::to_string(tight_budget) + "}";
+    lokahi_service* svc = nullptr;
+    EXPECT(lokahi_service_create(svc_cfg.data(), svc_cfg.size(), &svc) == 0 && svc != nullptr);
+
+    lokahi_service_stream_stats_v1 st0{};
+    EXPECT(lokahi_service_get_stream_stats_v1(svc, &st0) == 0);
+    EXPECT(st0.active == 1 && st0.expert_row_pack_active == 1);
+    EXPECT(st0.expert_cache_slots > 0 && st0.expert_anchor_slots == static_cast<uint64_t>(num_layers));
+    EXPECT(st0.resident_weight_bytes < st0.total_weight_bytes);
+
+    // Lowering RAM budget below full weights (but well above pinned+min) must NOT require unload!
+    const uint64_t runtime_mem_cap = std::max<uint64_t>(512ull * 1024ull * 1024ull, full_bytes * 8);
+    lokahi_policy_v1 mid_pol{};
+    mid_pol.ram_budget_bytes = runtime_mem_cap;
+    mid_pol.ssd_budget_bytes = 0;
+    mid_pol.objective = LOKAHI_OBJECTIVE_BALANCED;
+    int32_t unload_req = -1;
+    EXPECT(lokahi_service_set_policy_v1(svc, &mid_pol, &unload_req) == 0 && unload_req == 0);
+
+    // Run a wire v1 chat completion end-to-end through the streamed MoE service.
+    struct SinkState {
+      std::mutex m;
+      std::condition_variable cv;
+      bool done = false;
+      std::string receipt;
+    } state;
+    auto sink = [](void* ctx, const char* env, size_t len) {
+      auto* s = static_cast<SinkState*>(ctx);
+      std::string doc(env, len);
+      if (doc.find("\"message_type\":\"receipt\"") != std::string::npos) {
+        std::lock_guard<std::mutex> lock(s->m);
+        s->receipt = std::move(doc);
+        s->done = true;
+        s->cv.notify_all();
+      }
+    };
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::system_clock::now().time_since_epoch())
+                               .count();
+    const std::string req =
+        "{\"schema_version\":1,\"message_type\":\"start\",\"request_id\":\"req-moe-1\","
+        "\"task_id\":\"task-moe-1\",\"operation\":\"llm.generate\","
+        "\"runtime_revision\":\"0000000000000000000000000000000000000000000000000000000000000000\","
+        "\"created_at_unix_ms\":" + std::to_string(now_ms) + ","
+        "\"deadline_unix_ms\":" + std::to_string(now_ms + 60000) + ","
+        "\"model\":{\"id\":\"test-moe\",\"revision\":\"0000000000000000000000000000000000000000\","
+        "\"artifact_digest\":\"sha256:0000000000000000000000000000000000000000000000000000000000000000\","
+        "\"adapter_id\":\"glm4_moe\",\"quantization\":\"mlx-4bit-group64\"},"
+        "\"messages\":[{\"role\":\"user\",\"content\":\"abcde\"}],"
+        "\"sampling\":{\"temperature\":0,\"top_p\":1,\"seed\":0,\"stop\":[]},"
+        "\"objective\":{\"workload_class\":\"interactive\",\"context_tokens\":128,\"max_output_tokens\":6,"
+        "\"batch_size\":1,\"target_ttft_ms\":1000,\"min_decode_tokens_per_second\":1},"
+        "\"memory\":{\"max_runtime_memory_bytes\":" + std::to_string(runtime_mem_cap) + ","
+        "\"max_resident_weight_bytes\":" + std::to_string(tight_budget) + ",\"ssd_offload\":\"disabled\"},"
+        "\"deployment_mode\":\"supported\"}";
+    const int start_rc = lokahi_service_start(svc, req.data(), req.size(), sink, &state);
+    if (start_rc != 0) {
+      std::fprintf(stderr, "Scenario E start error: %s\n", lokahi_last_error());
+    }
+    EXPECT(start_rc == 0);
+    if (start_rc == 0) {
+      std::unique_lock<std::mutex> lock(state.m);
+      state.cv.wait(lock, [&] { return state.done; });
+      if (state.receipt.find("\"status\":\"completed\"") == std::string::npos) {
+        std::fprintf(stderr, "Scenario E receipt: %s\n", state.receipt.c_str());
+      }
+      EXPECT(state.receipt.find("\"status\":\"completed\"") != std::string::npos);
+    }
+
+    lokahi_service_stream_stats_v1 st1{};
+    EXPECT(lokahi_service_get_stream_stats_v1(svc, &st1) == 0);
+    EXPECT(st1.active == 1 && st1.bytes_loaded > 0 && st1.expert_misses > 0);
+
+    // Lowering RAM budget below minimum pinned backbone + min expert slots MUST report unload_required == 1.
+    lokahi_policy_v1 tiny_pol{};
+    tiny_pol.ram_budget_bytes = 64 * 1024;
+    tiny_pol.ssd_budget_bytes = 0;
+    tiny_pol.objective = LOKAHI_OBJECTIVE_MIN_RAM;
+    EXPECT(lokahi_service_set_policy_v1(svc, &tiny_pol, &unload_req) == 0 && unload_req == 1);
+
+    lokahi_service_free(svc);
+  }
+
+  // Scenario F: Unlink-safety — streamed MoE (both raw safetensors and packed LOKAHIPK)
+  // eagerly opens MTLIOFileHandle + F_NOCACHE fds at load time so unlinking the
+  // materialized directory immediately after load_model() still produces exact parity!
+  for (bool use_pack : {false, true}) {
+    const std::filesystem::path udir = base / (use_pack ? "unlink_packed" : "unlink_raw");
+    std::filesystem::remove_all(udir);
+    std::filesystem::create_directories(udir);
+    std::filesystem::copy_file(dir / "config.json", udir / "config.json");
+    std::filesystem::copy_file(dir / "model.safetensors", udir / "model.safetensors");
+    if (use_pack) {
+      std::filesystem::copy_file(dir / "lokahi_experts.pack", udir / "lokahi_experts.pack");
+    }
+    LoadOptions uopts;
+    uopts.backend = "metal";
+    uopts.kv_cache = "paged-f16";
+    uopts.max_resident_weight_bytes = tight_budget;
+    auto umodel = load_model(udir.string(), uopts);
+    // Delete the entire backing directory before running any inference!
+    std::filesystem::remove_all(udir);
+    EXPECT(!std::filesystem::exists(udir));
+
+    const float* up = umodel->prefill(long_prompt.data(), static_cast<int>(long_prompt.size()));
+    std::vector<int32_t> utokens = {argmax(up, vocab)};
+    for (int s = 1; s < decode_steps; ++s) {
+      const float* dl = umodel->decode(utokens.back());
+      utokens.push_back(argmax(dl, vocab));
+    }
+    EXPECT(utokens == full_tokens);
+    const auto uws = umodel->weight_stream_stats();
+    EXPECT(uws.has_value() && uws->bytes_loaded > 0 && uws->expert_misses > 0);
+    EXPECT(uws->expert_row_pack_active == use_pack);
+  }
+
+  std::filesystem::remove_all(base);
+#endif
+}
+
 int main() {
   test_json();
   test_half();
@@ -1997,6 +2933,11 @@ int main() {
   test_dynamic_governor();
   test_conversation_cache_and_encrypted_spill();
   test_weight_streamer_and_expert_cache();
+  test_streaming_tokenizer_parity();
+  test_metal_zero_copy_alignment_and_moe_parity();
+  test_expert_cache_anchors_waves_pack_and_resize();
+  test_dynamic_governor_elastic_moe();
+  test_metal_streamed_moe_overlap_pack_waves_and_resize();
   if (g_failures) {
     std::fprintf(stderr, "%d expectation(s) failed\n", g_failures);
     return 1;

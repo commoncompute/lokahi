@@ -279,6 +279,48 @@ int lokahi_service_set_policy_v1(lokahi_service* service, const lokahi_policy_v1
  * Cold conversation KV state belonging to `namespace_id`. */
 int lokahi_service_erase_namespace_v1(lokahi_service* service, const char* namespace_id, uint64_t* out_erased);
 
+/* Sub-phase startup timings and weight residency breakdown recorded during
+ * lokahi_service_create(). */
+typedef struct lokahi_service_load_stats_v1 {
+  double total_seconds;
+  double checkpoint_open_seconds;
+  double metal_compile_seconds;
+  double weight_upload_seconds;
+  double kv_alloc_seconds;
+  double pso_warm_seconds;
+  double tokenizer_seconds;
+  uint64_t zero_copy_weight_bytes;
+  uint64_t copied_weight_bytes;
+  int32_t metal_binary_archive_hit;
+  int32_t metal_metallib_hit;
+} lokahi_service_load_stats_v1;
+
+/* Reads the service's startup load breakdown. */
+int lokahi_service_get_load_stats_v1(const lokahi_service* service, lokahi_service_load_stats_v1* out_stats);
+
+/* Live tiered weight streaming and MoE ExpertCache telemetry. */
+typedef struct lokahi_service_stream_stats_v1 {
+  int32_t active;
+  int32_t using_metal_io_queue;
+  int32_t expert_row_pack_active;
+  int32_t _reserved;
+  uint64_t budget_bytes;
+  uint64_t resident_weight_bytes;
+  uint64_t total_weight_bytes;
+  uint64_t expert_cache_slots;
+  uint64_t expert_anchor_slots;
+  uint64_t bytes_loaded;
+  uint64_t expert_hits;
+  uint64_t expert_misses;
+  uint64_t wave_prefill_waves;
+  double io_seconds;
+  double stall_seconds;
+  double overlap_saved_seconds;
+} lokahi_service_stream_stats_v1;
+
+/* Reads the service's live tiered weight streaming telemetry. */
+int lokahi_service_get_stream_stats_v1(const lokahi_service* service, lokahi_service_stream_stats_v1* out_stats);
+
 /* Cancels outstanding requests, delivers their receipts, and frees the service. */
 void lokahi_service_free(lokahi_service* service);
 

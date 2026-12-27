@@ -21,6 +21,9 @@ typedef signed char BOOL;
 @interface NSURL : NSObject
 + (instancetype)fileURLWithPath:(NSString*)path;
 @end
+@interface NSArray : NSObject
++ (instancetype)arrayWithObject:(id)anObject;
+@end
 @interface NSError : NSObject
 - (NSString*)localizedDescription;
 @end

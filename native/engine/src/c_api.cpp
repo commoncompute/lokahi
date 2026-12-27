@@ -408,6 +408,47 @@ int lokahi_service_erase_namespace_v1(lokahi_service* service, const char* names
   });
 }
 
+int lokahi_service_get_load_stats_v1(const lokahi_service* service, lokahi_service_load_stats_v1* out_stats) {
+  return guarded([&] {
+    if (service == nullptr || out_stats == nullptr) throw std::invalid_argument("null argument");
+    const lokahi::ServiceLoadStats s = service->service->load_stats();
+    out_stats->total_seconds = s.total_seconds;
+    out_stats->checkpoint_open_seconds = s.checkpoint_open_seconds;
+    out_stats->metal_compile_seconds = s.metal_compile_seconds;
+    out_stats->weight_upload_seconds = s.weight_upload_seconds;
+    out_stats->kv_alloc_seconds = s.kv_alloc_seconds;
+    out_stats->pso_warm_seconds = s.pso_warm_seconds;
+    out_stats->tokenizer_seconds = s.tokenizer_seconds;
+    out_stats->zero_copy_weight_bytes = static_cast<uint64_t>(s.zero_copy_weight_bytes);
+    out_stats->copied_weight_bytes = static_cast<uint64_t>(s.copied_weight_bytes);
+    out_stats->metal_binary_archive_hit = s.metal_binary_archive_hit ? 1 : 0;
+    out_stats->metal_metallib_hit = s.metal_metallib_hit ? 1 : 0;
+  });
+}
+
+int lokahi_service_get_stream_stats_v1(const lokahi_service* service, lokahi_service_stream_stats_v1* out_stats) {
+  return guarded([&] {
+    if (service == nullptr || out_stats == nullptr) throw std::invalid_argument("null argument");
+    const lokahi::ServiceStreamStats s = service->service->stream_stats();
+    out_stats->active = s.active ? 1 : 0;
+    out_stats->using_metal_io_queue = s.using_metal_io_queue ? 1 : 0;
+    out_stats->expert_row_pack_active = s.expert_row_pack_active ? 1 : 0;
+    out_stats->_reserved = 0;
+    out_stats->budget_bytes = static_cast<uint64_t>(s.budget_bytes);
+    out_stats->resident_weight_bytes = static_cast<uint64_t>(s.resident_weight_bytes);
+    out_stats->total_weight_bytes = static_cast<uint64_t>(s.total_weight_bytes);
+    out_stats->expert_cache_slots = static_cast<uint64_t>(s.expert_cache_slots);
+    out_stats->expert_anchor_slots = static_cast<uint64_t>(s.expert_anchor_slots);
+    out_stats->bytes_loaded = s.bytes_loaded;
+    out_stats->expert_hits = s.expert_hits;
+    out_stats->expert_misses = s.expert_misses;
+    out_stats->wave_prefill_waves = s.wave_prefill_waves;
+    out_stats->io_seconds = s.io_seconds;
+    out_stats->stall_seconds = s.stall_seconds;
+    out_stats->overlap_saved_seconds = s.overlap_saved_seconds;
+  });
+}
+
 void lokahi_service_free(lokahi_service* service) { delete service; }
 
 }  // extern "C"

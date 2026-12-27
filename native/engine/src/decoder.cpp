@@ -1575,7 +1575,8 @@ void bind_mtp(DecoderWeights& w, const std::string& draft_model, bool mlx_layout
 
 }  // namespace
 
-std::shared_ptr<DecoderWeights> DecoderWeights::load(const std::string& directory, const std::string& draft_model) {
+std::shared_ptr<DecoderWeights> DecoderWeights::load(const std::string& directory, const std::string& draft_model,
+                                                     bool skip_tokenizer_eos_lookup) {
   auto w = std::make_shared<DecoderWeights>();
   w->raw_config = Json::parse(read_text_file(directory + "/config.json"));
   DecoderConfig& c = w->config;
@@ -1590,9 +1591,11 @@ std::shared_ptr<DecoderWeights> DecoderWeights::load(const std::string& director
   }
   // MLX-LM's tokenizer wrapper also stops at the tokenizer's own EOS.
   // Some Qwen3.5 snapshots declare their chat terminator only by name.
-  if (auto id = tokenizer_eos_id(directory); id && *id >= 0 && *id < c.vocab_size &&
-      std::find(c.eos_token_ids.begin(), c.eos_token_ids.end(), *id) == c.eos_token_ids.end()) {
-    c.eos_token_ids.push_back(static_cast<int32_t>(*id));
+  if (!skip_tokenizer_eos_lookup) {
+    if (auto id = tokenizer_eos_id(directory); id && *id >= 0 && *id < c.vocab_size &&
+        std::find(c.eos_token_ids.begin(), c.eos_token_ids.end(), *id) == c.eos_token_ids.end()) {
+      c.eos_token_ids.push_back(static_cast<int32_t>(*id));
+    }
   }
   // FP8 block-quantized originals (DeepSeek V3, Kimi K2) store tensors the
   // engine does not read; MLX-LM converts them.
@@ -2220,7 +2223,13 @@ class DecoderCpu final : public Model {
   const char* kv_cache() const override { return paged_seq_ ? kv_mode_.c_str() : kv_f16_ ? "f16" : "f32"; }
   int position() const override { return position_; }
   size_t weight_bytes() const override { return w_->matrix_bytes(); }
-  const std::vector<int32_t>& eos_token_ids() const override { return c_.eos_token_ids; }
+  const std::vector<int32_t>& eos_token_ids() const override { return eos_token_ids_; }
+  void add_eos_token_id(int32_t id) override {
+    if (id >= 0 && id < c_.vocab_size &&
+        std::find(eos_token_ids_.begin(), eos_token_ids_.end(), id) == eos_token_ids_.end()) {
+      eos_token_ids_.push_back(id);
+    }
+  }
   void reset() override {
     if (paged_seq_) {
       auto next = paged_cache_->lookup({});
@@ -3608,6 +3617,7 @@ class DecoderCpu final : public Model {
 
   std::shared_ptr<DecoderWeights> w_;
   const DecoderConfig& c_;
+  std::vector<int32_t> eos_token_ids_ = c_.eos_token_ids;
   ThreadPool pool_;
   int max_context_;
   int chunk_;

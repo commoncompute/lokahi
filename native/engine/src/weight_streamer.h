@@ -40,12 +40,16 @@ struct WeightStreamStats {
   size_t pinned_layers = 0;
   size_t rolling_slots = 0;
   size_t expert_cache_slots = 0;
+  size_t expert_anchor_slots = 0;
+  bool expert_row_pack_active = false;
   uint64_t bytes_loaded = 0;
   uint64_t rolling_layer_loads = 0;
   uint64_t expert_hits = 0;
   uint64_t expert_misses = 0;
+  uint64_t wave_prefill_waves = 0;
   double io_seconds = 0.0;
   double stall_seconds = 0.0;
+  double overlap_saved_seconds = 0.0;
 };
 
 struct FileSlice {
@@ -113,6 +117,10 @@ class PreadRangeLoader {
   PreadRangeLoader(const PreadRangeLoader&) = delete;
   PreadRangeLoader& operator=(const PreadRangeLoader&) = delete;
 
+  // Eagerly opens and caches an F_NOCACHE file descriptor so later streaming reads
+  // continue working safely even if the caller unlinks a temporary snapshot path.
+  void warm_file(const std::string& path);
+
   // Synchronous scatter read of `slices` into `[dst_base, dst_base + dst_capacity)`.
   // Returns elapsed I/O seconds.
   double read_slices_sync(std::span<const FileSlice> slices, void* dst_base, size_t dst_capacity);
@@ -133,7 +141,22 @@ class PreadRangeLoader {
   std::thread worker_;
 };
 
-// Frequency- and recency-aware warm expert cache with per-batch expert deduplication.
+// Canonical `LOKAHIPK` v1 writer for contiguous aligned immutable weight packs
+// (used for 4 KiB-aligned MoE expert rows). Rejects /Volumes/Tyler HDD* and
+// verifies free space above `min_free_reserve_bytes` before writing atomically.
+struct WeightPackWriteEntry {
+  std::string name;
+  std::span<const std::byte> data;
+};
+
+void write_native_weight_pack(const std::filesystem::path& path,
+                              std::span<const WeightPackWriteEntry> entries,
+                              size_t alignment = 4096,
+                              uint64_t min_free_reserve_bytes = 40ull * 1024ull * 1024ull * 1024ull);
+
+// Per-layer anchor + LRU warm expert cache with per-batch expert deduplication,
+// hit/miss split planning, double-buffered A/B wave prefill planning, and safe
+// between-step resizing.
 class ExpertCache {
  public:
   struct Miss {
@@ -142,21 +165,66 @@ class ExpertCache {
   };
 
   struct BatchPlan {
-    std::vector<int32_t> remapped_slots;  // [chosen.size()] -> slot index in [0, capacity_slots)
-    std::vector<Miss> misses;             // unique cold experts to load before kernel dispatch
+    std::vector<int32_t> remapped_slots;       // [chosen.size()] -> slot index in [0, capacity_slots)
+    std::vector<int32_t> warm_remapped_slots;  // [chosen.size()] -> slot for warm hits, -1 for cold misses
+    std::vector<int32_t> miss_remapped_slots;  // [chosen.size()] -> slot for cold misses, -1 for warm hits
+    std::vector<Miss> misses;                  // unique cold experts to load before miss-kernel dispatch
     size_t unique_hits = 0;
     size_t unique_misses = 0;
   };
 
-  ExpertCache(int num_layers, int num_experts, size_t capacity_slots);
+  struct WaveExpert {
+    int expert = -1;
+    int slot = -1;
+    std::vector<int32_t> pairs;  // original [0, n*K) pair indices routed to this expert
+  };
+
+  struct Wave {
+    int pool_id = 0;  // -1 = warm hits across whole cache, 0 = Pool A, 1 = Pool B
+    std::vector<WaveExpert> experts;
+    std::vector<Miss> misses;
+  };
+
+  struct WavePlan {
+    Wave warm_wave;                  // Wave 0: already-resident experts (pool_id = -1)
+    std::vector<Wave> miss_waves;    // Waves 1..W: alternating Pool A (0) / Pool B (1)
+    bool wave1_overlaps_warm = false;  // true iff Wave 1's slots are disjoint from warm_wave's slots
+    size_t unique_hits = 0;
+    size_t unique_misses = 0;
+  };
+
+  struct ResizeCopy {
+    int old_slot = -1;
+    int new_slot = -1;
+  };
+
+  struct ResizePlan {
+    size_t old_slots = 0;
+    size_t new_slots = 0;
+    size_t new_anchor_slots = 0;
+    std::vector<ResizeCopy> copies;
+  };
+
+  ExpertCache(int num_layers, int num_experts, size_t capacity_slots,
+              int anchor_slots_per_layer = 1, size_t min_dynamic_slots = 1);
 
   size_t capacity_slots() const noexcept { return slots_.size(); }
+  size_t anchor_slots() const noexcept { return anchor_total_; }
   int num_layers() const noexcept { return num_layers_; }
   int num_experts() const noexcept { return num_experts_; }
 
   // Plans one MoE layer's routed `chosen_experts` ([n * K]).
   // Requires unique routed experts in `chosen_experts` <= capacity_slots().
   BatchPlan plan_batch(int layer, std::span<const int32_t> chosen_experts);
+
+  // Plans an arbitrarily large prefill chunk's routed `chosen_experts` ([n * K])
+  // into Wave 0 (warm hits) + alternating double-buffered A/B miss waves.
+  WavePlan plan_waves(int layer, std::span<const int32_t> chosen_experts);
+
+  // Safely resizes the warm expert cache between steps, preserving per-layer anchors
+  // and the hottest/most-recent slots. Returns std::nullopt without mutating state
+  // if `new_capacity_slots < min_slots`.
+  std::optional<ResizePlan> resize(size_t new_capacity_slots, size_t min_slots);
 
   void clear() noexcept;
 
@@ -168,10 +236,23 @@ class ExpertCache {
     uint32_t hits = 0;
   };
 
+  size_t compute_anchor_total(size_t capacity) const noexcept;
+  int find_slot(int layer, int expert) const noexcept;
+  uint32_t& freq_at(int layer, int expert) noexcept {
+    return freq_[static_cast<size_t>(layer) * static_cast<size_t>(num_experts_) + static_cast<size_t>(expert)];
+  }
+  uint32_t freq_at(int layer, int expert) const noexcept {
+    return freq_[static_cast<size_t>(layer) * static_cast<size_t>(num_experts_) + static_cast<size_t>(expert)];
+  }
+
   int num_layers_ = 0;
   int num_experts_ = 0;
+  int anchor_slots_per_layer_ = 0;
+  size_t min_dynamic_slots_ = 1;
+  size_t anchor_total_ = 0;
   uint64_t step_ = 0;
   std::vector<SlotEntry> slots_;
+  std::vector<uint32_t> freq_;
 };
 
 struct RollingLayerPlan {

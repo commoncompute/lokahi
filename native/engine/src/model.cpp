@@ -404,30 +404,38 @@ std::vector<int32_t> Model::generate_speculative(const std::vector<int32_t>& pro
 }
 
 std::unique_ptr<Model> load_model(const std::string& directory, const LoadOptions& options) {
+  const double t0 = now_seconds();
   std::shared_ptr<DecoderWeights> weights;
   if (options.max_resident_weight_bytes.has_value()) {
     // Demand-paged checkpoint inspection only; the backend pins <= max_resident_weight_bytes
     // against inference_budget() and unmaps the file mappings immediately after setup.
     const InferenceBudgetScope uncharged(nullptr);
-    weights = DecoderWeights::load(directory, options.draft_model);
+    weights = DecoderWeights::load(directory, options.draft_model, options.skip_tokenizer_eos_lookup);
   } else {
-    weights = DecoderWeights::load(directory, options.draft_model);
+    weights = DecoderWeights::load(directory, options.draft_model, options.skip_tokenizer_eos_lookup);
   }
+  const double t_ckpt = now_seconds();
   std::string backend = options.backend;
   if (backend == "auto" && uses_paged_kv(options.kv_cache)) backend = "cpu";
+  std::unique_ptr<Model> out;
 #if defined(LOKAHI_WITH_METAL)
   // Metal reads MXFP4 only for experts so far.
   if (backend == "auto") {
     const bool metal = !weights->dense_mxfp4();
     backend = metal && metal_available() ? "metal" : "cpu";
   }
-  if (backend == "metal") return make_decoder_metal(std::move(weights), options);
+  if (backend == "metal") out = make_decoder_metal(std::move(weights), options);
 #else
   if (backend == "auto") backend = "cpu";
   LK_CHECK(backend != "metal", "this build has no Metal backend");
 #endif
-  LK_CHECK(backend == "cpu", "unknown backend '" + backend + "'");
-  return make_decoder_cpu(std::move(weights), options);
+  if (!out) {
+    LK_CHECK(backend == "cpu", "unknown backend '" + backend + "'");
+    out = make_decoder_cpu(std::move(weights), options);
+  }
+  const double t_done = now_seconds();
+  out->set_load_timing(t_ckpt - t0, t_done - t0);
+  return out;
 }
 
 }  // namespace lokahi

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <deque>
+#include <future>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -59,20 +60,52 @@ std::string bounded(std::string message) {
   return message.substr(0, cut);
 }
 
+struct LoadedTextAssets {
+  Tokenizer tokenizer;
+  ChatTemplateContext context;
+  ChatTemplate chat_template;
+  double seconds = 0.0;
+
+  static LoadedTextAssets load(std::string directory, std::shared_ptr<ByteBudget> budget) {
+    const InferenceBudgetScope scope(std::move(budget));
+    const double t0 = now_seconds();
+    Tokenizer tok = Tokenizer::load(directory + "/tokenizer.json");
+    ChatTemplateContext ctx;
+    ChatTemplate tmpl = load_chat_template(directory, &ctx);
+    return LoadedTextAssets{std::move(tok), std::move(ctx), std::move(tmpl), now_seconds() - t0};
+  }
+};
+
 struct LoadedModel {
-  LoadedModel(const ServiceModel& id, const LoadOptions& options)
+  LoadedModel(const ServiceModel& id, const LoadOptions& options, LoadedTextAssets* preloaded = nullptr)
       : identity(id),
-        model(load_model(id.directory, options)),
-        tokenizer(Tokenizer::load(id.directory + "/tokenizer.json")),
-        chat_template(load_chat_template(id.directory, &context)) {
-    if (id.enable_thinking.has_value()) context.flags.emplace("enable_thinking", *id.enable_thinking);
-    if (id.match_mlx_eos && !context.eos_token.empty()) {
-      tokenizer_eos_id = tokenizer.token_to_id(context.eos_token);
+        model(nullptr),
+        tokenizer(),
+        chat_template(ChatTemplate::parse("")) {
+    const double t0 = now_seconds();
+    std::future<LoadedTextAssets> text_future;
+    if (preloaded == nullptr) {
+      text_future = std::async(std::launch::async, LoadedTextAssets::load, id.directory, inference_budget());
     }
+    LoadOptions model_opts = options;
+    model_opts.skip_tokenizer_eos_lookup = true;
+    model = load_model(id.directory, model_opts);
+    LoadedTextAssets assets = preloaded ? std::move(*preloaded) : text_future.get();
+    tokenizer = std::move(assets.tokenizer);
+    context = std::move(assets.context);
+    chat_template = std::move(assets.chat_template);
+    tokenizer_seconds = assets.seconds;
+    if (!context.eos_token.empty()) {
+      const int32_t eos_id = tokenizer.token_to_id(context.eos_token);
+      if (eos_id >= 0) model->add_eos_token_id(eos_id);
+      if (id.match_mlx_eos) tokenizer_eos_id = eos_id;
+    }
+    if (id.enable_thinking.has_value()) context.flags.emplace("enable_thinking", *id.enable_thinking);
     if (id.accepts_rgb_images) {
       vision = VisionEncoder::load(id.directory, "auto", options.cpu_threads);
       LK_CHECK(vision != nullptr, "service: the configured image model has no vision encoder");
     }
+    total_load_seconds = now_seconds() - t0;
   }
 
   bool is_eos(int32_t token) const {
@@ -83,10 +116,12 @@ struct LoadedModel {
   ServiceModel identity;
   std::unique_ptr<Model> model;
   Tokenizer tokenizer;
-  ChatTemplateContext context;  // filled by load_chat_template, so declared before it
+  ChatTemplateContext context;
   ChatTemplate chat_template;
   std::unique_ptr<VisionEncoder> vision;
   int32_t tokenizer_eos_id = -1;
+  double tokenizer_seconds = 0.0;
+  double total_load_seconds = 0.0;
   std::vector<bool> busy;  // the batched worker's sequences in use (worker thread only)
 };
 
@@ -160,6 +195,8 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
   options.weight_prefetch_distance =
       static_cast<int>(config.int_or("weight_prefetch_distance", options.weight_prefetch_distance));
   LK_CHECK(options.weight_prefetch_distance >= 0, "weight_prefetch_distance must be non-negative");
+  options.expert_pack_path = config.string_or("expert_pack_path", "");
+  if (const Json* build_pack = config.find("build_expert_pack")) options.build_expert_pack = build_pack->as_bool();
   options.kv_page_budget_bytes = byte_limit("kv_page_budget_bytes");
   options.kv_private_row_budget_bytes = byte_limit("kv_private_row_budget_bytes");
   options.kv_backing_budget_bytes = byte_limit("kv_backing_budget_bytes");
@@ -190,6 +227,7 @@ ServiceOptions ServiceOptions::from_json(const Json& config) {
   if (const Json* tuning = config.find("tuning")) options.tuning = tuning_from_json(*tuning);
   options.text_flush_ms = config.number_or("text_flush_ms", options.text_flush_ms);
   options.runtime_revision = config.string_or("runtime_revision", "");
+  options.metal_cache_dir = config.string_or("metal_cache_dir", "");
   LK_CHECK(options.queue_limit >= 0 && options.text_flush_ms >= 0.0, "service config has a negative limit");
   LK_CHECK(options.max_sequences >= 0 && options.max_sequences <= 16,
            "service config max_sequences must be between 0 (auto) and 16");
@@ -250,6 +288,12 @@ struct Service::Impl {
     load.max_sequences = options.max_sequences;
     load.max_resident_weight_bytes = options.max_resident_weight_bytes;
     load.weight_prefetch_distance = options.weight_prefetch_distance;
+    load.expert_pack_path = options.expert_pack_path;
+    load.build_expert_pack = options.build_expert_pack;
+    if (options.ssd_reserve_bytes.has_value()) {
+      load.ssd_reserve_bytes = static_cast<uint64_t>(*options.ssd_reserve_bytes);
+    }
+    load.metal_cache_dir = options.metal_cache_dir;
     load.tuning = options.tuning;
     std::vector<std::string> auto_kv_candidates;
     if (options.conversation_cache && options.kv_cache == "auto" && options.kv_backing_dir.empty()) {
@@ -259,6 +303,7 @@ struct Service::Impl {
       auto_kv_candidates.push_back("paged-f16");
       auto_kv_candidates.push_back("auto");
     }
+    const double t_service0 = now_seconds();
     for (const ServiceModel& m : options.models) {
       if (auto_kv_candidates.empty()) {
         models.push_back(std::make_unique<LoadedModel>(m, load));
@@ -280,6 +325,22 @@ struct Service::Impl {
       }
       models.back()->busy.assign(static_cast<size_t>(options.max_sequences), false);
     }
+    service_load_stats.total_seconds = now_seconds() - t_service0;
+    for (const auto& m : models) {
+      const ModelLoadStats ms = m->model->load_stats();
+      service_load_stats.checkpoint_open_seconds += ms.checkpoint_open_seconds;
+      service_load_stats.metal_compile_seconds += ms.metal_compile_seconds;
+      service_load_stats.weight_upload_seconds += ms.weight_upload_seconds;
+      service_load_stats.kv_alloc_seconds += ms.kv_alloc_seconds;
+      service_load_stats.pso_warm_seconds += ms.pso_warm_seconds;
+      service_load_stats.tokenizer_seconds += m->tokenizer_seconds;
+      service_load_stats.zero_copy_weight_bytes += ms.zero_copy_weight_bytes;
+      service_load_stats.copied_weight_bytes += ms.copied_weight_bytes;
+      service_load_stats.metal_binary_archive_hit |= ms.metal_binary_archive_hit;
+      service_load_stats.metal_metallib_hit |= ms.metal_metallib_hit;
+    }
+    live_max_active_chats.store(static_cast<uint32_t>(options.max_sequences), std::memory_order_relaxed);
+    refresh_stream_stats_locked_on_worker();
     worker = std::thread([this] {
       const InferenceBudgetScope memory(ram);
       options.max_sequences > 1 ? work_batched() : work();
@@ -407,17 +468,17 @@ struct Service::Impl {
     if (r.image && !r.model->vision) {
       return failure("unsupported-image-input", "not_started", true, "this model has no enabled image encoder");
     }
-    const size_t weights = r.model->model->resident_weight_bytes();
+    const size_t min_weights = min_model_weight_bytes(*r.model->model);
     const size_t active_service_limit = service_limit.load(std::memory_order_relaxed);
-    if (budget_draining.load(std::memory_order_relaxed) || weights > active_service_limit) {
+    if (budget_draining.load(std::memory_order_relaxed) || min_weights > active_service_limit) {
       return failure("memory-limit", "not_started", true,
-                     "the model's " + std::to_string(weights) + " weight bytes exceed the service's live RAM budget");
+                     "the model's " + std::to_string(min_weights) + " minimum weight bytes exceed the service's live RAM budget");
     }
     const int64_t ceiling = std::min(s.memory.max_runtime_memory_bytes,
                                    s.memory.max_resident_weight_bytes.value_or(s.memory.max_runtime_memory_bytes));
-    if (weights > static_cast<size_t>(ceiling)) {
+    if (min_weights > static_cast<size_t>(ceiling)) {
       return failure("memory-limit", "not_started", true,
-                     "the model's " + std::to_string(weights) + " weight bytes exceed the request's memory ceiling");
+                     "the model's " + std::to_string(min_weights) + " minimum weight bytes exceed the request's memory ceiling");
     }
     std::vector<ChatMessage> messages;
     for (const wire::Message& m : s.messages) messages.push_back({m.role, m.content});
@@ -509,18 +570,30 @@ struct Service::Impl {
       std::shared_ptr<Request> r;
       {
         std::unique_lock<std::mutex> lock(mutex);
-        cv.wait(lock, [&] { return stopping || !queue.empty(); });
-        if (queue.empty()) return;
+        cv.wait(lock, [&] {
+          return stopping || !queue.empty() || policy_dirty.load(std::memory_order_acquire);
+        });
+        if (queue.empty()) {
+          if (policy_dirty.exchange(false, std::memory_order_acq_rel)) {
+            lock.unlock();
+            apply_live_capacity_plan(/*active_chats=*/0, /*is_prefill_phase=*/false, 0.0, /*force_resize=*/true);
+            (void)ram->set_limit(service_limit.load(std::memory_order_relaxed));
+            continue;
+          }
+          if (stopping) return;
+          continue;
+        }
         r = queue.front();
         queue.pop_front();
         running.push_back(r);
       }
       auto outcome = run(*r);
       if (r->output_memory && uses_paged_kv(r->model->model->kv_cache())) r->model->model->reset();
-      apply_live_capacity_plan(/*active_chats=*/0);
+      const bool dirty = policy_dirty.exchange(false, std::memory_order_acq_rel);
+      apply_live_capacity_plan(/*active_chats=*/0, /*is_prefill_phase=*/false, 0.0, dirty);
       finish(*r, std::move(outcome));
       release(r);
-      ram->set_limit(service_limit);
+      (void)ram->set_limit(service_limit.load(std::memory_order_relaxed));
     }
   }
 
@@ -639,6 +712,49 @@ struct Service::Impl {
                     static_cast<size_t>(r.start.memory.max_runtime_memory_bytes));
   }
 
+  static size_t min_model_weight_bytes(const Model& model) {
+    const size_t row_bytes = model.expert_row_weight_bytes();
+    const size_t min_slots = model.min_expert_cache_slots();
+    if (row_bytes > 0 && min_slots > 0) {
+      const size_t pinned = model.pinned_backbone_weight_bytes();
+      const size_t min_cache = min_slots * row_bytes;
+      return pinned > std::numeric_limits<size_t>::max() - min_cache
+                 ? std::numeric_limits<size_t>::max()
+                 : (pinned + min_cache);
+    }
+    return model.resident_weight_bytes();
+  }
+
+  void refresh_stream_stats_locked_on_worker() {
+    ServiceStreamStats agg;
+    for (const auto& m : models) {
+      const auto ws = m->model->weight_stream_stats();
+      if (!ws.has_value()) continue;
+      agg.active = true;
+      agg.using_metal_io_queue |= ws->using_metal_io_queue;
+      agg.expert_row_pack_active |= ws->expert_row_pack_active;
+      agg.budget_bytes += ws->budget_bytes;
+      agg.resident_weight_bytes += ws->resident_weight_bytes;
+      agg.total_weight_bytes += ws->total_weight_bytes;
+      agg.expert_cache_slots += ws->expert_cache_slots;
+      agg.expert_anchor_slots += ws->expert_anchor_slots;
+      agg.bytes_loaded += ws->bytes_loaded;
+      agg.expert_hits += ws->expert_hits;
+      agg.expert_misses += ws->expert_misses;
+      agg.wave_prefill_waves += ws->wave_prefill_waves;
+      agg.io_seconds += ws->io_seconds;
+      agg.stall_seconds += ws->stall_seconds;
+      agg.overlap_saved_seconds += ws->overlap_saved_seconds;
+    }
+    std::lock_guard<std::mutex> lock(stats_mutex);
+    cached_stream_stats = agg;
+  }
+
+  ServiceStreamStats stream_stats() const {
+    std::lock_guard<std::mutex> lock(stats_mutex);
+    return cached_stream_stats;
+  }
+
   bool set_policy(const LokahiPolicy& policy) {
     const LokahiPolicy normalized = policy.normalized();
     governor.set_target_policy(normalized);
@@ -647,31 +763,101 @@ struct Service::Impl {
                                  : static_cast<size_t>(normalized.ram_budget_bytes);
     service_limit.store(new_limit, std::memory_order_relaxed);
 
-    size_t total_weights = 0;
-    for (const auto& m : models) total_weights += m->model->resident_weight_bytes();
-    const bool unload_required = new_limit < total_weights;
+    size_t total_min_weights = 0;
+    for (const auto& m : models) {
+      const size_t mw = min_model_weight_bytes(*m->model);
+      total_min_weights = total_min_weights > std::numeric_limits<size_t>::max() - mw
+                              ? std::numeric_limits<size_t>::max()
+                              : (total_min_weights + mw);
+    }
+    const bool unload_required = new_limit < total_min_weights;
     budget_draining.store(unload_required, std::memory_order_relaxed);
+    policy_dirty.store(true, std::memory_order_release);
 
-    // Immediately reclaim Warm/Cold cached conversations according to the new budget.
-    apply_live_capacity_plan(/*active_chats=*/0);
-    cv.notify_all();
-    return unload_required;
-  }
-
-  void apply_live_capacity_plan(size_t active_chats) {
+    // Immediately reclaim Warm/Cold cached conversations on caller thread (ConversationCache
+    // is mutex-protected), while delegating ExpertCache Metal buffer resizing to the worker.
     if (options.conversation_ttl_seconds > 0.0) {
       (void)conversations.expire_idle(options.conversation_ttl_seconds);
     }
     const ConversationCacheStats cs = conversations.stats();
-    if (cs.warm_bytes == 0 && cs.cold_bytes == 0) return;
+    if (cs.warm_bytes > 0 || cs.cold_bytes > 0) {
+      CapacitySnapshot snap;
+      snap.weight_bytes = total_min_weights;
+      snap.max_slots = static_cast<uint32_t>(options.max_sequences);
+      snap.warm_kv_bytes = cs.warm_bytes;
+      snap.cold_ssd_bytes = cs.cold_bytes;
+      if (!options.kv_spill_dir.empty()) {
+        std::error_code ec;
+        const auto sp = std::filesystem::space(options.kv_spill_dir, ec);
+        if (!ec) snap.internal_ssd_free_bytes = sp.available;
+      }
+      if (options.ssd_reserve_bytes.has_value()) {
+        snap.internal_ssd_reserve_bytes = static_cast<uint64_t>(*options.ssd_reserve_bytes);
+      }
+      const CapacityPlan plan = governor.plan_capacity_live(snap);
+      if (plan.evict_warm_to_ssd_bytes > 0) (void)conversations.demote_lru_warm_to_cold(plan.evict_warm_to_ssd_bytes);
+      if (plan.drop_warm_bytes > 0) (void)conversations.drop_lru_warm(plan.drop_warm_bytes);
+      if (plan.evict_cold_ssd_bytes > 0) (void)conversations.evict_lru_cold(plan.evict_cold_ssd_bytes);
+    }
+    cv.notify_all();
+    return unload_required;
+  }
+
+  void apply_live_capacity_plan(size_t active_chats, bool is_prefill_phase = false,
+                                double measured_step_ms = 0.0, bool force_resize = false,
+                                std::optional<size_t> ram_override = std::nullopt,
+                                std::optional<size_t> weight_cap_override = std::nullopt,
+                                uint64_t steps_since_last = 0) {
+    if (options.conversation_ttl_seconds > 0.0) {
+      (void)conversations.expire_idle(options.conversation_ttl_seconds);
+    }
+
+    // Refresh weight streaming stats and feed NVMe throughput delta into RuntimeGovernor.
+    refresh_stream_stats_locked_on_worker();
+    ServiceStreamStats ss;
+    {
+      std::lock_guard<std::mutex> lock(stats_mutex);
+      ss = cached_stream_stats;
+    }
+    const uint64_t delta_bytes = ss.bytes_loaded >= prev_stream_bytes_loaded
+                                     ? (ss.bytes_loaded - prev_stream_bytes_loaded)
+                                     : 0ull;
+    const double delta_io_s = std::max(0.0, ss.io_seconds - prev_stream_io_seconds);
+    const double delta_stall_s = std::max(0.0, ss.stall_seconds - prev_stream_stall_seconds);
+    prev_stream_bytes_loaded = ss.bytes_loaded;
+    prev_stream_io_seconds = ss.io_seconds;
+    prev_stream_stall_seconds = ss.stall_seconds;
+    if (delta_bytes > 0 && delta_io_s > 0.0) {
+      governor.record_nvme_read(delta_bytes, delta_io_s);
+    }
+
+    const ConversationCacheStats cs = conversations.stats();
+    bool any_elastic_moe = false;
     size_t total_weights = 0;
-    for (const auto& m : models) total_weights += m->model->resident_weight_bytes();
+    size_t total_non_elastic_weights = 0;
+    LoadedModel* primary_elastic = nullptr;
+    for (const auto& m : models) {
+      const size_t w = m->model->resident_weight_bytes();
+      total_weights += w;
+      if (m->model->expert_row_weight_bytes() > 0 && m->model->min_expert_cache_slots() > 0) {
+        any_elastic_moe = true;
+        if (!primary_elastic) primary_elastic = m.get();
+      } else {
+        total_non_elastic_weights += w;
+      }
+    }
+    if (cs.warm_bytes == 0 && cs.cold_bytes == 0 && !any_elastic_moe && !force_resize) {
+      return;
+    }
+
     CapacitySnapshot snap;
     snap.weight_bytes = total_weights;
     snap.max_slots = static_cast<uint32_t>(options.max_sequences);
     snap.active_chats = static_cast<uint32_t>(active_chats);
     snap.warm_kv_bytes = cs.warm_bytes;
     snap.cold_ssd_bytes = cs.cold_bytes;
+    snap.measured_step_ms = measured_step_ms;
+    snap.is_prefill_phase = is_prefill_phase;
     if (!options.kv_spill_dir.empty()) {
       std::error_code ec;
       const auto sp = std::filesystem::space(options.kv_spill_dir, ec);
@@ -680,10 +866,72 @@ struct Service::Impl {
     if (options.ssd_reserve_bytes.has_value()) {
       snap.internal_ssd_reserve_bytes = static_cast<uint64_t>(*options.ssd_reserve_bytes);
     }
-    const CapacityPlan plan = governor.plan_capacity_live(snap);
+    if (primary_elastic) {
+      const Model& pm = *primary_elastic->model;
+      snap.pinned_backbone_bytes = total_non_elastic_weights + pm.pinned_backbone_weight_bytes();
+      snap.total_expert_bytes = pm.weight_bytes() > pm.pinned_backbone_weight_bytes()
+                                    ? (pm.weight_bytes() - pm.pinned_backbone_weight_bytes())
+                                    : 0ull;
+      snap.expert_row_bytes = pm.expert_row_weight_bytes();
+      snap.current_expert_slots = static_cast<uint32_t>(pm.expert_cache_slots());
+      snap.min_expert_slots = static_cast<uint32_t>(pm.min_expert_cache_slots());
+      snap.max_expert_slots = static_cast<uint32_t>(pm.max_expert_cache_slots());
+      const uint64_t total_ops = ss.expert_hits + ss.expert_misses;
+      snap.expert_hit_rate = total_ops > 0 ? static_cast<double>(ss.expert_hits) / static_cast<double>(total_ops) : 1.0;
+      if (steps_since_last > 0 && delta_stall_s > 0.0) {
+        snap.avg_io_stall_ms = (delta_stall_s * 1000.0) / static_cast<double>(steps_since_last);
+      }
+      snap.supports_mtp = pm.has_mtp() && pm.can_verify();
+    } else if (!models.empty()) {
+      snap.supports_mtp = models.front()->model->has_mtp() && models.front()->model->can_verify();
+    }
+
+    CapacityPlan plan;
+    if (ram_override.has_value()) {
+      LokahiPolicy eff = governor.policy();
+      eff.ram_budget_bytes = std::min<uint64_t>(eff.ram_budget_bytes, static_cast<uint64_t>(*ram_override));
+      SystemTelemetry t = sample_system_telemetry();
+      if (ram) t.live_ram_bytes = ram->live();
+      if (ssd) t.live_ssd_bytes = ssd->live();
+      t.nvme_read_gb_s = governor.nvme_read_gb_s();
+      plan = RuntimeGovernor::plan_capacity(eff, snap, t);
+    } else {
+      plan = governor.plan_capacity_live(snap);
+    }
+
     if (plan.evict_warm_to_ssd_bytes > 0) (void)conversations.demote_lru_warm_to_cold(plan.evict_warm_to_ssd_bytes);
     if (plan.drop_warm_bytes > 0) (void)conversations.drop_lru_warm(plan.drop_warm_bytes);
     if (plan.evict_cold_ssd_bytes > 0) (void)conversations.evict_lru_cold(plan.evict_cold_ssd_bytes);
+
+    live_max_active_chats.store(plan.unload_required ? 0u : std::max<uint32_t>(1u, plan.max_active_chats),
+                                std::memory_order_relaxed);
+    last_enable_mtp = plan.enable_mtp;
+
+    if (primary_elastic && plan.target_expert_slots > 0) {
+      Model& pm = *primary_elastic->model;
+      size_t target = plan.target_expert_slots;
+      if (weight_cap_override.has_value()) {
+        const size_t pinned = pm.pinned_backbone_weight_bytes();
+        const size_t row_bytes = pm.expert_row_weight_bytes();
+        const size_t cap = *weight_cap_override;
+        const size_t cap_slots =
+            (row_bytes > 0 && cap > pinned) ? ((cap - pinned) / row_bytes) : pm.min_expert_cache_slots();
+        target = std::min(target, std::clamp(cap_slots, pm.min_expert_cache_slots(), pm.max_expert_cache_slots()));
+      }
+      const size_t current = pm.expert_cache_slots();
+      const size_t diff = target > current ? (target - current) : (current - target);
+      const size_t eff_limit = ram_override.value_or(service_limit.load(std::memory_order_relaxed));
+      const bool must_shrink = (target < current) && (pm.resident_weight_bytes() > eff_limit ||
+                                                      (weight_cap_override.has_value() &&
+                                                       pm.resident_weight_bytes() > *weight_cap_override));
+      // Hysteresis deadband (±15%) avoids thrashing Metal allocations between steps.
+      const bool over_deadband = (diff * 100ull) >= (std::max<size_t>(1, current) * 15ull);
+      if (target != current && (force_resize || must_shrink || over_deadband)) {
+        if (pm.resize_expert_cache(target)) {
+          refresh_stream_stats_locked_on_worker();
+        }
+      }
+    }
   }
 
   bool can_cache_request(const Request& r, const Model& model) const {
@@ -792,6 +1040,20 @@ struct Service::Impl {
                             queue_ms, 0, {});
     }
     const size_t limit = request_limit(r);
+    std::optional<size_t> weight_cap;
+    if (r.start.memory.max_resident_weight_bytes.has_value()) {
+      weight_cap = static_cast<size_t>(*r.start.memory.max_resident_weight_bytes);
+    }
+    // Widen ByteBudget first if limit increased so elastic ExpertCache growth can allocate;
+    // then run live capacity planning (which shrinks ExpertCache if needed) before enforcing limit.
+    (void)ram->set_limit(limit);
+    const bool dirty = policy_dirty.exchange(false, std::memory_order_acq_rel);
+    if (dirty || (r.model && r.model->model->expert_row_weight_bytes() > 0 &&
+                  (r.model->model->resident_weight_bytes() > limit ||
+                   (weight_cap.has_value() && r.model->model->resident_weight_bytes() > *weight_cap)))) {
+      apply_live_capacity_plan(/*active_chats=*/1, /*is_prefill_phase=*/true, 0.0, /*force_resize=*/true,
+                               limit, weight_cap);
+    }
     if (!ram->set_limit(limit)) {
       return failed_outcome(r, failure("memory-limit", "not_started", true,
                             "resident inference allocations exceed the request's runtime memory ceiling"),
@@ -838,9 +1100,47 @@ struct Service::Impl {
         restored = restore_cached_prefix(r, model);
       }
       const std::vector<int32_t> delta(r.prompt.begin() + restored, r.prompt.end());
+      // Phase-aware prefill sizing before prefill begins, plus dynamic MTP selection.
+      apply_live_capacity_plan(/*active_chats=*/1, /*is_prefill_phase=*/true, 0.0, /*force_resize=*/false,
+                               request_limit(r),
+                               r.start.memory.max_resident_weight_bytes.has_value()
+                                   ? std::optional<size_t>(static_cast<size_t>(*r.start.memory.max_resident_weight_bytes))
+                                   : std::nullopt);
+      SpeculationOptions spec;
+      if (last_enable_mtp && model.has_mtp() && model.can_verify() && g.sampling.temperature == 0.0f) {
+        spec.max_draft = 2;
+        spec.drafter = Drafter::Mtp;
+        spec.policy = DraftPolicy::Adaptive;
+      }
+      model.set_speculation(std::move(spec));
+      double last_eval_time = now_seconds();
+      int64_t last_eval_tokens = 0;
+      const std::optional<size_t> req_weight_cap =
+          r.start.memory.max_resident_weight_bytes.has_value()
+              ? std::optional<size_t>(static_cast<size_t>(*r.start.memory.max_resident_weight_bytes))
+              : std::nullopt;
       tokens = model.generate(delta, static_cast<int>(r.start.objective.max_output_tokens), g.sampling, true,
                               &timing, [&](int32_t token) {
-                                if (++generated == 1) g.finish_prefill();
+                                ++generated;
+                                if (generated == 1) {
+                                  g.finish_prefill();
+                                  // Hand prefill workspace reserve back to ExpertCache for decode.
+                                  apply_live_capacity_plan(/*active_chats=*/1, /*is_prefill_phase=*/false, 0.0,
+                                                           /*force_resize=*/false, request_limit(r), req_weight_cap);
+                                  last_eval_time = now_seconds();
+                                  last_eval_tokens = generated;
+                                } else {
+                                  const bool dirty = policy_dirty.exchange(false, std::memory_order_acq_rel);
+                                  if (dirty || (generated - last_eval_tokens) >= 16) {
+                                    const double now = now_seconds();
+                                    const uint64_t step_count = static_cast<uint64_t>(std::max<int64_t>(1, generated - last_eval_tokens));
+                                    const double step_ms = ((now - last_eval_time) * 1000.0) / static_cast<double>(step_count);
+                                    apply_live_capacity_plan(/*active_chats=*/1, /*is_prefill_phase=*/false, step_ms,
+                                                             dirty, request_limit(r), req_weight_cap, step_count);
+                                    last_eval_time = now;
+                                    last_eval_tokens = generated;
+                                  }
+                                }
                                 return g.on_token(token);
                               });
     } catch (const std::exception& error) {
@@ -877,14 +1177,27 @@ struct Service::Impl {
   // its sequence for the next.
   void work_batched() {
     std::vector<std::unique_ptr<Slot>> slots;
+    uint64_t decode_steps_since_eval = 0;
+    double last_step_eval_time = now_seconds();
     for (;;) {
       std::vector<std::shared_ptr<Request>> starting;
       {
         std::unique_lock<std::mutex> lock(mutex);
-        cv.wait(lock, [&] { return stopping || !queue.empty() || !slots.empty(); });
+        cv.wait(lock, [&] {
+          return stopping || !queue.empty() || !slots.empty() || policy_dirty.load(std::memory_order_acquire);
+        });
         if (stopping && queue.empty() && slots.empty()) return;
+        if (slots.empty() && queue.empty() && policy_dirty.exchange(false, std::memory_order_acq_rel)) {
+          lock.unlock();
+          apply_live_capacity_plan(/*active_chats=*/0, /*is_prefill_phase=*/false, 0.0, /*force_resize=*/true);
+          (void)ram->set_limit(service_limit.load(std::memory_order_relaxed));
+          continue;
+        }
         // In admission order, while the front request's model has a free
         // sequence (a full model holds back the queue behind it).
+        const int64_t active_cap = std::min<int64_t>(
+            options.max_sequences,
+            std::max<int64_t>(1, static_cast<int64_t>(live_max_active_chats.load(std::memory_order_relaxed))));
         while (!queue.empty()) {
           const auto& next = queue.front();
           // A lower ceiling must not change the limits of requests already
@@ -894,14 +1207,33 @@ struct Service::Impl {
           LoadedModel* m = next->model;
           const auto holding = [&](const std::shared_ptr<Request>& other) { return other->model == m; };
           const int64_t held = std::count_if(running.begin(), running.end(), holding);
-          if (held >= options.max_sequences) break;
+          if (held >= active_cap) break;
           running.push_back(queue.front());
           starting.push_back(queue.front());
           queue.pop_front();
         }
       }
-      for (const auto& r : starting) begin(slots, r);
-      step(slots);
+      if (!starting.empty()) {
+        apply_live_capacity_plan(slots.size() + starting.size(), /*is_prefill_phase=*/true);
+        for (const auto& r : starting) begin(slots, r);
+        apply_live_capacity_plan(slots.size(), /*is_prefill_phase=*/false);
+        decode_steps_since_eval = 0;
+        last_step_eval_time = now_seconds();
+      }
+      if (!slots.empty()) {
+        step(slots);
+        ++decode_steps_since_eval;
+        const bool dirty = policy_dirty.exchange(false, std::memory_order_acq_rel);
+        if (dirty || decode_steps_since_eval >= 16) {
+          const double now = now_seconds();
+          const double step_ms =
+              ((now - last_step_eval_time) * 1000.0) / static_cast<double>(std::max<uint64_t>(1, decode_steps_since_eval));
+          apply_live_capacity_plan(slots.size(), /*is_prefill_phase=*/false, step_ms, dirty,
+                                   std::nullopt, std::nullopt, decode_steps_since_eval);
+          decode_steps_since_eval = 0;
+          last_step_eval_time = now;
+        }
+      }
       if (slots.empty()) (void)ram->set_limit(service_limit.load(std::memory_order_relaxed));
     }
   }
@@ -1178,9 +1510,18 @@ struct Service::Impl {
   ServiceOptions options;
   std::atomic<size_t> service_limit;
   std::atomic<bool> budget_draining{false};
+  std::atomic<bool> policy_dirty{false};
+  std::atomic<uint32_t> live_max_active_chats{1};
   const std::shared_ptr<ByteBudget> ram, ssd;
   RuntimeGovernor governor;
   ConversationCache conversations;
+  ServiceLoadStats service_load_stats;
+  mutable std::mutex stats_mutex;
+  ServiceStreamStats cached_stream_stats;
+  uint64_t prev_stream_bytes_loaded = 0;
+  double prev_stream_io_seconds = 0.0;
+  double prev_stream_stall_seconds = 0.0;
+  bool last_enable_mtp = false;
   std::vector<std::unique_ptr<LoadedModel>> models;
   std::mutex mutex;
   std::condition_variable cv, idle_cv;
@@ -1214,5 +1555,9 @@ ConversationCacheStats Service::conversation_cache_stats() const {
 ServiceMemoryPeaks Service::memory_peaks() const {
   return {impl_->ram->peak(), impl_->ssd->peak(), peak_rss_bytes()};
 }
+
+ServiceLoadStats Service::load_stats() const { return impl_->service_load_stats; }
+
+ServiceStreamStats Service::stream_stats() const { return impl_->stream_stats(); }
 
 }  // namespace lokahi

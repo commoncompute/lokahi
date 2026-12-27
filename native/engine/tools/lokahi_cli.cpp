@@ -199,6 +199,16 @@ LoadOptions load_options(const Args& args) {
   options.draft_model = args.get("draft-model", "");
   options.max_sequences = args.get_int("sequences", 1);
   options.max_resident_weight_bytes = args.unsigned_value("max-resident-weight-bytes");
+  options.expert_pack_path = args.get("expert-pack-path", "");
+  if (args.has("build-expert-pack")) {
+    const auto flag = args.get("build-expert-pack");
+    LK_CHECK(flag == "0" || flag == "1", "build-expert-pack expects 0 or 1");
+    options.build_expert_pack = flag == "1";
+  }
+  if (auto reserve = args.unsigned_value("ssd-reserve-bytes")) {
+    options.ssd_reserve_bytes = static_cast<uint64_t>(*reserve);
+  }
+  options.metal_cache_dir = args.get("metal-cache-dir", "");
   if (args.has("weight-prefetch-distance")) {
     options.weight_prefetch_distance = args.integer("weight-prefetch-distance");
     LK_CHECK(options.weight_prefetch_distance >= 0, "weight-prefetch-distance must be non-negative");
@@ -475,12 +485,16 @@ std::string format_weight_stream_json(const std::optional<WeightStreamStats>& ws
       << "\"pinned_layers\":" << ws->pinned_layers << ","
       << "\"rolling_slots\":" << ws->rolling_slots << ","
       << "\"expert_cache_slots\":" << ws->expert_cache_slots << ","
+      << "\"expert_anchor_slots\":" << ws->expert_anchor_slots << ","
+      << "\"expert_row_pack_active\":" << (ws->expert_row_pack_active ? "true" : "false") << ","
       << "\"bytes_loaded\":" << ws->bytes_loaded << ","
       << "\"rolling_layer_loads\":" << ws->rolling_layer_loads << ","
       << "\"expert_hits\":" << ws->expert_hits << ","
       << "\"expert_misses\":" << ws->expert_misses << ","
+      << "\"wave_prefill_waves\":" << ws->wave_prefill_waves << ","
       << "\"io_seconds\":" << ws->io_seconds << ","
-      << "\"stall_seconds\":" << ws->stall_seconds << "}";
+      << "\"stall_seconds\":" << ws->stall_seconds << ","
+      << "\"overlap_saved_seconds\":" << ws->overlap_saved_seconds << "}";
   return out.str();
 }
 
@@ -498,12 +512,24 @@ int cmd_info(const Args& args) {
              ",\"image_token_id\":" + std::to_string(encoder->image_token_id()) + "}";
   }
   const std::string ws = format_weight_stream_json(model->weight_stream_stats());
+  const ModelLoadStats ls = model->load_stats();
+  char ls_buf[512];
+  std::snprintf(
+      ls_buf, sizeof(ls_buf),
+      ",\"load_stats\":{\"total_ms\":%.3f,\"checkpoint_open_ms\":%.3f,\"metal_compile_ms\":%.3f,"
+      "\"weight_upload_ms\":%.3f,\"kv_alloc_ms\":%.3f,\"pso_warm_ms\":%.3f,"
+      "\"zero_copy_weight_bytes\":%zu,\"copied_weight_bytes\":%zu,"
+      "\"metal_binary_archive_hit\":%s,\"metal_metallib_hit\":%s}",
+      ls.total_seconds * 1e3, ls.checkpoint_open_seconds * 1e3, ls.metal_compile_seconds * 1e3,
+      ls.weight_upload_seconds * 1e3, ls.kv_alloc_seconds * 1e3, ls.pso_warm_seconds * 1e3,
+      ls.zero_copy_weight_bytes, ls.copied_weight_bytes,
+      ls.metal_binary_archive_hit ? "true" : "false", ls.metal_metallib_hit ? "true" : "false");
   std::printf(
       "{\"architecture\":\"%s\",\"backend\":\"%s\",\"device\":%s,\"vocab_size\":%d,\"max_context\":%d,"
-      "\"kv_cache\":\"%s\",\"weight_bytes\":%zu,\"mtp\":%s%s%s}\n",
+      "\"kv_cache\":\"%s\",\"weight_bytes\":%zu,\"mtp\":%s%s%s%s}\n",
       model->architecture(), model->backend(), json_string(model->device()).c_str(), model->vocab_size(),
       model->max_context(), model->kv_cache(), model->weight_bytes(), model->has_mtp() ? "true" : "false",
-      vision.c_str(), ws.c_str());
+      vision.c_str(), ws.c_str(), ls_buf);
   return 0;
 }
 
@@ -725,9 +751,10 @@ int cmd_generate(const Args& args) {
   const std::string speculated = ",\"speculation\":{\"passes\":" + std::to_string(stats.passes) +
                                  ",\"drafted\":" + std::to_string(stats.drafted) +
                                  ",\"accepted\":" + std::to_string(stats.accepted) + "}";
-  std::printf("{\"backend\":\"%s\",\"kv_cache\":\"%s\",\"tokens\":%s%s%s%s%s%s%s,\"prefill_seconds\":%.9f,\"decode_seconds\":%.9f}\n",
+  const std::string ws = format_weight_stream_json(model->weight_stream_stats());
+  std::printf("{\"backend\":\"%s\",\"kv_cache\":\"%s\",\"tokens\":%s%s%s%s%s%s%s%s,\"prefill_seconds\":%.9f,\"decode_seconds\":%.9f}\n",
               model->backend(), model->kv_cache(), json_tokens(generated).c_str(), text.c_str(), continued.c_str(), probe.c_str(),
-              speculated.c_str(), paged_memory_field(*model).c_str(), first_scores.c_str(), timing.prefill_seconds, timing.decode_seconds);
+              speculated.c_str(), paged_memory_field(*model).c_str(), first_scores.c_str(), ws.c_str(), timing.prefill_seconds, timing.decode_seconds);
   return 0;
 }
 
